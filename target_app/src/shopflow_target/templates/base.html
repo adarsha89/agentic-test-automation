@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}ShopFlow{% endblock %} | ShopFlow</title>
+</head>
+<body>
+  <header>
+    <p><strong>ShopFlow</strong></p>
+    {% if user %}
+    <nav aria-label="Main">
+      <a href="/inventory" data-testid="products-link">Products</a>
+      {# UI-variant seam: v2 renames the badge test id (cosmetic drift only) #}
+      {% set badge_id = "basket-count" if variant == "v2" else "cart-badge" %}
+      <a href="/cart" data-testid="cart-link">Cart{% if cart_count %} <span data-testid="{{ badge_id }}">{{ cart_count }}</span>{% endif %}</a>
+      <a href="/orders" data-testid="orders-link">Orders</a>
+      <form method="post" action="/logout">
+        <button type="submit">Log out</button>
+      </form>
+    </nav>
+    {% endif %}
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

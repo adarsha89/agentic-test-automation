@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Products{% endblock %}
+{% block content %}
+<h1>Products</h1>
+<form method="get" action="/inventory">
+  <label for="sort">Sort by</label>
+  <select id="sort" name="sort">
+    <option value="name_asc" {% if sort == "name_asc" %}selected{% endif %}>Name (A to Z)</option>
+    <option value="name_desc" {% if sort == "name_desc" %}selected{% endif %}>Name (Z to A)</option>
+    <option value="price_asc" {% if sort == "price_asc" %}selected{% endif %}>Price (low to high)</option>
+    <option value="price_desc" {% if sort == "price_desc" %}selected{% endif %}>Price (high to low)</option>
+  </select>
+  <button type="submit">Apply sort</button>
+</form>
+{% set target = "basket" if variant == "v2" else "cart" %}
+<section aria-label="Product list" data-testid="product-list">
+  {% for p in products %}
+  <article aria-labelledby="name-{{ p.sku }}" data-testid="product-{{ p.sku }}">
+    <h2 id="name-{{ p.sku }}">{{ p.name }}</h2>
+    <p>{{ p.description }}</p>
+    <p data-testid="price-{{ p.sku }}">${{ p.price }}</p>
+    {% if p.sku in in_cart %}
+    <form method="post" action="/cart/{{ p.sku }}/remove">
+      <input type="hidden" name="return_to" value="/inventory">
+      <button type="submit">Remove {{ p.name }} from {{ target }}</button>
+    </form>
+    {% else %}
+    <form method="post" action="/cart/{{ p.sku }}/add">
+      <button type="submit">Add {{ p.name }} to {{ target }}</button>
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endblock %}

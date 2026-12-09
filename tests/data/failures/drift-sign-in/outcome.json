@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: valid login shows the Products page",
+  "status": "timedOut",
+  "duration_ms": 30068,
+  "error": "Test timeout of 30000ms exceeded.\n\nError: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Login' })\n\n\n   5 |   await page.getByLabel('Username').fill('standard_user');\n   6 |   await page.getByLabel('Password').fill(demoPassword);\n>  7 |   await page.getByRole('button', { name: 'Login' }).click();\n     |                                                     ^\n   8 |   await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible();\n   9 | });\n  10 |\n    at sc-1.spec.ts:7:53",
+  "error_location": "sc-1.spec.ts:7",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

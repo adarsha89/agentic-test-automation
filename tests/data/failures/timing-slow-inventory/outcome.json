@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: valid login shows the Products page",
+  "status": "timedOut",
+  "duration_ms": 36258,
+  "error": "Test timeout of 30000ms exceeded.",
+  "error_location": null,
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

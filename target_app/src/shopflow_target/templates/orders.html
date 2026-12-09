@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Orders{% endblock %}
+{% block content %}
+<h1>Your orders</h1>
+{% if orders %}
+<ul data-testid="order-list">
+  {% for order in orders %}
+  <li data-testid="order-{{ order.id }}">
+    Order #{{ order.id }}, {{ order.created_at.strftime("%Y-%m-%d %H:%M UTC") }}:
+    <span data-testid="order-total-{{ order.id }}">${{ order.total }}</span>
+    ({{ order.lines | length }} product{{ "s" if order.lines | length != 1 }})
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p data-testid="orders-empty">You have no orders yet.</p>
+{% endif %}
+{% endblock %}

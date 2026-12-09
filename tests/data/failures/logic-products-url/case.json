@@ -1,0 +1,23 @@
+{
+  "label": "script_logic",
+  "why": "the spec invented a /products URL; the app uses /inventory (Step 7 end-to-end run)",
+  "target_bugs": "",
+  "ui_variant": "v1",
+  "scenario": {
+    "id": "SC-1",
+    "title": "Correct credentials show Products page",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as standard_user with the demo password"
+    ],
+    "expected": [
+      "the Products page is shown"
+    ],
+    "test_data": []
+  }
+}

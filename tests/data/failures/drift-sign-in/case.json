@@ -1,0 +1,23 @@
+{
+  "label": "ui_drift",
+  "why": "v2 renames the Login button to Sign in",
+  "target_bugs": "",
+  "ui_variant": "v2",
+  "scenario": {
+    "id": "SC-1",
+    "title": "valid login shows the Products page",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as standard_user with the demo password"
+    ],
+    "expected": [
+      "the Products page is shown"
+    ],
+    "test_data": []
+  }
+}

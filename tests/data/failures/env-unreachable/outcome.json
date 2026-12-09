@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: valid login shows the Products page",
+  "status": "failed",
+  "duration_ms": 170,
+  "error": "Error: page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:59999/login\nCall log:\n  - navigating to \"http://127.0.0.1:59999/login\", waiting until \"load\"\n\n\n  4 |\n  5 | test('SC-1: valid login shows the Products page', async ({ page, demoPassword }) => {\n> 6 |   await page.goto('/login');\n    |              ^\n  7 |   await page.getByLabel('Username').fill('standard_user');\n  8 |   await page.getByLabel('Password').fill(demoPassword);\n  9 |   await page.getByRole('button', { name: 'Login' }).click();\n    at sc-1.spec.ts:6:14",
+  "error_location": "sc-1.spec.ts:6",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

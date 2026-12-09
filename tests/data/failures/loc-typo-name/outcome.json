@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: valid login shows the Products page",
+  "status": "failed",
+  "duration_ms": 5421,
+  "error": "Error: expect(locator).toBeVisible() failed\n\nLocator: getByRole('heading', { name: 'Productz' })\nExpected: visible\nTimeout: 5000ms\nError: element(s) not found\n\nCall log:\n  - Expect \"toBeVisible\" getByRole('heading', { name: 'Productz' }) with timeout 5000ms\n  - waiting for getByRole('heading', { name: 'Productz' })\n\n\n   6 |   await page.getByLabel('Password').fill(demoPassword);\n   7 |   await page.getByRole('button', { name: 'Login' }).click();\n>  8 |   await expect(page.getByRole('heading', { name: 'Productz' })).toBeVisible();\n     |                                                                 ^\n   9 | });\n  10 |\n    at sc-1.spec.ts:8:65",
+  "error_location": "sc-1.spec.ts:8",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

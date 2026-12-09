@@ -1,0 +1,430 @@
+from typing import Any, get_args
+
+import pytest
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command, GraphOutput
+from pydantic import ValidationError
+
+from agentic_qa.agents.stubs import Status, stub_nodes, stub_patch
+from agentic_qa.config import Settings
+from agentic_qa.graph import (
+    Workflow,
+    after_execution,
+    after_heal_approval,
+    after_script_approval,
+    after_self_healing,
+    build_graph,
+    make_after_failure_analysis,
+    make_after_requirement,
+    make_checkpointer,
+    run_config,
+)
+from agentic_qa.state import (
+    ApprovalDecision,
+    ExecutionResult,
+    FailureCategory,
+    FailureDiagnosis,
+    Question,
+    RequirementSpec,
+    TestOutcome,
+    WorkflowState,
+)
+
+APPROVE = {"approved": True, "reviewer": "qa"}
+REJECT = {"approved": False, "reviewer": "qa"}
+CONFIG: RunnableConfig = {"configurable": {"thread_id": "run-1"}}
+
+PREFIX = ["requirement", "test_design", "automation", "approve_scripts"]
+
+
+def _start(graph: Workflow, config: RunnableConfig = CONFIG) -> GraphOutput[WorkflowState]:
+    thread = str(config.get("configurable", {}).get("thread_id"))
+    # A WorkflowState, not a dict: invoke's typed overloads accept only the state model.
+    start = WorkflowState(run_id=thread, story_id="KAN-1", story="As a user I can log in")
+    return graph.invoke(start, config, version="v2")
+
+
+def _graph(
+    statuses: list[Status],
+    category: FailureCategory = "ui_drift",
+    max_heal_rounds: int = 1,
+    *,
+    questions: list[list[Question]] | None = None,
+    max_clarification_rounds: int = 1,
+) -> Workflow:
+    return build_graph(
+        stub_nodes(statuses=statuses, category=category, questions=questions),
+        checkpointer=make_checkpointer(),
+        max_heal_rounds=max_heal_rounds,
+        max_clarification_rounds=max_clarification_rounds,
+    )
+
+
+def _state(**kwargs: Any) -> WorkflowState:
+    return WorkflowState.model_validate({"run_id": "r", "story_id": "K", "story": "s", **kwargs})
+
+
+def _diag(category: str) -> FailureDiagnosis:
+    return FailureDiagnosis.model_validate(
+        {"test_id": "SC-1", "category": category, "root_cause": "r", "confidence": 0.9}
+    )
+
+
+# ---- routers (pure) ---------------------------------------------------------------------
+
+
+def test_script_router_requires_explicit_approval() -> None:
+    assert after_script_approval(_state()) == "rejected"  # no decision = not approved
+    assert after_script_approval(_state(script_approval=REJECT)) == "rejected"
+    assert after_script_approval(_state(script_approval=APPROVE)) == "execution"
+
+
+def test_execution_router() -> None:
+    passed = ExecutionResult(outcomes=(TestOutcome(test_id="a", status="passed", duration_ms=1),))
+    failed = ExecutionResult(outcomes=(TestOutcome(test_id="a", status="failed", duration_ms=1),))
+    assert after_execution(_state()) == "evaluation"
+    assert after_execution(_state(execution=passed)) == "evaluation"
+    assert after_execution(_state(execution=failed)) == "failure_analysis"
+
+
+@pytest.mark.parametrize("category", get_args(FailureCategory))
+def test_only_healable_categories_reach_self_healing(category: str) -> None:
+    route = make_after_failure_analysis(max_heal_rounds=3)
+    expected = "self_healing" if category in {"locator_issue", "ui_drift"} else "evaluation"
+    assert route(_state(diagnoses=[_diag(category)])) == expected
+
+
+def test_heal_limit_stops_the_loop() -> None:
+    drift = [_diag("ui_drift")]
+    assert make_after_failure_analysis(0)(_state(diagnoses=drift)) == "evaluation"
+    assert make_after_failure_analysis(2)(_state(diagnoses=drift, heal_rounds=1)) == (
+        "self_healing"
+    )
+    assert make_after_failure_analysis(2)(_state(diagnoses=drift, heal_rounds=2)) == "evaluation"
+
+
+def test_mixed_diagnoses_heal_when_any_is_healable() -> None:
+    route = make_after_failure_analysis(1)
+    assert route(_state(diagnoses=[_diag("product_bug"), _diag("ui_drift")])) == "self_healing"
+
+
+@pytest.mark.parametrize(
+    ("update", "expected"),
+    [
+        ({}, "self_healing"),
+        ({"confidence": 0.69}, "evaluation"),  # D40: below APP_HEAL_MIN_CONFIDENCE
+        ({"grounded": False}, "evaluation"),  # D40: evidence not quoted
+        ({"heal_blocked": "no element with role 'alert'"}, "evaluation"),
+    ],
+)
+def test_only_confident_grounded_diagnoses_are_healed(
+    update: dict[str, object], expected: str
+) -> None:
+    d = _diag("ui_drift").model_copy(update=update)
+    route = make_after_failure_analysis(1, heal_min_confidence=0.7)
+    assert route(_state(diagnoses=[d])) == expected
+
+
+def test_self_healing_and_heal_approval_routers() -> None:
+    patch = stub_patch("SC-1")
+    assert after_self_healing(_state()) == "evaluation"
+    assert after_self_healing(_state(patches=[patch])) == "approve_heal"
+    assert after_heal_approval(_state()) == "evaluation"
+    assert after_heal_approval(_state(heal_approval=REJECT)) == "evaluation"
+    assert after_heal_approval(_state(heal_approval=APPROVE)) == "execution"
+
+
+# ---- full walks through the stub graph --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("statuses", "category", "answers", "path"),
+    [
+        pytest.param(
+            ["passed"],
+            "ui_drift",
+            [APPROVE],
+            [*PREFIX, "execution", "evaluation"],
+            id="approve-pass",
+        ),
+        pytest.param(["passed"], "ui_drift", [REJECT], PREFIX, id="reject-scripts-ends"),
+        pytest.param(
+            ["failed", "passed"],
+            "ui_drift",
+            [APPROVE, APPROVE],
+            [
+                *PREFIX,
+                "execution",
+                "failure_analysis",
+                "self_healing",
+                "approve_heal",
+                "apply_heal",  # code writes the approved patch, then run N+1
+                "execution",
+                "evaluation",
+            ],
+            id="heal-then-pass",
+        ),
+        pytest.param(
+            ["failed", "failed"],
+            "locator_issue",
+            [APPROVE, APPROVE],
+            [
+                *PREFIX,
+                "execution",
+                "failure_analysis",
+                "self_healing",
+                "approve_heal",
+                "apply_heal",  # code writes the approved patch, then run N+1
+                "execution",
+                "failure_analysis",
+                "evaluation",
+            ],
+            id="still-failing-after-heal-stops-at-limit",
+        ),
+        pytest.param(
+            ["failed"],
+            "product_bug",
+            [APPROVE],
+            [*PREFIX, "execution", "failure_analysis", "evaluation"],
+            id="product-bug-never-healed",
+        ),
+        pytest.param(
+            ["failed"],
+            "ui_drift",
+            [APPROVE, REJECT],
+            [
+                *PREFIX,
+                "execution",
+                "failure_analysis",
+                "self_healing",
+                "approve_heal",
+                "evaluation",
+            ],
+            id="heal-rejected-no-rerun",
+        ),
+    ],
+)
+def test_workflow_paths(
+    statuses: list[Status],
+    category: FailureCategory,
+    answers: list[dict[str, Any]],
+    path: list[str],
+) -> None:
+    graph = _graph(statuses, category)
+    out = _start(graph)
+    for answer in answers:
+        assert out.interrupts, "expected the graph to wait for a human"
+        out = graph.invoke(Command(resume=answer), CONFIG, version="v2")
+    assert not out.interrupts
+    assert [e.node for e in out.value.events] == path
+
+
+def test_graph_pauses_before_execution() -> None:
+    graph = _graph(["passed"])
+    out = _start(graph)
+    assert len(out.interrupts) == 1
+    payload = out.interrupts[0].value
+    assert payload["kind"] == "approve_scripts"
+    assert payload["scripts"] == ["sc-1-valid-login.spec.ts"]
+    assert out.value.execution is None  # nothing ran yet
+    assert graph.get_state(CONFIG).next == ("approve_scripts",)
+
+
+def test_rejected_scripts_never_execute() -> None:
+    graph = _graph(["passed"])
+    _start(graph)
+    out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
+    assert out.value.execution is None
+    assert out.value.quality is None
+    assert out.value.script_approval == ApprovalDecision(approved=False, reviewer="qa")
+
+
+def test_heal_rejected_records_rounds_and_no_rerun() -> None:
+    graph = _graph(["failed"])  # a second execution would raise StopIteration
+    _start(graph)
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.interrupts[0].value["kind"] == "approve_heal"
+    out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
+    assert out.value.heal_rounds == 1
+    assert out.value.heal_approval is not None
+    assert out.value.heal_approval.approved is False
+
+
+def test_max_heal_rounds_zero_never_heals() -> None:
+    graph = _graph(["failed"], "ui_drift", max_heal_rounds=0)
+    _start(graph)
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert not out.interrupts
+    assert out.value.patches == ()
+    assert [e.node for e in out.value.events][-2:] == ["failure_analysis", "evaluation"]
+
+
+def test_invalid_resume_is_rejected_and_can_be_answered_again() -> None:
+    graph = _graph(["passed"])
+    _start(graph)
+    with pytest.raises(ValidationError):
+        graph.invoke(Command(resume={"approved": "maybe"}), CONFIG, version="v2")
+    with pytest.raises(ValidationError):  # reviewer is required
+        graph.invoke(Command(resume={"approved": True}), CONFIG, version="v2")
+    assert graph.get_state(CONFIG).next == ("approve_scripts",)  # still waiting
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.value.script_approval is not None
+    assert out.value.script_approval.reviewer == "qa"
+
+
+def test_threads_are_independent() -> None:
+    graph = _graph(["passed", "passed"])
+    other: RunnableConfig = {"configurable": {"thread_id": "run-2"}}
+    _start(graph)
+    _start(graph, other)
+    graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
+    assert graph.get_state(other).next == ("approve_scripts",)
+    out = graph.invoke(Command(resume=APPROVE), other, version="v2")
+    assert [e.node for e in out.value.events][-1] == "evaluation"
+
+
+def test_checkpoint_restores_typed_models() -> None:
+    graph = _graph(["passed"])
+    _start(graph)
+    saved = graph.get_state(CONFIG).values
+    assert saved["requirement"].acceptance_criteria[0].id == "AC-1"  # a model, not a dict
+
+
+def test_run_config_uses_settings() -> None:
+    config = run_config("abc", Settings())
+    assert config.get("configurable") == {"thread_id": "abc"}
+    assert config.get("recursion_limit") == 40
+
+
+# ---- requirement clarification gate (Step 3) ----------------------------------------------
+
+LOCK = Question(text="How many failed attempts lock the account?", blocking=True)
+TEXT = Question(text="Is the error message text fixed?", blocking=True)
+NICE = Question(text="Is 'remember me' in scope?", blocking=False)
+
+
+def _answer(text: str) -> dict[str, str]:
+    return {"answer": text, "reviewer": "qa"}
+
+
+def _spec(*questions: Question) -> RequirementSpec:
+    return RequirementSpec.model_validate(
+        {
+            "story_id": "K",
+            "title": "t",
+            "acceptance_criteria": [{"id": "AC-1", "text": "x"}],
+            "questions": [q.model_dump() for q in questions],
+        }
+    )
+
+
+def test_requirement_router() -> None:
+    route = make_after_requirement(max_rounds=1)
+    assert route(_state()) == "test_design"
+    assert route(_state(requirement=_spec(NICE))) == "test_design"  # non-blocking: continue
+    assert route(_state(requirement=_spec(LOCK))) == "clarify_requirement"
+    assert route(_state(requirement=_spec(LOCK), clarification_rounds=1)) == ("needs_clarification")
+    assert make_after_requirement(0)(_state(requirement=_spec(LOCK))) == "needs_clarification"
+
+
+def test_non_blocking_question_never_interrupts() -> None:
+    graph = _graph(["passed"], questions=[[NICE]])
+    out = _start(graph)
+    assert out.interrupts[0].value["kind"] == "approve_scripts"
+
+
+def test_blocking_questions_are_asked_one_by_one_then_requirement_reruns() -> None:
+    graph = _graph(["passed"], questions=[[LOCK, TEXT, NICE], []])
+    out = _start(graph)
+    first = out.interrupts[0].value
+    assert (first["kind"], first["question"], first["index"], first["total"]) == (
+        "clarify_requirement",
+        LOCK.text,
+        1,
+        2,
+    )
+    out = graph.invoke(Command(resume=_answer("3 attempts")), CONFIG, version="v2")
+    assert (out.interrupts[0].value["question"], out.interrupts[0].value["index"]) == (TEXT.text, 2)
+    out = graph.invoke(Command(resume=_answer("Invalid credentials")), CONFIG, version="v2")
+    assert out.interrupts[0].value["kind"] == "approve_scripts"
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+
+    state = out.value
+    assert [e.node for e in state.events][:6] == [
+        "requirement",
+        "clarify_requirement",
+        "requirement",
+        "test_design",
+        "automation",
+        "approve_scripts",
+    ]
+    assert [(c.question, c.answer, c.reviewer) for c in state.clarifications] == [
+        (LOCK.text, "3 attempts", "qa"),
+        (TEXT.text, "Invalid credentials", "qa"),
+    ]
+    assert state.clarification_rounds == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"answer": "", "reviewer": "qa"}, {"answer": "x"}, {"answer": "x" * 501, "reviewer": "q"}],
+)
+def test_invalid_answer_is_rejected_and_not_saved(bad: dict[str, str]) -> None:
+    graph = _graph(["passed"], questions=[[LOCK], []])
+    _start(graph)
+    with pytest.raises(ValidationError):
+        graph.invoke(Command(resume=bad), CONFIG, version="v2")
+    assert graph.get_state(CONFIG).next == ("clarify_requirement",)  # still waiting
+    out = graph.invoke(Command(resume=_answer("3 attempts")), CONFIG, version="v2")
+    assert out.interrupts[0].value["kind"] == "approve_scripts"
+    assert out.value.clarifications[0].answer == "3 attempts"  # the bad value never stuck
+
+
+def test_still_blocked_after_the_limit_ends_the_run() -> None:
+    graph = _graph(["passed"], questions=[[LOCK], [LOCK]])
+    _start(graph)
+    out = graph.invoke(Command(resume=_answer("not sure")), CONFIG, version="v2")
+    assert not out.interrupts
+    assert [e.node for e in out.value.events] == [
+        "requirement",
+        "clarify_requirement",
+        "requirement",
+    ]
+    assert out.value.plan is None and out.value.execution is None
+
+
+def test_zero_clarification_rounds_never_asks() -> None:
+    graph = _graph(["passed"], questions=[[LOCK]], max_clarification_rounds=0)
+    out = _start(graph)
+    assert not out.interrupts
+    assert [e.node for e in out.value.events] == ["requirement"]
+
+
+# ---- Step 6: async node (D21) -----------------------------------------------------------
+
+
+async def test_an_async_automation_node_runs_under_ainvoke_with_sync_nodes() -> None:
+    from dataclasses import replace
+
+    from agentic_qa.state import GeneratedScript, NodeEvent, ToolCall
+
+    async def automation(state: WorkflowState) -> dict[str, Any]:
+        script = GeneratedScript(path="sc-1.spec.ts", scenario_ids=("SC-1",), code="// x")
+        call = ToolCall(name="browser_snapshot", args="{}", result_excerpt="### Page")
+        return {
+            "scripts": (script,),
+            "tool_calls": [call],
+            "events": [NodeEvent(node="automation", detail="async")],
+        }
+
+    nodes = replace(stub_nodes(statuses=["passed"]), automation=automation)
+    graph = build_graph(
+        nodes, checkpointer=make_checkpointer(), max_heal_rounds=1, max_clarification_rounds=1
+    )
+    start = WorkflowState(run_id="run-1", story_id="KAN-1", story="s")
+    out = await graph.ainvoke(start, CONFIG, version="v2")
+    assert out.interrupts[0].value["scripts"] == ["sc-1.spec.ts"]  # paused at approval
+    out = await graph.ainvoke(Command(resume=APPROVE), CONFIG, version="v2")
+    final: WorkflowState = out.value
+    assert [e.node for e in final.events] == [*PREFIX, "execution", "evaluation"]
+    assert [c.name for c in final.tool_calls] == ["browser_snapshot"]  # restored from checkpoint

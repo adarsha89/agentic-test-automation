@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: cart badge counts one added product",
+  "status": "failed",
+  "duration_ms": 5459,
+  "error": "Error: expect(locator).toHaveText(expected) failed\n\nLocator:  getByTestId('cart-badge')\nExpected: \"1\"\nReceived: \"2\"\nTimeout:  5000ms\n\nCall log:\n  - Expect \"toHaveText\" getByTestId('cart-badge') with timeout 5000ms\n  - waiting for getByTestId('cart-badge')\n    14 × locator resolved to <span data-testid=\"cart-badge\">2</span>\n       - unexpected value \"2\"\n\n\n   7 |   await page.getByRole('button', { name: 'Login' }).click();\n   8 |   await page.getByRole('button', { name: 'Add Coffee Mug to cart' }).click();\n>  9 |   await expect(page.getByTestId('cart-badge')).toHaveText('1');\n     |                                                ^\n  10 | });\n  11 |\n    at sc-1.spec.ts:9:48",
+  "error_location": "sc-1.spec.ts:9",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

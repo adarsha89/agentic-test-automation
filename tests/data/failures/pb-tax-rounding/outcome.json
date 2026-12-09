@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: tax on a 9.99 order is 0.80",
+  "status": "failed",
+  "duration_ms": 5698,
+  "error": "Error: expect(locator).toHaveText(expected) failed\n\nLocator:  getByTestId('tax')\nExpected: \"$0.80\"\nReceived: \"$0.79\"\nTimeout:  5000ms\n\nCall log:\n  - Expect \"toHaveText\" getByTestId('tax') with timeout 5000ms\n  - waiting for getByTestId('tax')\n    14 × locator resolved to <dd data-testid=\"tax\">$0.79</dd>\n       - unexpected value \"$0.79\"\n\n\n  13 |   await page.getByLabel('Postal Code').fill('10115');\n  14 |   await page.getByRole('button', { name: 'Continue' }).click();\n> 15 |   await expect(page.getByTestId('tax')).toHaveText('$0.80');\n     |                                         ^\n  16 |   await expect(page.getByTestId('total')).toHaveText('$10.79');\n  17 | });\n  18 |\n    at sc-1.spec.ts:15:41",
+  "error_location": "sc-1.spec.ts:15",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

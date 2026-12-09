@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Cart{% endblock %}
+{% block content %}
+<h1>Your cart</h1>
+{% if lines %}
+<table data-testid="cart-items">
+  <thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Price</th><th scope="col">Action</th></tr></thead>
+  <tbody>
+  {% for line in lines %}
+    <tr data-testid="cart-item-{{ line.product.sku }}">
+      <td>{{ line.product.name }}</td>
+      <td data-testid="quantity-{{ line.product.sku }}">{{ line.quantity }}</td>
+      <td>${{ line.product.price }}</td>
+      <td>
+        <form method="post" action="/cart/{{ line.product.sku }}/remove">
+          <input type="hidden" name="return_to" value="/cart">
+          <button type="submit">Remove {{ line.product.name }}</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<a href="/checkout" data-testid="checkout-link">Checkout</a>
+{% else %}
+<p data-testid="cart-empty">Your cart is empty.</p>
+{% endif %}
+<a href="/inventory">Continue shopping</a>
+{% endblock %}

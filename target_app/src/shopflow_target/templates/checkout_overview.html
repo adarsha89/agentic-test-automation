@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Checkout: overview{% endblock %}
+{% block content %}
+<h1>Checkout: overview</h1>
+<ul data-testid="overview-items">
+  {% for line in lines %}
+  <li data-testid="overview-item-{{ line.product.sku }}">{{ line.quantity }} x {{ line.product.name }} (${{ line.product.price }})</li>
+  {% endfor %}
+</ul>
+<dl>
+  <dt>Item total</dt><dd data-testid="item-total">${{ quote.item_total }}</dd>
+  <dt>Tax</dt><dd data-testid="tax">${{ quote.tax }}</dd>
+  <dt>Total</dt><dd data-testid="total">${{ quote.total }}</dd>
+</dl>
+<form method="post" action="/checkout/confirm">
+  <button type="submit">Finish</button>
+</form>
+<a href="/inventory">Cancel</a>
+{% endblock %}

@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: locked out user cannot log in",
+  "status": "failed",
+  "duration_ms": 5323,
+  "error": "Error: expect(locator).toHaveText(expected) failed\n\nLocator: getByRole('alert')\nExpected: \"Epic sadface: Sorry, this user has been locked out.\"\nTimeout: 5000ms\nError: element(s) not found\n\nCall log:\n  - Expect \"toHaveText\" getByRole('alert') with timeout 5000ms\n  - waiting for getByRole('alert')\n\n\n   6 |   await page.getByLabel('Password').fill(demoPassword);\n   7 |   await page.getByRole('button', { name: 'Login' }).click();\n>  8 |   await expect(page.getByRole('alert')).toHaveText(\n     |                                         ^\n   9 |     'Epic sadface: Sorry, this user has been locked out.',\n  10 |   );\n  11 | });\n    at sc-1.spec.ts:8:41",
+  "error_location": "sc-1.spec.ts:8",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

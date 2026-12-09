@@ -1,0 +1,24 @@
+{
+  "label": "product_bug",
+  "why": "Price (low to high) sorts high to low",
+  "target_bugs": "sort_price_reversed",
+  "ui_variant": "v1",
+  "scenario": {
+    "id": "SC-1",
+    "title": "sort by price low to high",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as standard_user with the demo password",
+      "sort by Price (low to high)"
+    ],
+    "expected": [
+      "products are listed from the lowest to the highest price"
+    ],
+    "test_data": []
+  }
+}

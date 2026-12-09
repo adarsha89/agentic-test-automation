@@ -1,0 +1,39 @@
+.DS_Store
+
+## Cache and Generated Folders to exclude
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*allure-results/
+*eval-results/
+*reports/
+.chroma
+.data/
+.deepeval
+*.egg-info/
+
+
+.env
+.env.local
+test-results/
+playwright-report/
+blob-report/
+node_modules/
+sandbox/**
+!sandbox/generated_tests/
+!sandbox/generated_tests/.gitkeep
+
+## AI related files to exclude
+.ai/
+.agent/
+.agents/
+.agy/
+.claude/
+docs/
+Claude.md
+
+# Include env file with no data
+!.env.example
+evaluation/results/

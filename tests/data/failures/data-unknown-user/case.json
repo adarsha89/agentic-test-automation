@@ -1,0 +1,26 @@
+{
+  "label": "test_data",
+  "why": "the user standard-user does not exist (standard_user does)",
+  "target_bugs": "",
+  "ui_variant": "v1",
+  "scenario": {
+    "id": "SC-1",
+    "title": "valid login shows the Products page",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as standard_user with the demo password"
+    ],
+    "expected": [
+      "the Products page is shown"
+    ],
+    "test_data": [
+      "user: standard_user",
+      "password: the demo password"
+    ]
+  }
+}

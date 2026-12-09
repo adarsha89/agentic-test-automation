@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Checkout: complete{% endblock %}
+{% block content %}
+<h1>Checkout: complete</h1>
+<h2 data-testid="complete-header">Thank you for your order!</h2>
+{% if order_id %}<p data-testid="order-number">Order #{{ order_id }}</p>{% endif %}
+<a href="/inventory">Back Home</a>
+{% endblock %}

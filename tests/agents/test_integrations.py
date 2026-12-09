@@ -1,0 +1,205 @@
+"""Step 11 permission boundaries through the real graph: a rejected write starts nothing,
+an approved one runs once, and no write node runs without its approval."""
+
+import dataclasses
+import shutil
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
+
+from agentic_qa.agents.integrations import (
+    IntegrationError,
+    draft_commit,
+    make_commit_tests_node,
+    make_draft_defects_node,
+    make_file_defects_node,
+    make_seed_facts_node,
+)
+from agentic_qa.agents.stubs import Status, stub_nodes
+from agentic_qa.config import SANDBOX_ROOT, Settings
+from agentic_qa.graph import (
+    after_commit_approval,
+    after_defect_approval,
+    after_draft_commit,
+    after_draft_defects,
+    build_graph,
+    make_checkpointer,
+)
+from agentic_qa.state import FailureCategory, WorkflowState
+from agentic_qa.tools.mcp_servers import DB_TOOLS, GIT_TOOLS, JIRA_WRITE_TOOLS
+from tests.integrations.data import APPROVED, FAILED, SCRIPTS, state
+from tests.integrations.fakes import FakeCaller, FakeOpener
+
+APPROVE = {"approved": True, "reviewer": "qa"}
+REJECT = {"approved": False, "reviewer": "qa"}
+
+
+@pytest.fixture
+def settings() -> Iterator[Settings]:
+    root = SANDBOX_ROOT / "pytest" / uuid.uuid4().hex[:12]
+    try:
+        yield Settings(test_repo_dir=root / "test-repo")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _writer() -> FakeOpener:
+    return FakeOpener(
+        FakeCaller(
+            JIRA_WRITE_TOOLS,
+            jira_search=[{"issues": []}],
+            jira_create_issue=[{"issue": {"key": "KAN-41"}}],
+            jira_create_issue_link=[{}],
+        )
+    )
+
+
+def _git() -> FakeOpener:
+    return FakeOpener(
+        FakeCaller(
+            GIT_TOOLS,
+            git_create_branch=["ok"],
+            git_checkout=["ok"],
+            git_add=["ok"],
+            git_commit=["Changes committed"],
+        )
+    )
+
+
+async def _run(
+    settings: Settings,
+    statuses: list[Status],
+    category: FailureCategory,
+    answers: list[dict[str, Any]],
+    *,
+    writer: FakeOpener | None = None,
+    git: FakeOpener | None = None,
+) -> tuple[WorkflowState, list[str]]:
+    nodes = stub_nodes(statuses=statuses, category=category)
+    extra: dict[str, Any] = {}
+    if writer is not None:
+        extra |= {
+            "draft_defects": make_draft_defects_node(settings),
+            "file_defects": make_file_defects_node(settings, writer),
+        }
+    if git is not None:
+        extra |= {
+            "draft_commit": draft_commit,
+            "commit_tests": make_commit_tests_node(settings, git),
+        }
+    graph = build_graph(
+        dataclasses.replace(nodes, **extra),
+        checkpointer=make_checkpointer(),
+        max_heal_rounds=0,
+        max_clarification_rounds=0,
+    )
+    run_id = uuid.uuid4().hex
+    config: RunnableConfig = {"configurable": {"thread_id": run_id}}
+    out = await graph.ainvoke(
+        WorkflowState(run_id=run_id, story_id="KAN-7", story="s"), config, version="v2"
+    )
+    kinds: list[str] = []
+    for answer in answers:
+        kinds.append(out.interrupts[0].value["kind"])
+        out = await graph.ainvoke(Command(resume=answer), config, version="v2")
+    assert not out.interrupts
+    final: WorkflowState = out.value
+    return final, kinds
+
+
+async def test_a_product_bug_asks_before_filing_and_reject_starts_nothing(
+    settings: Settings,
+) -> None:
+    writer = _writer()
+    final, kinds = await _run(settings, ["failed"], "product_bug", [APPROVE, REJECT], writer=writer)
+    assert kinds == ["approve_scripts", "approve_defects"]
+    assert writer.opened == 0  # the writer server was never even started
+    assert final.filed_defects == ()
+    assert len(final.defect_drafts) == 1
+
+
+async def test_approved_defects_are_filed_once(settings: Settings) -> None:
+    writer = _writer()
+    final, _ = await _run(settings, ["failed"], "product_bug", [APPROVE, APPROVE], writer=writer)
+    assert writer.opened == 1
+    assert [d.key for d in final.filed_defects] == ["KAN-41"]
+    assert "file_defects" in [e.node for e in final.events]
+
+
+async def test_a_healable_failure_never_drafts_a_defect(settings: Settings) -> None:
+    writer = _writer()
+    final, kinds = await _run(settings, ["failed"], "ui_drift", [APPROVE], writer=writer)
+    assert kinds == ["approve_scripts"] and final.defect_drafts == () and writer.opened == 0
+
+
+async def test_a_green_run_asks_before_committing_and_reject_commits_nothing(
+    settings: Settings,
+) -> None:
+    git = _git()
+    final, kinds = await _run(settings, ["passed"], "ui_drift", [APPROVE, REJECT], git=git)
+    assert kinds == ["approve_scripts", "approve_commit"]
+    assert git.opened == 0 and final.commit is None
+    assert not settings.test_repo_dir.exists()
+
+
+async def test_an_approved_commit_runs_once(settings: Settings) -> None:
+    git = _git()
+    final, _ = await _run(settings, ["passed"], "ui_drift", [APPROVE, APPROVE], git=git)
+    assert git.opened == 1
+    assert final.commit is not None and final.commit.branch == f"agentic-qa/{final.run_id}"
+    assert git.caller.names() == ["git_create_branch", "git_checkout", "git_add", "git_commit"]
+
+
+async def test_a_red_run_is_never_committed(settings: Settings) -> None:
+    git = _git()
+    final, kinds = await _run(settings, ["failed"], "product_bug", [APPROVE], git=git)
+    assert kinds == ["approve_scripts"] and final.commit_draft is None and git.opened == 0
+
+
+async def test_integrations_off_change_nothing(settings: Settings) -> None:
+    final, kinds = await _run(settings, ["failed"], "product_bug", [APPROVE])
+    assert kinds == ["approve_scripts"]
+    assert final.defect_drafts == () and final.commit_draft is None
+
+
+async def test_write_nodes_refuse_to_run_without_approval(settings: Settings) -> None:
+    file_defects = make_file_defects_node(settings, _writer())
+    commit = make_commit_tests_node(settings, _git())
+    with pytest.raises(IntegrationError):
+        await file_defects(state())
+    with pytest.raises(IntegrationError):
+        await commit(state())
+
+
+async def test_seed_facts_ask_the_db_for_the_failed_tests_users() -> None:
+    db = FakeOpener(
+        FakeCaller(
+            DB_TOOLS, user_exists=[{"username": "locked_out_user", "exists": True, "locked": True}]
+        )
+    )
+    node = make_seed_facts_node(db)
+    out = await node(state(execution=FAILED.model_copy(update={"outcomes": FAILED.outcomes[1:]})))
+    assert [f.username for f in out["seed_facts"]] == ["locked_out_user"]
+    assert db.caller.calls == [("user_exists", {"username": "locked_out_user"})]
+
+
+async def test_seed_facts_without_login_users_start_no_server() -> None:
+    db = FakeOpener(FakeCaller(DB_TOOLS))
+    s = state(execution=FAILED, scripts=(SCRIPTS[0].model_copy(update={"code": "test()"}),))
+    out = await make_seed_facts_node(db)(s)
+    assert db.opened == 0 and "seed_facts" not in out
+
+
+def test_routers() -> None:
+    reject = {"approved": False, "reviewer": "qa"}
+    assert after_draft_defects(state()) == "draft_commit"
+    assert after_defect_approval(state()) == "draft_commit"
+    assert after_defect_approval(state(defect_approval=reject)) == "draft_commit"
+    assert after_defect_approval(state(defect_approval=APPROVED)) == "file_defects"
+    assert after_draft_commit(state()) == "done"
+    assert after_commit_approval(state(commit_approval=reject)) == "done"
+    assert after_commit_approval(state(commit_approval=APPROVED)) == "commit_tests"

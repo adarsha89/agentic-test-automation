@@ -1,0 +1,24 @@
+{
+  "label": "ui_drift",
+  "why": "v2 renames 'Add \u2026 to cart' to 'Add \u2026 to basket'",
+  "target_bugs": "",
+  "ui_variant": "v2",
+  "scenario": {
+    "id": "SC-1",
+    "title": "add a product to the cart",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as standard_user with the demo password",
+      "add Coffee Mug to the cart"
+    ],
+    "expected": [
+      "Coffee Mug can be removed from the cart"
+    ],
+    "test_data": []
+  }
+}

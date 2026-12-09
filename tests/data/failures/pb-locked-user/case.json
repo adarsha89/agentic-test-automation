@@ -1,0 +1,23 @@
+{
+  "label": "product_bug",
+  "why": "a locked user is logged in instead of being blocked",
+  "target_bugs": "locked_user_can_login",
+  "ui_variant": "v1",
+  "scenario": {
+    "id": "SC-1",
+    "title": "locked out user cannot log in",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as locked_out_user with the demo password"
+    ],
+    "expected": [
+      "the error 'Epic sadface: Sorry, this user has been locked out.' is shown"
+    ],
+    "test_data": []
+  }
+}

@@ -1,0 +1,82 @@
+[project]
+name = "agentic-test-automation"
+version = "0.1.0"
+description = "Agentic AI test automation: LangGraph agents that design, generate, run and heal Playwright tests"
+readme = "README.md"
+authors = [
+    { name = "Adarsha Shetty", email = "adarsha.shetty.1989@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "ai-qe-core>=0.4.0,<0.5",
+    "httpx>=0.29.0",
+    "langchain>=1.5.2",
+    "langchain-mcp-adapters>=0.3.2",
+    "langchain-ollama>=1.2.0",
+    "langfuse>=5.3.0",
+    "langgraph>=1.2.25",
+    "mcp>=1.30.0,<2",
+    "ollama>=0.6.5",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "agentic_qa"   # the package name differs from the project name
+
+[tool.uv.sources]
+ai-qe-core = { index = "python-package-management" }
+
+[[tool.uv.index]]
+name = "python-package-management"
+url = "https://gitlab.com/api/v4/projects/89892194/packages/pypi/simple"
+explicit = true
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-mock>=3.17.0",
+    "pytest-socket>=0.8.1",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+    "time-machine>=3.6.0",
+]
+eval = [
+    "deepeval>=4.3.7",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["sandbox", "target_app", "node_modules"]   # target_app has its own config
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+"evaluation/**" = ["S101"]
+
+[tool.mypy]
+packages = ["agentic_qa"]
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]                     # never collects sandbox/ or target_app/
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--strict-markers -ra --disable-socket --allow-unix-socket -m 'not integration and not eval'"
+markers = [
+    "integration: real local dependency (Ollama, Playwright MCP via npx, a real `npx playwright test` run); add enable_socket too",
+    "eval: LLM-judged DeepEval evaluations",
+]
+
+[project.scripts]
+agentic-qa = "agentic_qa.cli:main"

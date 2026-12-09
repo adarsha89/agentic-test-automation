@@ -1,0 +1,172 @@
+"""Page objects: PageModel (data, from the model) -> TypeScript (code, from here only). D48.
+
+Pure functions, no I/O. Two promises the rest of the system relies on:
+
+1. `render_locator(spec, receiver="")` is EXACTLY how Playwright prints that locator in an
+   error ("Locator: …" / "waiting for …"; recorded on Playwright 1.65.2, 2026-12-08). Step 9
+   matches a failure to a page element with it (self-healing.md §4.0).
+2. `render_page` puts one element per constructor line and one action step per line, so a
+   healed locator is a one-line diff and an error location names one element.
+"""
+
+import json
+from collections.abc import Iterable, Sequence
+
+from agentic_qa.state import GeneratedPage, Locator, LocatorSpec, PageModel
+
+HEADER = "// Generated from pages.json by agentic_qa.automation.pages. Do not edit by hand.\n"
+_METHOD = {
+    "role": "getByRole",
+    "text": "getByText",
+    "label": "getByLabel",
+    "placeholder": "getByPlaceholder",
+    "alt_text": "getByAltText",
+    "title": "getByTitle",
+    "test_id": "getByTestId",
+}
+_OP = {
+    "click": "click",
+    "fill": "fill",
+    "check": "check",
+    "uncheck": "uncheck",
+    "select_option": "selectOption",
+}
+
+
+def ts_string(text: str) -> str:
+    """A single-quoted TS string literal, escaped as Playwright prints it: \\ and '.
+    Control characters can't reach here (LocatorText forbids them); refuse them anyway."""
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
+        raise ValueError(f"control character in {text!r}")
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _call(loc: Locator, receiver: str) -> str:
+    prefix = f"{receiver}." if receiver else ""
+    method = _METHOD[loc.strategy]
+    if loc.role is not None:
+        options = []
+        if loc.name is not None:
+            options.append(f"name: {ts_string(loc.name)}")
+            if loc.exact:
+                options.append("exact: true")
+        opts = f", {{ {', '.join(options)} }}" if options else ""
+        return f"{prefix}{method}({ts_string(loc.role)}{opts})"
+    value = loc.value or ""
+    if loc.test_id is not None:
+        return f"{prefix}{method}({ts_string(value)})"
+    exact = ", { exact: true }" if loc.exact else ""
+    return f"{prefix}{method}({ts_string(value)}{exact})"
+
+
+def render_locator(spec: LocatorSpec, receiver: str = "page") -> str:
+    """LocatorSpec -> TS expression. receiver="" gives Playwright's printed form."""
+    parts: list[str] = []
+    if spec.within is not None:
+        parts.append(_call(spec.within, receiver))
+        if spec.within_has_text is not None:
+            parts.append(f".filter({{ hasText: {ts_string(spec.within_has_text)} }})")
+        if spec.within_has is not None:
+            parts.append(f".filter({{ has: {_call(spec.within_has, receiver)} }})")
+        parts.append("." + _call(spec.target, ""))
+    else:
+        parts.append(_call(spec.target, receiver))
+    if spec.has_text is not None:
+        parts.append(f".filter({{ hasText: {ts_string(spec.has_text)} }})")
+    return "".join(parts)
+
+
+def render_page(model: PageModel) -> str:
+    fields = "".join(f"  readonly {e.name}: Locator;\n" for e in model.elements)
+    assigns = "".join(
+        f"    this.{e.name} = {render_locator(e.locator, 'page')};\n" for e in model.elements
+    )
+    methods = [
+        "  async goto(): Promise<void> {\n"
+        f"    await this.page.goto({ts_string(model.url_path)});\n"
+        "  }\n"
+    ]
+    for action in model.actions:
+        params = ", ".join(f"{p}: string" for p in action.params)
+        body = "".join(
+            f"    await this.{s.element}.{_OP[s.op]}({s.arg or ''});\n" for s in action.steps
+        )
+        methods.append(f"  async {action.name}({params}): Promise<void> {{\n{body}  }}\n")
+    return (
+        f"{HEADER}"
+        "import type { Locator, Page } from '@playwright/test';\n\n"
+        f"export class {model.name} {{\n"
+        f"{fields}\n"
+        "  constructor(readonly page: Page) {\n"
+        f"{assigns}"
+        "  }\n\n" + "\n".join(methods) + "}\n"
+    )
+
+
+def render_fixtures(pages: Sequence[PageModel], e2e_fixtures: str) -> str:
+    """The run's fixtures.ts: the Step 1 fixtures plus one fixture per page object (D49).
+    `e2e_fixtures` is the relative import path of e2e/fixtures, computed by the writer."""
+    source = ts_string(e2e_fixtures)
+    if not pages:  # no page objects: the plain re-export (Step 6 before the revision)
+        return f"export {{ expect, test }} from {source};\n"
+    ordered = sorted(pages, key=lambda p: p.name)
+    imports = "".join(
+        f"import {{ {p.name} }} from {ts_string('./' + p.path.removesuffix('.ts'))};\n"
+        for p in ordered
+    )
+    types = "; ".join(f"{p.fixture}: {p.name}" for p in ordered)
+    fixtures = "".join(
+        f"  {p.fixture}: async ({{ page }}, use) => {{\n    await use(new {p.name}(page));\n  }},\n"
+        for p in ordered
+    )
+    return (
+        "// Generated by agentic_qa.automation.writer. Do not edit by hand.\n"
+        f"import {{ test as base }} from {source};\n"
+        f"{imports}\n"
+        f"export const test = base.extend<{{ {types} }}>({{\n"
+        f"{fixtures}"
+        "});\n"
+        f"export {{ expect }} from {source};\n"
+    )
+
+
+def pages_json(pages: Iterable[PageModel]) -> str:
+    """pages.json: the page models of a run, the source of truth for Step 9."""
+    return json.dumps([p.model_dump(mode="json") for p in pages], indent=2) + "\n"
+
+
+# ---- checks on the model's page data (code, before anything is written) --------------------
+
+
+def _texts(spec: LocatorSpec) -> list[str]:
+    """Every user-visible string of a locator: what must be on a page the agent saw.
+    Test ids are not in ARIA snapshots, so they can't be checked here (Step 7 will)."""
+    locs = [spec.target, spec.within, spec.within_has]
+    out = [loc.value for loc in locs if loc and loc.value and loc.test_id is None]
+    out += [t for t in (spec.within_has_text, spec.has_text) if t]
+    return out
+
+
+def page_problems(pages: Sequence[PageModel], snapshots: Sequence[str]) -> list[str]:
+    """Problems the model can fix: duplicate pages, strings no snapshot shows."""
+    problems: list[str] = []
+    names = [p.name for p in pages]
+    paths = [p.path for p in pages]
+    if dupes := sorted({n for n in names if names.count(n) > 1}):
+        problems.append(f"page objects listed twice: {', '.join(dupes)}")
+    elif dupes := sorted({p for p in paths if paths.count(p) > 1}):
+        problems.append(f"page objects with the same file: {', '.join(dupes)}")
+    seen = "\n".join(snapshots)
+    for page in pages:
+        for element in page.elements:
+            for text in _texts(element.locator):
+                if text not in seen:
+                    problems.append(
+                        f"{page.name}.{element.name}: {text!r} is not on any page you saw; "
+                        "copy names exactly from the snapshots"
+                    )
+    return problems
+
+
+def to_generated(pages: Sequence[PageModel]) -> list[GeneratedPage]:
+    return [GeneratedPage(path=p.path, model=p, code=render_page(p)) for p in pages]

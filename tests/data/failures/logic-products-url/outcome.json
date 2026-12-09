@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: Correct credentials show Products page",
+  "status": "failed",
+  "duration_ms": 5313,
+  "error": "Error: expect(page).toHaveURL(expected) failed\n\nExpected pattern: /\\/products/\nReceived string:  \"http://127.0.0.1:60756/inventory\"\nTimeout: 5000ms\n\nCall log:\n  - Expect \"toHaveURL\" with timeout 5000ms\n    14 × locator resolved to <html lang=\"en\">…</html>\n       - unexpected value \"http://127.0.0.1:60756/inventory\"\n\n\n   6 |   await page.getByLabel('Password').fill(demoPassword);\n   7 |   await page.getByRole('button', { name: 'Login' }).click();\n>  8 |   await expect(page).toHaveURL(/\\/products/);\n     |                      ^\n   9 |   await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible();\n  10 | });\n  11 |\n    at sc-1.spec.ts:8:22",
+  "error_location": "sc-1.spec.ts:8",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

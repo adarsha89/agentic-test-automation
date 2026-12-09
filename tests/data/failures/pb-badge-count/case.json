@@ -1,0 +1,24 @@
+{
+  "label": "product_bug",
+  "why": "the cart badge shows 2 for one item",
+  "target_bugs": "cart_badge_off_by_one",
+  "ui_variant": "v1",
+  "scenario": {
+    "id": "SC-1",
+    "title": "cart badge counts one added product",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as standard_user with the demo password",
+      "add Coffee Mug to the cart"
+    ],
+    "expected": [
+      "the cart badge shows 1"
+    ],
+    "test_data": []
+  }
+}

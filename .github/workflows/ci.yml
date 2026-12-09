@@ -1,0 +1,119 @@
+# Step 12 CI. Lives at the root of THIS project (the folder becomes its own git repo, like
+# Project 2); in a monorepo move it to the repo root and add defaults.run.working-directory.
+#
+# test:     every PR / push. Deterministic only: fake models, recorded reports, fake MCP
+#           callers, no network (pytest --disable-socket), no browser run.
+# agentic:  nightly + manual. A full agentic run against ShopFlow started as a service,
+#           the integration tests and the DeepEval suite, on the self-hosted Ollama runner.
+#           Approvals by policy: scripts approved, every other write (heal, Jira, Git)
+#           REJECTED (D68). No Jira or Langfuse secrets are used here.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 2 * * *" # nightly, 02:30 UTC
+  workflow_dispatch:
+    inputs:
+      evals:
+        description: "Also run the DeepEval suite (slow: a local 22B judge)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read # least privilege for every job
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2 # setup-uv publishes full versions only
+        with:
+          enable-cache: true # keyed on uv.lock
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+      # --locked: fails when pyproject.toml and uv.lock disagree. ai-qe-core comes from the
+      # public GitLab registry (anonymous read): no package credentials.
+      - run: uv sync --locked --group dev
+      - run: npm ci
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run mypy --strict tests
+      - run: npx tsc --noEmit
+      - run: npx eslint .
+      # addopts: --disable-socket, -m 'not integration and not eval'
+      - run: uv run pytest --junitxml=reports/junit.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: junit
+          path: reports/junit.xml
+
+  agentic:
+    # Never on a PR: a fork's code must not run on a self-hosted runner.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: [self-hosted, ollama] # a Mac with Ollama: qwen2.5:14b-instruct, mistral-small:22b
+    timeout-minutes: 180
+    env:
+      APP_DEMO_PASSWORD: ci-demo-password # throwaway: the service's DB lives in runner.temp
+      APP_TARGET_BASE_URL: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - run: uv sync --locked --all-groups
+      - run: npm ci
+      - run: npx playwright install chromium
+      - name: Start ShopFlow (the dev target the agents explore)
+        run: |
+          SHOPFLOW_DB_PATH="$RUNNER_TEMP/shopflow.db" \
+          SHOPFLOW_DEMO_PASSWORD="$APP_DEMO_PASSWORD" \
+          nohup uv run --project target_app --locked uvicorn shopflow_target.main:create_app \
+            --factory --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/shopflow.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/health && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/shopflow.log"
+          exit 1
+      - run: uv run pytest -m integration --junitxml=reports/integration-junit.xml
+        continue-on-error: true # the report of the agentic run must still be produced
+      - name: Full agentic run (approvals by policy)
+        shell: bash # -eo pipefail: tee must not hide the CLI's exit code
+        run: |
+          mkdir -p reports
+          uv run agentic-qa --story-id KAN-1 --story-file stories/KAN-1.md \
+            --no-input --approve-policy scripts --reviewer ci --db-facts \
+            | tee reports/agentic-run.txt
+        env:
+          APP_TARGET_DB_PATH: ${{ runner.temp }}/shopflow.db
+      - name: DeepEval suite
+        if: github.event_name == 'schedule' || inputs.evals
+        run: uv run --group eval pytest -m eval evaluation/ --junitxml=reports/eval-junit.xml
+        continue-on-error: true
+      - name: Collect the run report
+        if: always()
+        run: |
+          mkdir -p reports/run
+          cp sandbox/generated_tests/*/report.* reports/run/ 2>/dev/null || true
+          cp sandbox/reports/history.jsonl reports/ 2>/dev/null || true
+          cp evaluation/results/latest.json reports/eval-latest.json 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: agentic-report
+          path: reports/

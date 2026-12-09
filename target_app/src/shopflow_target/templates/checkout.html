@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Checkout: your information{% endblock %}
+{% block content %}
+<h1>Checkout: your information</h1>
+<form method="post" action="/checkout" novalidate>
+  <label for="first_name">First Name</label>
+  <input id="first_name" name="first_name" autocomplete="given-name" value="{{ values.first_name or '' }}">
+  <label for="last_name">Last Name</label>
+  <input id="last_name" name="last_name" autocomplete="family-name" value="{{ values.last_name or '' }}">
+  <label for="postal_code">Postal Code</label>
+  <input id="postal_code" name="postal_code" autocomplete="postal-code" value="{{ values.postal_code or '' }}">
+  <button type="submit">Continue</button>
+  {% if error %}<p role="alert" data-testid="checkout-error">{{ error }}</p>{% endif %}
+</form>
+<a href="/cart">Cancel</a>
+{% endblock %}

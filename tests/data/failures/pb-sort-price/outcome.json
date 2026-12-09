@@ -1,0 +1,11 @@
+{
+  "test_id": "SC-1",
+  "title": "SC-1: sort by price low to high",
+  "status": "failed",
+  "duration_ms": 5399,
+  "error": "Error: expect(locator).toHaveText(expected) failed\n\nLocator: getByRole('region', { name: 'Product list' }).getByRole('heading')\nTimeout: 5000ms\n- Expected  - 4\n+ Received  + 4\n\n  Array [\n+   \"Zip Hoodie\",\n+   \"Water Bottle\",\n+   \"Classic T-Shirt\",\n+   \"Baseball Cap\",\n    \"Coffee Mug\",\n    \"Sticker Pack\",\n-   \"Baseball Cap\",\n-   \"Classic T-Shirt\",\n-   \"Water Bottle\",\n-   \"Zip Hoodie\",\n  ]\n\nCall log:\n  - Expect \"toHaveText\" getByRole('region', { name: 'Product list' }).getByRole('heading') with timeout 5000ms\n  - waiting for getByRole('region', { name: 'Product list' }).getByRole('heading')\n    14 × locator resolved to 6 elements\n\n\n  10 |   await expect(\n  11 |     page.getByRole('region', { name: 'Product list' }).getByRole('heading'),\n> 12 |   ).toHaveText(['Coffee Mug', 'Sticker Pack', 'Baseball Cap', 'Classic T-Shirt', 'Water Bottle', 'Zip Hoodie']);\n     |     ^\n  13 | });\n  14 |\n    at sc-1.spec.ts:12:5",
+  "error_location": "sc-1.spec.ts:12",
+  "trace": null,
+  "screenshot": null,
+  "error_context": "error-context.md"
+}

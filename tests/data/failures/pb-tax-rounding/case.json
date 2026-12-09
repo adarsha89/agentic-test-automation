@@ -1,0 +1,26 @@
+{
+  "label": "product_bug",
+  "why": "tax truncated (0.79) instead of rounded half up (0.80)",
+  "target_bugs": "tax_rounding",
+  "ui_variant": "v1",
+  "scenario": {
+    "id": "SC-1",
+    "title": "tax on a 9.99 order is 0.80",
+    "kind": "positive",
+    "criterion_ids": [
+      "AC-1"
+    ],
+    "preconditions": [],
+    "steps": [
+      "open the login page",
+      "log in as standard_user with the demo password",
+      "add Coffee Mug to the cart",
+      "check out with valid information"
+    ],
+    "expected": [
+      "tax is $0.80 (8 % rounded half up)",
+      "total is $10.79"
+    ],
+    "test_data": []
+  }
+}

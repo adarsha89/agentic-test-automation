@@ -1,0 +1,98 @@
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_ollama import ChatOllama
+
+from agentic_qa.config import Settings
+from agentic_qa.llm import chat_config, get_chat_model, usage_from
+
+
+def test_default_builds_ollama_without_network() -> None:
+    # Building a ChatOllama doesn't contact the server: runs under --disable-socket.
+    model = get_chat_model(Settings())
+    assert isinstance(model, ChatOllama)
+    assert model.model == "qwen2.5:14b-instruct"
+    assert model.num_ctx == 16_384
+    assert model.temperature == 0.0
+
+
+def test_num_ctx_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_OLLAMA_NUM_CTX", "8192")
+    model = get_chat_model(Settings())
+    assert isinstance(model, ChatOllama)
+    assert model.num_ctx == 8192
+
+
+def test_ollama_config_has_base_url_and_no_key() -> None:
+    cfg = chat_config(Settings())
+    assert cfg.provider == "ollama"
+    assert cfg.base_url == "http://localhost:11434"
+    assert cfg.api_key is None
+
+
+def test_api_key_never_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-value")
+    cfg = chat_config(Settings())
+    assert cfg.api_key == "sk-secret-value"
+    assert cfg.base_url is None
+    assert "sk-secret-value" not in repr(cfg)
+
+
+def test_anthropic_builds_chat_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("langchain_anthropic")  # optional provider (D11)
+    monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    assert type(get_chat_model(Settings())).__name__ == "ChatAnthropic"
+
+
+# ---- usage_from (Step 3) ----------------------------------------------------------------
+
+
+def test_usage_from_hosted_provider_with_cache_read() -> None:
+    raw = AIMessage(
+        "",
+        usage_metadata={
+            "input_tokens": 1000,
+            "output_tokens": 50,
+            "total_tokens": 1050,
+            "input_token_details": {"cache_read": 900},
+        },
+    )
+    usage = usage_from(raw, node="requirement", prompt_version="p@v1")
+    assert (usage.input_tokens, usage.output_tokens, usage.cached_input_tokens) == (1000, 50, 900)
+    assert usage.load_ms is None
+
+
+def test_usage_from_ollama_shape() -> None:
+    # What ChatOllama 1.2.0 really returns: no input_token_details, load_duration in ns.
+    raw = AIMessage(
+        "",
+        usage_metadata={"input_tokens": 357, "output_tokens": 80, "total_tokens": 437},
+        response_metadata={"load_duration": 9_681_000_000},
+    )
+    usage = usage_from(raw, node="requirement", prompt_version="p@v1")
+    assert usage.cached_input_tokens is None  # not reported, NOT 0
+    assert usage.load_ms == 9681
+
+
+def test_usage_from_without_metadata() -> None:
+    usage = usage_from(AIMessage("x"), node="n", prompt_version="p@v1")
+    assert (usage.input_tokens, usage.output_tokens, usage.cached_input_tokens) == (0, 0, None)
+
+
+def test_default_timeout_fits_a_local_14b_model() -> None:
+    assert chat_config(Settings()).timeout_s == 120.0
+
+
+def test_structured_calls_stop_at_the_tool_call_token_on_ollama_only() -> None:
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from agentic_qa.llm import OLLAMA_STRUCTURED_STOP, for_structured_output
+
+    ollama = get_chat_model(Settings(llm_provider="ollama"))
+    structured = for_structured_output(ollama)
+    assert isinstance(structured, ChatOllama)
+    assert structured.stop == list(OLLAMA_STRUCTURED_STOP)
+    assert getattr(ollama, "stop", None) is None  # the tool-calling model is unchanged
+    other = FakeListChatModel(responses=["x"])
+    assert for_structured_output(other) is other
