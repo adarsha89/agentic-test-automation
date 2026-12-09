@@ -96,3 +96,24 @@ def test_structured_calls_stop_at_the_tool_call_token_on_ollama_only() -> None:
     assert getattr(ollama, "stop", None) is None  # the tool-calling model is unchanged
     other = FakeListChatModel(responses=["x"])
     assert for_structured_output(other) is other
+
+
+@pytest.mark.parametrize("name", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
+def test_anthropic_sends_no_temperature(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    # Current Claude models answer 400 to sampling parameters; none may reach the request.
+    pytest.importorskip("langchain_anthropic")
+    from langchain_core.messages import HumanMessage
+
+    monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("APP_CHAT_MODEL", name)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    model = get_chat_model(Settings(temperature=0.0))
+    payload = model._get_request_payload([HumanMessage("hi")])  # type: ignore[attr-defined]
+    assert payload["model"] == name
+    assert "temperature" not in payload
+    assert "top_p" not in payload and "top_k" not in payload
+
+
+def test_ollama_keeps_temperature() -> None:
+    model = get_chat_model(Settings(llm_provider="ollama", temperature=0.0))
+    assert model.temperature == 0.0  # type: ignore[attr-defined]

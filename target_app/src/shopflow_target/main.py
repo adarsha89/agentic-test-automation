@@ -3,8 +3,10 @@
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
 from shopflow_target.config import Settings, get_settings
@@ -32,4 +34,6 @@ def create_app(settings: Settings | None = None, *, clock: Clock | None = None) 
         same_site="strict",
     )
     app.include_router(router)
+    # CSS + logo only (no scripts). Public, like /login: the login page needs them too.
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
     return app

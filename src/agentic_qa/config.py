@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     # Automation Agent (Step 6, D26)
     max_explore_calls: int = Field(default=25, ge=5, le=60)  # browser tool calls per run
     max_explore_model_calls: int = Field(default=12, ge=3, le=30)
+    # Debugging only: show the browser window while the agent explores. Off = headless.
+    browser_headed: bool = False
     gate_timeout_s: int = Field(default=60, ge=10, le=300)  # per gate command
 
     # Execution Agent (Step 7, D32). The run's ShopFlow switches are set HERE, never by your

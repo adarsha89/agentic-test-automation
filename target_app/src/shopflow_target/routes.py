@@ -18,6 +18,9 @@ router = APIRouter()
 
 LOGIN_FAILED = "Epic sadface: Username and password do not match any user in this service"
 LOCKED_OUT = "Epic sadface: Sorry, this user has been locked out."  # REQ-AUTH-003
+# REQ-AUTH-005: one-time confirmations, shown on the page the redirect lands on (role=status)
+LOGIN_SUCCESS = "Welcome, {username}! You are logged in."
+LOGGED_OUT = "You have been logged out."
 EMPTY_CART = "Error: Your cart is empty"
 # REQ-CHK-001: checked in this order, only the first error is shown.
 CHECKOUT_FIELDS = (
@@ -70,12 +73,19 @@ def _render(
     *,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    """Every template gets the UI variant, the user and the cart count."""
+    """Every template gets the UI variant, the user, the cart count and the one-time flash
+    message (popped: it shows once, on the page after the redirect that set it)."""
+    flash = request.session.pop("flash", None)
     user = request.session.get("user")
     cart_count = sum(line.quantity for line in store.cart(user)) if isinstance(user, str) else 0
     if cart_count and "cart_badge_off_by_one" in _settings(request).bugs:
         cart_count += 1  # seeded product bug: the badge disagrees with the cart
-    base = {"variant": _settings(request).ui_variant, "user": user, "cart_count": cart_count}
+    base = {
+        "variant": _settings(request).ui_variant,
+        "user": user,
+        "cart_count": cart_count,
+        "flash": flash if isinstance(flash, str) else None,
+    }
     return TEMPLATES.TemplateResponse(
         request, name, {**base, **(context or {})}, status_code=status_code
     )
@@ -127,12 +137,14 @@ def login(
         )
     request.session.clear()  # new session on login
     request.session["user"] = user.username
+    request.session["flash"] = LOGIN_SUCCESS.format(username=user.username)
     return _see_other("/inventory")
 
 
 @router.post("/logout")
 def logout(request: Request) -> Response:
     request.session.clear()
+    request.session["flash"] = LOGGED_OUT  # the only thing the new session holds
     return _see_other("/login")
 
 

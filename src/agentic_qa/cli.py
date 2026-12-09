@@ -5,6 +5,7 @@ import asyncio
 import dataclasses
 import getpass
 import json
+import logging
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
@@ -13,6 +14,7 @@ from typing import Any, Literal
 
 import httpx
 from ai_qe_core.prompts import PromptVariableError, RenderedPrompt
+from langchain_core.globals import set_debug
 from langgraph.types import Command
 from pydantic import ValidationError
 
@@ -268,6 +270,20 @@ def integration_nodes(settings: Settings, args: argparse.Namespace) -> dict[str,
     return nodes
 
 
+# HTTP client loggers stay at INFO under --debug: their DEBUG output includes request details.
+QUIET_LOGGERS = ("httpx", "httpcore", "anthropic", "openai", "urllib3", "mcp")
+
+
+def enable_debug() -> None:
+    """--debug: off by default. Prints prompts and model output to the terminal."""
+    logging.basicConfig(
+        level=logging.DEBUG, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.INFO)
+    set_debug(True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agentic-qa")
     parser.add_argument("--story-id", help="required unless --jira gives the key")
@@ -300,7 +316,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-input", action="store_true", help="never ask for prompt variables (CI)"
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="print every LangChain step (prompts, model output, tool calls) and debug logs",
+    )
     args = parser.parse_args(argv)
+    if args.debug:
+        enable_debug()
     count = (args.story is not None) + len(args.story_file) + bool(args.jira) + len(args.confluence)
     if count == 0:
         parser.error("give a story source: --story, --story-file, --jira or --confluence")

@@ -191,11 +191,13 @@ class SecretFiller:
 
 def server_connection(settings: Settings) -> StdioConnection:
     """How to start the pinned server, with least privilege."""
+    # APP_BROWSER_HEADED=true (debugging) shows the window; every other flag stays the same.
+    display = [] if settings.browser_headed else ["--headless"]
     return {
         "transport": "stdio",
         "command": str(SERVER_BIN),
         "args": [
-            "--headless",
+            *display,
             "--isolated",  # profile in memory: no cookies or logins kept between runs
             "--browser=chromium",  # the bundled browser that `npx playwright install` provides
             f"--allowed-origins={str(settings.target_base_url).rstrip('/')}",

@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from shopflow_target.routes import LOCKED_OUT, LOGIN_FAILED
+from shopflow_target.routes import LOCKED_OUT, LOGGED_OUT, LOGIN_FAILED, LOGIN_SUCCESS
 from tests.conftest import DEMO_PASSWORD, login
 
 
@@ -53,3 +53,28 @@ def test_logout_ends_the_session(logged_in: TestClient) -> None:
     response = logged_in.post("/logout")
     assert response.headers["location"] == "/login"
     assert logged_in.get("/inventory").status_code == 303
+
+
+FLASH = '<p role="status" data-testid="flash-message">'
+
+
+def test_login_success_message_shows_once_on_the_products_page(client: TestClient) -> None:
+    login(client)
+    first = client.get("/inventory").text
+    assert f"{FLASH}{LOGIN_SUCCESS.format(username='standard_user')}</p>" in first
+    assert FLASH not in client.get("/inventory").text  # one-time: gone on reload
+
+
+def test_logout_message_shows_once_on_the_login_page(logged_in: TestClient) -> None:
+    logged_in.get("/inventory")  # consume the login message
+    logged_in.post("/logout")
+    page = logged_in.get("/login").text
+    assert f"{FLASH}{LOGGED_OUT}</p>" in page
+    assert FLASH not in logged_in.get("/login").text
+    assert logged_in.get("/inventory").status_code == 303  # still logged out
+
+
+def test_failed_login_shows_no_success_message(client: TestClient) -> None:
+    response = client.post("/login", data={"username": "standard_user", "password": "nope"})
+    assert FLASH not in response.text
+    assert FLASH not in client.get("/login").text

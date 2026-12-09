@@ -30,6 +30,11 @@ def get_chat_model(settings: Settings | None = None) -> BaseChatModel:
         # Ollama's default context is small and it truncates silently: a long DOM snapshot
         # (Step 6) would push the instructions out of the window.
         model = model.model_copy(update={"num_ctx": s.ollama_num_ctx})
+    elif s.llm_provider == "anthropic":
+        # The shared factory always passes `temperature`, but current Claude models reject
+        # sampling parameters with a 400 (and every model does from API version 2026-10-21).
+        # None = not sent; the model's default sampling applies.
+        model = model.model_copy(update={"temperature": None})
     return model
 
 

@@ -114,6 +114,12 @@ cmd_stop() {
     pid="$(cat "$PID_FILE")"
     pkill -P "$pid" 2>/dev/null || true   # uv's child (uvicorn)
     kill "$pid" 2>/dev/null || true
+    local _
+    for _ in $(seq 1 20); do   # uvicorn shuts down gracefully: wait until it stops answering
+      healthy || break
+      sleep 0.5
+    done
+    healthy && die "ShopFlow (pid $pid) still answers after 10 s"
     say "ShopFlow stopped (pid $pid)"
   else
     say "ShopFlow is not running (no live pid file)"

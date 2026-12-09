@@ -4,10 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}ShopFlow{% endblock %} | ShopFlow</title>
+  <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/shopflow.css">
 </head>
-<body>
+<body class="page-{% block page %}default{% endblock %}">
   <header>
-    <p><strong>ShopFlow</strong></p>
+    {# the logo is decorative (alt=""): the ARIA tree keeps just the text "ShopFlow" #}
+    <p class="brand"><img src="/static/logo.svg" alt="" width="32" height="32"><strong>ShopFlow</strong></p>
     {% if user %}
     <nav aria-label="Main">
       <a href="/inventory" data-testid="products-link">Products</a>
@@ -22,6 +25,8 @@
     {% endif %}
   </header>
   <main>
+    {# REQ-AUTH-005: role=status (polite), never role=alert: errors keep that role alone #}
+    {% if flash %}<p role="status" data-testid="flash-message">{{ flash }}</p>{% endif %}
     {% block content %}{% endblock %}
   </main>
 </body>

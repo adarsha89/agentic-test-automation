@@ -263,3 +263,13 @@ async def test_saving_files_is_blocked(tool: str) -> None:
     assert isinstance(result, CallToolResult) and result.isError
     assert "may not save files" in _text(result)
     assert handler.requests == []
+
+
+def test_headless_by_default_headed_only_on_request() -> None:
+    base = server_connection(Settings(target_base_url="http://127.0.0.1:8123"))["args"]
+    headed = server_connection(
+        Settings(target_base_url="http://127.0.0.1:8123", browser_headed=True)
+    )["args"]
+    assert "--headless" in base
+    assert "--headless" not in headed
+    assert [a for a in base if a != "--headless"] == headed  # nothing else loosens

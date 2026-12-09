@@ -506,3 +506,44 @@ def test_policy_reject_ends_the_run(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "approve_scripts: rejected by policy reject" in out
     assert "execution" not in out.splitlines()[-1]
+
+
+def test_debug_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from langchain_core.globals import get_debug
+
+    calls: list[bool] = []
+    monkeypatch.setattr("agentic_qa.cli.enable_debug", lambda: calls.append(True))
+    main(
+        ["--stub", "--story-id", "S-1", "--story", "x", "--no-report", "--approve-policy", "reject"]
+    )
+    assert calls == [] and get_debug() is False
+    main(
+        [
+            "--stub",
+            "--story-id",
+            "S-1",
+            "--story",
+            "x",
+            "--no-report",
+            "--approve-policy",
+            "reject",
+            "--debug",
+        ]
+    )
+    assert calls == [True]
+
+
+def test_enable_debug_keeps_http_loggers_quiet() -> None:
+    import logging
+
+    from langchain_core.globals import get_debug, set_debug
+
+    from agentic_qa.cli import QUIET_LOGGERS, enable_debug
+
+    try:
+        enable_debug()
+        assert get_debug() is True
+        assert all(logging.getLogger(n).level == logging.INFO for n in QUIET_LOGGERS)
+    finally:
+        set_debug(False)
+        logging.getLogger().setLevel(logging.WARNING)
