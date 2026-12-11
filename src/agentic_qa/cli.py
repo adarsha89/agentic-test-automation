@@ -6,6 +6,7 @@ import dataclasses
 import getpass
 import json
 import logging
+import shlex
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
@@ -29,21 +30,34 @@ from agentic_qa.agents.integrations import (
     make_file_defects_node,
     make_seed_facts_node,
 )
+from agentic_qa.agents.repo_analysis import RepoAnalysisError, make_repo_analysis_node
+from agentic_qa.agents.repo_write import make_apply_repo_changes_node, make_repo_write_node
 from agentic_qa.agents.requirement import make_requirement_node
 from agentic_qa.agents.self_healing import make_apply_heal_node, make_self_healing_node
 from agentic_qa.agents.stubs import stub_nodes
 from agentic_qa.agents.test_design import TestDesignAgentError, make_test_design_node
 from agentic_qa.automation.gate import run_gate
-from agentic_qa.automation.writer import run_dir
-from agentic_qa.config import PROJECT_ROOT, Settings, get_settings
+from agentic_qa.automation.writer import run_dir, write_scripts, write_snapshots
+from agentic_qa.automation_repo import RepoError
+from agentic_qa.automation_repo import open_retriever as open_repo_retriever
+from agentic_qa.automation_repo import prepare as prepare_repo
+from agentic_qa.config import MODEL_AGENTS, PROJECT_ROOT, Settings, get_settings
+from agentic_qa.execution.load import LoadedRun, LoadError, load_run
 from agentic_qa.execution.runner import E2E_DEMO_PASSWORD, run_playwright
-from agentic_qa.graph import Workflow, build_graph, make_checkpointer, run_config
+from agentic_qa.graph import Entry, Workflow, build_graph, make_checkpointer, run_config
 from agentic_qa.integrations.confluence import ConfluenceError, fetch_page
 from agentic_qa.integrations.jira import JiraError, fetch_story
-from agentic_qa.integrations.sources import MAX_SOURCES, SourceText, combine, make_source
+from agentic_qa.integrations.sources import (
+    MAX_SOURCES,
+    SourceText,
+    capped,
+    combine,
+    make_source,
+)
+from agentic_qa.knowledge import KnowledgeError, make_retriever
 from agentic_qa.llm import get_chat_model
 from agentic_qa.observability import build_tracer, trace_metadata
-from agentic_qa.prompts.registry import AGENT_PROMPTS, get_prompt
+from agentic_qa.prompts.registry import AGENT_PROMPTS, MODEL_AGENT, get_prompt, prompt_name
 from agentic_qa.reporting.report import write_report
 from agentic_qa.state import WorkflowState
 from agentic_qa.tools import mcp_servers
@@ -57,6 +71,8 @@ EXIT_NO_SCRIPTS = 5  # Step 6: exploration saw nothing, or the gate failed twice
 EXIT_TARGET_NOT_READY = 6  # Step 6: ShopFlow not running, or APP_DEMO_PASSWORD missing
 EXIT_RUN_FAILED = 7  # Step 7: the test run produced no results (not "a test failed")
 EXIT_INTEGRATION = 8  # Step 11: a story source unreadable, or an integration not configured
+EXIT_NO_CHANGE_PLAN = 9  # --automation-repo: no acceptable change plan after one retry
+# (also: APP_KNOWLEDGE_BACKEND is on but its index can't be opened)
 
 # Step 12 (CI): how the gates are answered without a human at the keyboard.
 # ask: input() (default); scripts: approve the generated scripts, reject every other write
@@ -83,8 +99,12 @@ def parse_prompt_vars(items: Sequence[str]) -> dict[str, dict[str, str]]:
     return out
 
 
-def render_for(agent: str, values: Mapping[str, str], *, interactive: bool) -> RenderedPrompt:
-    spec = get_prompt(AGENT_PROMPTS[agent])
+def render_for(
+    agent: str, values: Mapping[str, str], *, interactive: bool, ollama: bool = False
+) -> RenderedPrompt:
+    """ollama=True: the agent's model is Ollama, so it gets the Ollama prompt; a hosted model
+    gets the hosted one where they differ (registry.HOSTED_PROMPTS)."""
+    spec = get_prompt(prompt_name(agent, ollama=ollama))
     resolved = dict(values)
     for var in spec.variables:  # ask only for REQUIRED values (no default)
         if var.name not in resolved and var.default is None:
@@ -94,23 +114,107 @@ def render_for(agent: str, values: Mapping[str, str], *, interactive: bool) -> R
     return spec.render(resolved)  # resolve() validates every value
 
 
-def ask_human(payload: Any, reviewer: str) -> dict[str, Any]:
+def debug_command(settings: Settings, run_id: str) -> str:
+    """How to step through the run's generated tests yourself, before approving them: the
+    same folder and app switches the execution step uses (runner.run_env)."""
+    folder = run_dir(settings, run_id)
+    shown = folder.relative_to(PROJECT_ROOT) if folder.is_relative_to(PROJECT_ROOT) else folder
+    env = [f"E2E_GENERATED_DIR={shlex.quote(str(shown))}"]
+    if settings.target_bugs:
+        env.append(f"E2E_SHOPFLOW_BUGS={shlex.quote(settings.target_bugs)}")
+    if settings.target_ui_variant != "v1":
+        env.append(f"E2E_SHOPFLOW_UI_VARIANT={settings.target_ui_variant}")
+    return (
+        f"To debug these tests before approving, run from {PROJECT_ROOT}:\n"
+        f"  {' '.join(env)} \\\n"
+        "    npx playwright test --project=generated --debug"
+    )
+
+
+def ask_human(payload: Any, reviewer: str, settings: Settings | None = None) -> dict[str, Any]:
     if payload["kind"] == "clarify_requirement":
         print(f"Question {payload['index']}/{payload['total']}: {payload['question']}")
         return {"answer": input("Answer: ").strip(), "reviewer": reviewer}
-    print(json.dumps(payload, indent=2, default=str))
+    if payload["kind"] == "approve_repo_changes":  # the diff as a diff, not a JSON string
+        print(json.dumps({k: v for k, v in payload.items() if k != "diff"}, indent=2))
+        print(payload["diff"])
+        print(
+            "Approve writes these files to automation_repo/ on that branch; nothing is committed."
+        )
+    else:
+        print(json.dumps(payload, indent=2, default=str))
+    if payload["kind"] == "approve_scripts" and settings is not None:
+        print(debug_command(settings, payload["run_id"]))
     answer = input("Approve? [y/N] ").strip().lower()  # anything but "y" = reject
     return {"approved": answer == "y", "reviewer": reviewer}
 
 
-def decide(payload: Any, reviewer: str, policy: ApprovePolicy) -> dict[str, Any]:
+# --execute: the only agents (and prompts) a run that starts at execution can reach
+EXECUTE_AGENTS = ("failure_analysis", "self_healing")
+
+
+def prepare_execution(
+    settings: Settings, loaded: LoadedRun, run_id: str, *, gate: bool
+) -> str | None:
+    """--execute: the selected tests into this run's own folder (the source run is never
+    touched), then the same gate the Automation Agent's output passed. None = ready."""
+    folder = run_dir(settings, run_id)
+    write_scripts(folder, loaded.scripts, loaded.pages)
+    if loaded.snapshots:  # failure analysis tells ui_drift from locator_issue with them
+        write_snapshots(folder, loaded.snapshots)
+    if not gate:
+        return None
+    result = run_gate(folder, loaded.scripts, settings)
+    return None if result.ok else f"gate: {result.stage}\n{result.errors}"
+
+
+SCRIPT_POLICY_GATES = frozenset({"approve_scripts", "approve_change_plan", "approve_repo_changes"})
+
+
+def decide(
+    payload: Any, reviewer: str, policy: ApprovePolicy, settings: Settings | None = None
+) -> dict[str, Any]:
     if policy == "ask":
-        return ask_human(payload, reviewer)
+        return ask_human(payload, reviewer, settings)
     if payload["kind"] == "clarify_requirement":
         raise NeedsHuman(payload["question"])
-    approved = policy == "scripts" and payload["kind"] == "approve_scripts"
+    # "scripts" also accepts the change plan (advice to the Automation Agent, whose scripts
+    # are still gated) and the repo changes (written to the clone's working tree only: the
+    # person reviews, commits and pushes them)
+    approved = policy == "scripts" and payload["kind"] in SCRIPT_POLICY_GATES
     print(f"{payload['kind']}: {'approved' if approved else 'rejected'} by policy {policy}")
     return {"approved": approved, "reviewer": f"policy:{policy}"}
+
+
+def repo_write_line(state: WorkflowState) -> str:
+    """What happened to the automation repo, for the person who commits and pushes."""
+    if state.repo_write is not None:
+        w = state.repo_write
+        return (
+            f"automation repo: {len(w.files)} files changed on branch {w.branch} "
+            f"({', '.join(w.files)}). Review with `git -C automation_repo diff`, "
+            "then commit and push yourself"
+        )
+    for e in reversed(state.events):
+        if e.node in ("repo_write", "apply_repo_changes") and e.detail.startswith("error="):
+            return f"automation repo: no changes written ({e.detail.removeprefix('error=')})"
+    if state.repo_changes is not None:
+        return "automation repo: changes rejected, nothing written"
+    return ""
+
+
+def still_blocked_message(questions: Sequence[str], rounds: int, max_rounds: int) -> str:
+    """Why the run stopped with open questions. The router stops when the rounds are used
+    up, so the LAST questions were never asked: say so, or it looks like a skipped gate."""
+    if max_rounds == 0:
+        why = "clarification is off (APP_MAX_CLARIFICATION_ROUNDS=0), so these were not asked"
+    else:
+        why = (
+            f"all {rounds} of {max_rounds} clarification rounds were used "
+            "(APP_MAX_CLARIFICATION_ROUNDS), so these new questions were not asked"
+        )
+    lines = "\n".join(f"  - {q}" for q in questions)
+    return f"needs clarification: {why}.\n{lines}\nAdd the answers to the story and run again."
 
 
 def print_results(state: WorkflowState, settings: Settings) -> None:
@@ -161,7 +265,7 @@ async def run_workflow(
         config["callbacks"] = list(callbacks)
     out = await graph.ainvoke(start, config, version="v2")
     while out.interrupts:  # one pause per question / approval gate
-        answer = decide(out.interrupts[0].value, reviewer, policy)
+        answer = decide(out.interrupts[0].value, reviewer, policy, settings)
         try:
             out = await graph.ainvoke(Command(resume=answer), config, version="v2")
         except ValidationError as exc:  # rejected before it was saved: ask again
@@ -170,7 +274,7 @@ async def run_workflow(
     return final
 
 
-async def read_jira_story(settings: Settings, key: str) -> str:
+async def read_jira_story(settings: Settings, key: str) -> SourceText:
     """Step 11a: the READ-ONLY Jira server, started for this one call."""
     params = mcp_servers.jira_reader(settings)
     async with open_tools(
@@ -193,10 +297,14 @@ async def read_confluence_pages(settings: Settings, refs: Sequence[str]) -> list
         timeout_s=settings.mcp_timeout_s,
     ) as reader:
         for ref in refs:
-            pid, title, text = await fetch_page(
-                reader, ref, base_url=str(settings.confluence_url), spaces=settings.allowed_spaces
+            out.append(
+                await fetch_page(
+                    reader,
+                    ref,
+                    base_url=str(settings.confluence_url),
+                    spaces=settings.allowed_spaces,
+                )
             )
-            out.append(make_source("confluence", pid, text, title))
     return out
 
 
@@ -206,16 +314,27 @@ async def read_remote_sources(
     """Jira first (it is the story id and the defects' link target), then the pages."""
     out: list[SourceText] = []
     if jira:
-        out.append(make_source("jira", jira, await read_jira_story(settings, jira)))
+        out.append(await read_jira_story(settings, jira))
     if pages:
         out += await read_confluence_pages(settings, pages)
     return out
 
 
+def file_source(path: Path) -> SourceText:
+    """A story file. created = its birth time where the OS keeps one (macOS, BSD; not most
+    Linux filesystems), updated = its last modification; both as UTC dates."""
+    stat = path.stat()
+    return make_source(
+        "file",
+        path.name,
+        path.read_text(encoding="utf-8"),
+        created=getattr(stat, "st_birthtime", None),
+        updated=stat.st_mtime,
+    )
+
+
 def local_sources(args: argparse.Namespace) -> list[SourceText]:
-    out = [
-        make_source("file", path.name, path.read_text(encoding="utf-8")) for path in args.story_file
-    ]
+    out = [file_source(path) for path in args.story_file]
     if args.story is not None:
         out.append(make_source("text", "inline", args.story))
     return out
@@ -304,6 +423,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--file-defects", action="store_true", help="Step 11a: Jira bugs")
     parser.add_argument("--commit", action="store_true", help="Step 11b: commit green tests")
     parser.add_argument(
+        "--automation-repo",
+        action="store_true",
+        help="clone + index APP_AUTOMATION_REPO_URL and plan reuse / extend / create first",
+    )
+    parser.add_argument(
+        "--execute",
+        metavar="RUN_ID",
+        help="start at execution: re-run the tests of an earlier run (sandbox run id)",
+    )
+    parser.add_argument(
+        "--test",
+        action="append",
+        default=[],
+        metavar="TEST",
+        help="with --execute: only this test, SC-2 or sc-2.spec.ts (repeatable; default all)",
+    )
+    parser.add_argument(
         "--approve-policy",
         choices=["ask", "scripts", "reject"],
         default="ask",
@@ -325,14 +461,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.debug:
         enable_debug()
     count = (args.story is not None) + len(args.story_file) + bool(args.jira) + len(args.confluence)
-    if count == 0:
+    executing = args.execute is not None
+    if args.test and not executing:
+        parser.error("--test needs --execute <run-id>")
+    if executing and (count or args.automation_repo):
+        parser.error("--execute runs existing tests: no story sources, no --automation-repo")
+    if not executing and count == 0:
         parser.error("give a story source: --story, --story-file, --jira or --confluence")
     if count > MAX_SOURCES:
         parser.error(f"at most {MAX_SOURCES} story sources per run")
-    if args.jira is None and not args.story_id:
+    if not executing and args.jira is None and not args.story_id:
         parser.error("--story-id is required unless --jira gives the key")
 
     settings = get_settings()
+    loaded: LoadedRun | None = None
+    if executing:  # read (and checked) before any model is built
+        try:
+            loaded = load_run(settings, args.execute, args.test)
+        except (LoadError, OSError) as exc:
+            print(f"error: --execute {args.execute}: {exc}", file=sys.stderr)
+            return EXIT_NO_SCRIPTS
+    agents = EXECUTE_AGENTS if executing else tuple(AGENT_PROMPTS)
     story_id, story_key = args.jira or args.story_id, args.jira
     try:
         local = local_sources(args)
@@ -346,15 +495,38 @@ def main(argv: list[str] | None = None) -> int:
         try:  # validate EVERY agent's operator values BEFORE any model is built or called
             values = parse_prompt_vars(args.prompt_var)
             prompts = {
-                agent: render_for(agent, values.get(agent, {}), interactive=interactive)
-                for agent in AGENT_PROMPTS
+                agent: render_for(
+                    agent,
+                    values.get(agent, {}),
+                    interactive=interactive,
+                    ollama=settings.uses_ollama(MODEL_AGENT[agent]),
+                )
+                for agent in agents
             }
         except PromptVariableError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_BAD_PROMPT_VARS
-        if problem := target_problem(settings):  # before any model call costs time or money
+        # --execute: no exploration, no RAG. The runner starts its own ShopFlow (D29).
+        if not executing and (problem := target_problem(settings)):  # before any model call
             print(f"error: {problem}", file=sys.stderr)
             return EXIT_TARGET_NOT_READY
+        try:  # RAG backend opened (and checked) before any model: plug and play by settings
+            retriever = None if executing else make_retriever(settings)
+        except KnowledgeError as exc:
+            print(f"error: knowledge base: {exc}", file=sys.stderr)
+            return EXIT_INTEGRATION
+        repo_node: dict[str, Any] = {}
+        if args.automation_repo:  # cloned, indexed and profiled before any model call
+            try:
+                prepared = prepare_repo(settings)
+                repo_retriever = open_repo_retriever(settings)
+            except RepoError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_INTEGRATION
+            print(
+                f"automation repo: {prepared.profile.kind}, {len(prepared.profile.files)} files "
+                f"({prepared.summary})"
+            )
         try:  # integrations checked (and remote sources read) before any model
             extra = integration_nodes(settings, args)
             if args.jira or args.confluence:  # before the graph: the story is its input
@@ -370,36 +542,105 @@ def main(argv: list[str] | None = None) -> int:
         except ToolCallError as exc:
             print(f"error: reading a story source: {exc}", file=sys.stderr)
             return EXIT_INTEGRATION
-        model = get_chat_model(settings)
+        # One model per agent: with USE_OLLAMA_MODEL=true every agent except the Automation
+        # Agent runs on Ollama. Ollama-only workarounds follow each agent's own model.
+        needed = EXECUTE_AGENTS if executing else MODEL_AGENTS
+        models = {agent: get_chat_model(settings, agent) for agent in needed}
+        explore_on_ollama = settings.uses_ollama("automation")
+        if args.automation_repo:
+            repo_node["repo_analysis"] = make_repo_analysis_node(
+                models["repo_analysis"],
+                prompts["repo_analysis"],
+                root=prepared.root,
+                profile=prepared.profile,
+                retriever=repo_retriever,
+                top_k=settings.automation_top_k,
+                max_chunks=settings.automation_max_chunks,
+                max_details=settings.automation_max_details,
+            )
+            repo_node["repo_write"] = make_repo_write_node(
+                models["repo_write"],
+                prompts["repo_write"],
+                root=prepared.root,
+                profile=prepared.profile,
+                secrets=(settings.demo_password.get_secret_value(),),
+            )
+            repo_node["apply_repo_changes"] = make_apply_repo_changes_node(prepared.root)
+        story_nodes: dict[str, Any] = {}
+        # --execute never reaches these: they stay stubs (retriever is None only then)
+        if not executing and retriever is not None:
+            story_nodes = dict(
+                requirement=make_requirement_node(
+                    models["requirement"],
+                    prompts["requirement"],
+                    ollama=settings.uses_ollama("requirement"),
+                ),
+                test_design=make_test_design_node(
+                    models["test_design"],
+                    prompts["test_design"],
+                    retriever=retriever,
+                    top_k=settings.knowledge_top_k,
+                    max_chunks=settings.knowledge_max_chunks,
+                ),
+                automation=make_automation_node(
+                    models["automation"],
+                    prompts["automation_explore"],
+                    prompts["automation_write"],
+                    settings=settings,
+                    tools_factory=lambda plan_text: playwright_tools(
+                        settings, plan_text, ollama=explore_on_ollama
+                    ),
+                    gate=run_gate,
+                    retriever=retriever,
+                    ollama=explore_on_ollama,
+                ),
+            )
         nodes = dataclasses.replace(
             nodes,
-            requirement=make_requirement_node(model, prompts["requirement"]),
-            test_design=make_test_design_node(model, prompts["test_design"]),
-            automation=make_automation_node(
-                model,
-                prompts["automation_explore"],
-                prompts["automation_write"],
-                settings=settings,
-                tools_factory=lambda: playwright_tools(settings),
-                gate=run_gate,
-            ),
+            **story_nodes,
             execution=make_execution_node(settings, run=run_playwright),
             failure_analysis=make_failure_analysis_node(
-                model, prompts["failure_analysis"], settings
+                models["failure_analysis"], prompts["failure_analysis"], settings
             ),
             self_healing=make_self_healing_node(
-                settings, model, prompts["self_healing"], run=run_playwright, gate=run_gate
+                settings,
+                models["self_healing"],
+                prompts["self_healing"],
+                run=run_playwright,
+                gate=run_gate,
             ),
             apply_heal=make_apply_heal_node(settings),
             evaluation=make_evaluation_node(),
+            **repo_node,
             **extra,
         )
         versions = {agent: p.version_id for agent, p in prompts.items()}
-    elif args.jira or args.confluence:
-        print("error: --jira and --confluence need the real agents (not --stub)", file=sys.stderr)
+    elif args.jira or args.confluence or args.automation_repo:
+        print(
+            "error: --jira, --confluence and --automation-repo need the real agents (not --stub)",
+            file=sys.stderr,
+        )
         return EXIT_INTEGRATION
     parts = [*remote, *local]
-    story = combine(parts)
+    if settings.uses_ollama("requirement"):  # Ollama only (ollama-fixes 1.12): cap each source
+        parts = [capped(p) for p in parts]
+    run_id = uuid.uuid4().hex
+    entry: Entry = "story"
+    if loaded is not None:  # --execute: the state starts where approve_scripts expects it
+        entry = "execution"
+        if problem := prepare_execution(settings, loaded, run_id, gate=not args.stub):
+            print(f"no scripts: {args.execute} no longer passes the {problem}", file=sys.stderr)
+            return EXIT_NO_SCRIPTS
+        story_id = (
+            args.story_id
+            or (loaded.plan.story_id if loaded.plan else "")
+            or (f"rerun-{loaded.source[:12]}")
+        )
+        tests = ", ".join(s.path for s in loaded.scripts)
+        story = f"Re-run of run {loaded.source}: {tests}"
+        print(f"execute: {len(loaded.scripts)} tests from run {loaded.source} ({tests})")
+    else:
+        story = combine(parts)
 
     graph = build_graph(
         nodes,
@@ -407,8 +648,8 @@ def main(argv: list[str] | None = None) -> int:
         max_heal_rounds=settings.max_heal_rounds,
         max_clarification_rounds=settings.max_clarification_rounds,
         heal_min_confidence=settings.heal_min_confidence,
+        entry=entry,
     )
-    run_id = uuid.uuid4().hex
     start = WorkflowState(
         run_id=run_id,
         story_id=story_id,
@@ -416,6 +657,9 @@ def main(argv: list[str] | None = None) -> int:
         story_key=story_key,
         sources=tuple(p.source for p in parts),
         prompt_versions=versions,
+        plan=loaded.plan if loaded else None,
+        scripts=loaded.scripts if loaded else (),
+        pages=loaded.pages if loaded else (),
     )
     tracer = build_tracer(settings, secrets_of(settings))
     try:
@@ -441,6 +685,9 @@ def main(argv: list[str] | None = None) -> int:
     except TestDesignAgentError as exc:
         print(f"no test plan: {exc}", file=sys.stderr)
         return EXIT_NO_TEST_PLAN
+    except RepoAnalysisError as exc:
+        print(f"no change plan: {exc}", file=sys.stderr)
+        return EXIT_NO_CHANGE_PLAN
     except AutomationAgentError as exc:
         print(f"no scripts: {exc}", file=sys.stderr)
         return EXIT_NO_SCRIPTS
@@ -455,6 +702,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"defect: {d.key} {'created' if d.created else 'already filed'}")
     if final.commit is not None:
         print(f"commit: {final.commit.branch} ({len(final.commit.files)} files)")
+    if line := repo_write_line(final):
+        print(line)
     if trace.url:
         print(f"trace: {trace.url}")
     if not args.no_report:
@@ -462,8 +711,14 @@ def main(argv: list[str] | None = None) -> int:
         shown = md.relative_to(PROJECT_ROOT) if md.is_relative_to(PROJECT_ROOT) else md
         print(f"report: {shown} (+ report.html)")
     if final.requirement is not None and final.requirement.blocking_questions and not final.plan:
-        open_questions = "; ".join(q.text for q in final.requirement.blocking_questions)
-        print(f"needs clarification: {open_questions}", file=sys.stderr)
+        print(
+            still_blocked_message(
+                [q.text for q in final.requirement.blocking_questions],
+                final.clarification_rounds,
+                settings.max_clarification_rounds,
+            ),
+            file=sys.stderr,
+        )
         return EXIT_NEEDS_CLARIFICATION
     return 0
 

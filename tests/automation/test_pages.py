@@ -9,13 +9,28 @@ from pydantic import ValidationError
 from agentic_qa.automation.pages import (
     page_problems,
     pages_json,
+    prune_unused,
     render_fixtures,
     render_locator,
     render_page,
+    snapshot_elements,
+    snapshot_path,
+    suggest,
     ts_string,
 )
-from agentic_qa.state import Locator, LocatorSpec, PageModel
-from tests.data.generated_specs import LOGIN_PAGE_DATA, PAGE_MODELS, PRODUCTS_PAGE_DATA
+from agentic_qa.state import (
+    HostedPageModel,
+    Locator,
+    LocatorSpec,
+    OllamaPageModel,
+    PageModel,
+)
+from tests.data.generated_specs import (
+    LOGIN_PAGE_DATA,
+    PAGE_MODELS,
+    PRODUCTS_PAGE_DATA,
+    hosted_draft,
+)
 from tests.fakes import LOGIN_PAGE, PRODUCTS_PAGE
 
 
@@ -139,14 +154,152 @@ def test_grounded_pages_have_no_problems() -> None:
 
 def test_a_string_no_snapshot_shows_is_a_problem() -> None:
     problems = page_problems(PAGE_MODELS, [LOGIN_PAGE])
+    no_page = "; you saw no snapshot of /inventory, so use only elements from the pages you saw"
     assert problems == [
         "ProductsPage.heading: 'Products' is not on any page you saw; copy names exactly "
-        "from the snapshots",
+        f"from the snapshots{no_page}",
         "ProductsPage.addCoffeeMug: 'Add Coffee Mug to cart' is not on any page you saw; "
-        "copy names exactly from the snapshots",
+        f"copy names exactly from the snapshots{no_page}",
         "ProductsPage.addCoffeeMug: 'Coffee Mug' is not on any page you saw; copy names "
-        "exactly from the snapshots",
+        f"exactly from the snapshots{no_page}",
     ]
+
+
+def _login_with(**targets: dict[str, Any]) -> PageModel:
+    """LOGIN_PAGE_DATA with some elements' targets replaced: username=..., signIn=..."""
+    elements = [
+        {**e, "locator": {"target": targets[e["name"]]}} if e["name"] in targets else e
+        for e in LOGIN_PAGE_DATA["elements"]
+    ]
+    return PageModel.model_validate({**LOGIN_PAGE_DATA, "elements": elements})
+
+
+def test_a_guessed_name_gets_what_the_page_shows_instead() -> None:
+    # SHOP-17 (2026-12-10, Claude): "Sign in" for the button the page calls "Login"
+    page = _login_with(signIn={"role": "button", "name": "Sign in"})
+    assert page_problems([page], [LOGIN_PAGE]) == [
+        "LoginPage.signIn: 'Sign in' is not on any page you saw; copy names exactly from the "
+        'snapshots; on /login the page shows: button "Login"'
+    ]
+
+
+def test_a_near_miss_gets_the_closest_names_of_the_same_kind() -> None:
+    page = _login_with(username={"label": "User name"})
+    [problem] = page_problems([page], [LOGIN_PAGE])
+    assert problem.endswith('on /login the page shows: textbox "Username"')
+
+
+def test_suggestions_come_from_every_snapshot_of_the_page_newest_first() -> None:
+    renamed = LOGIN_PAGE.replace('button "Login"', 'button "Log in"')
+    page = _login_with(signIn={"role": "button", "name": "Sign in"})
+    [problem] = page_problems([page], [renamed, LOGIN_PAGE])  # newest first
+    assert problem.endswith('on /login the page shows: button "Log in", button "Login"')
+
+
+# SHOP-17 (2026-12-10): exploration clicked "Add Baseball Cap to cart", so the newest
+# /inventory snapshot shows "Remove ..." and only the older one shows the button to click.
+AFTER_ADD = PRODUCTS_PAGE.replace(
+    'button "Add Baseball Cap to cart"', 'button "Remove Baseball Cap from cart"'
+)
+ADD_CAP = PageModel.model_validate(
+    {
+        "name": "InventoryPage",
+        "url_path": "/inventory",
+        "elements": [
+            {
+                "name": "addBaseballCapToCart",
+                "locator": {"target": {"role": "button", "name": "Add Baseball Cap to cart"}},
+            }
+        ],
+    }
+)
+
+
+def test_a_name_from_an_earlier_state_of_the_page_passes_the_check() -> None:
+    assert 'button "Add Baseball Cap to cart"' not in AFTER_ADD
+    assert page_problems([ADD_CAP], [AFTER_ADD, PRODUCTS_PAGE]) == []  # newest first
+
+
+def test_a_name_no_state_of_the_page_shows_still_fails_with_the_newest_state_first() -> None:
+    typo = ADD_CAP.model_copy(
+        update={
+            "elements": (
+                ADD_CAP.elements[0].model_copy(
+                    update={
+                        "locator": LocatorSpec(
+                            target=Locator(role="button", name="Add Baseball Cap to Cart")
+                        )
+                    }
+                ),
+            )
+        }
+    )
+    [problem] = page_problems([typo], [AFTER_ADD, PRODUCTS_PAGE])
+    assert 'the page shows: button "Remove Baseball Cap from cart"' in problem  # newest state
+    assert 'button "Add Baseball Cap to cart"' in problem  # the earlier state is offered too
+
+
+def test_snapshot_elements_and_path() -> None:
+    assert snapshot_path(LOGIN_PAGE) == "/login"
+    assert snapshot_path("- Page URL: /cart/\n") == "/cart"
+    assert snapshot_path("no url") is None
+    assert snapshot_elements(LOGIN_PAGE) == [
+        ("heading", "Login"),
+        ("textbox", "Username"),
+        ("textbox", "Password"),
+        ("button", "Login"),
+        ("text", "Username"),
+        ("text", "Password"),
+    ]
+
+
+def test_suggest_falls_back_to_close_names_of_any_kind() -> None:
+    assert suggest("Usernme", None, LOGIN_PAGE) == ['textbox "Username"', 'text "Username"']
+    assert suggest("Checkout", frozenset({"link"}), LOGIN_PAGE) == []  # nothing alike
+
+
+# ---- pruning: only what the specs use -----------------------------------------------------
+
+
+def test_prune_keeps_what_the_specs_and_used_actions_need() -> None:
+    sc1 = "await loginPage.login('u', p);\nawait expect(productsPage.heading).toBeVisible();"
+    kept, dropped = prune_unused(PAGE_MODELS, [sc1])
+    login, products = kept
+    assert [e.name for e in login.elements] == ["username", "password", "signIn"]
+    assert [a.name for a in login.actions] == ["login"]
+    assert [e.name for e in products.elements] == ["heading"]
+    assert dropped == ["LoginPage.heading", "LoginPage.error", "ProductsPage.addCoffeeMug"]
+
+
+def test_prune_drops_an_unused_action_and_its_elements() -> None:
+    kept, dropped = prune_unused(PAGE_MODELS[:1], ["await expect(loginPage.error).toBeVisible();"])
+    assert [e.name for e in kept[0].elements] == ["error"] and kept[0].actions == ()
+    assert dropped == [
+        "LoginPage.login",
+        "LoginPage.heading",
+        "LoginPage.username",
+        "LoginPage.password",
+        "LoginPage.signIn",
+    ]
+
+
+def test_prune_drops_a_page_no_spec_names() -> None:
+    kept, dropped = prune_unused(PAGE_MODELS, ["await loginPage.login('u', p);"])
+    assert [p.name for p in kept] == ["LoginPage"]
+    assert "ProductsPage" in dropped
+
+
+def test_prune_keeps_a_page_used_only_for_goto_whole() -> None:
+    kept, dropped = prune_unused(PAGE_MODELS[:1], ["await loginPage.goto();"])
+    assert kept == PAGE_MODELS[:1] and dropped == []
+
+
+def test_an_unneeded_invented_element_no_longer_fails_the_check() -> None:
+    page = _login_with(heading={"role": "heading", "name": "Welcome back"})  # never used
+    code = ["await loginPage.login('u', p);"]
+    assert page_problems([page], [LOGIN_PAGE]) != []
+    kept, _ = prune_unused([page], code)
+    assert page_problems(kept, [LOGIN_PAGE]) == []
 
 
 def test_test_ids_are_not_grounded_against_snapshots() -> None:
@@ -186,7 +339,7 @@ def _action(*steps: dict[str, Any], params: tuple[str, ...] = ()) -> list[dict[s
         (_login(name="Login"), "pattern"),
         (_login(url_path="http://x/login"), "pattern"),
         (_login(elements=[*LOGIN_PAGE_DATA["elements"], LOGIN_PAGE_DATA["elements"][0]]), "twice"),
-        (_login(actions=[{**LOGIN_PAGE_DATA["actions"][0], "name": "heading"}]), "twice"),
+        (_login(actions=[LOGIN_PAGE_DATA["actions"][0]] * 2), "twice"),
         (_login(actions=_action({"element": "nope", "op": "click"})), "unknown element"),
         (_login(actions=_action({"element": "username", "op": "fill"})), "needs an arg"),
         (
@@ -209,6 +362,90 @@ def _action(*steps: dict[str, Any], params: tuple[str, ...] = ()) -> list[dict[s
 def test_page_model_rejects(data: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         PageModel.model_validate(data)
+
+
+# SHOP-17, 2026-12-10: Claude named a CartPage action `goto` on both attempts
+_GOTO_ACTION = {"name": "goto", "steps": [{"element": "signIn", "op": "click"}]}
+
+
+@pytest.mark.parametrize("model", [PageModel, OllamaPageModel, HostedPageModel])
+def test_a_reserved_name_says_why_and_what_to_use_instead(model: type[Any]) -> None:
+    data = _login(actions=[_GOTO_ACTION])
+    if model is HostedPageModel:
+        data = hosted_draft({"pages": [data], "scripts": []})["pages"][0]
+    with pytest.raises(ValidationError, match="reserved names: goto") as caught:
+        model.model_validate(data)
+    text = str(caught.value)
+    assert "goto is the built-in goto() that opens the page's url_path" in text
+    assert "proceedToCheckout" in text
+
+
+# SHOP-17, 2026-12-09: qwen2.5 named the Finish button and the action that clicks it `finish`.
+OVERVIEW_CLASH: dict[str, Any] = {
+    "name": "CheckoutOverviewPage",
+    "url_path": "/checkout/overview",
+    "elements": [
+        {"name": "total", "locator": {"target": {"test_id": "total"}}},
+        {"name": "finish", "locator": {"target": {"role": "button", "name": "Finish"}}},
+    ],
+    "actions": [{"name": "finish", "steps": [{"element": "finish", "op": "click"}]}],
+}
+
+
+def test_an_element_named_like_an_action_is_renamed_after_its_role() -> None:
+    page = OllamaPageModel.model_validate(OVERVIEW_CLASH)
+
+    assert [e.name for e in page.elements] == ["total", "finishButton"]
+    assert [a.name for a in page.actions] == ["finish"]  # specs call the action: name kept
+    assert [s.element for s in page.actions[0].steps] == ["finishButton"]
+    assert "this.finishButton.click()" in render_page(PageModel.model_validate(page.model_dump()))
+
+
+@pytest.mark.parametrize(
+    ("role", "name", "expected"),
+    [
+        ("link", "cancel", "cancelLink"),
+        ("textbox", "postalCode", "postalCodeField"),
+        ("heading", "heading", "headingElement"),  # not headingHeading
+        (None, "finish", "finishElement"),  # no role: generic suffix
+    ],
+)
+def test_the_rename_suffix_comes_from_the_role(role: str | None, name: str, expected: str) -> None:
+    target = {"role": role, "name": "X"} if role else {"text": "X"}
+    data = {
+        **OVERVIEW_CLASH,
+        "elements": [{"name": name, "locator": {"target": target}}],
+        "actions": [{"name": name, "steps": [{"element": name, "op": "click"}]}],
+    }
+    assert OllamaPageModel.model_validate(data).elements[0].name == expected
+
+
+def test_the_rename_never_takes_a_name_already_used() -> None:
+    data = {
+        **OVERVIEW_CLASH,
+        "elements": [
+            *OVERVIEW_CLASH["elements"],
+            {"name": "finishButton", "locator": {"target": {"text": "Finish now"}}},
+        ],
+    }
+    names = [e.name for e in OllamaPageModel.model_validate(data).elements]
+    assert names == ["total", "finishElement", "finishButton"]
+
+
+def test_a_clash_between_two_elements_is_not_repaired_and_the_error_says_why() -> None:
+    finish = OVERVIEW_CLASH["elements"][1]
+    data = {**OVERVIEW_CLASH, "elements": [finish, finish]}
+    with pytest.raises(ValidationError, match="names used twice: finish") as caught:
+        OllamaPageModel.model_validate(data)
+    assert "an element and an action can't share a name" in str(caught.value)
+    assert "finishButton" in str(caught.value)
+
+
+def test_only_the_ollama_page_model_renames_and_hints() -> None:
+    # ollama-fixes 1.19 is Ollama only: the plain model rejects the clash without a hint
+    with pytest.raises(ValidationError, match="names used twice: finish") as caught:
+        PageModel.model_validate(OVERVIEW_CLASH)
+    assert "can't share a name" not in str(caught.value)
 
 
 @pytest.mark.parametrize(

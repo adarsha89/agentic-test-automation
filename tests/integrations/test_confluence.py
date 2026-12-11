@@ -27,7 +27,12 @@ PAGE = {
 async def test_one_page_is_read_by_id_with_the_read_tool_only() -> None:
     reader = FakeCaller(CONFLUENCE_READ_TOOLS, confluence_get_page=[PAGE])
     got = await fetch_page(reader, f"{SITE}/spaces/QA/pages/123/Login+spec", base_url=SITE)
-    assert got == ("123", "Login spec", "# Login\nLocked users see an error.")
+    assert (got.source.ref, got.source.title, got.text) == (
+        "123",
+        "Login spec",
+        "# Login\nLocked users see an error.",
+    )
+    assert (got.source.kind, got.source.created, got.source.updated) == ("confluence", "", "")
     assert reader.calls == [
         (
             "confluence_get_page",
@@ -89,3 +94,19 @@ async def test_the_reader_cannot_write() -> None:
     reader = FakeCaller(CONFLUENCE_READ_TOOLS)
     with pytest.raises(ToolBoundaryError):
         await reader.call("confluence_update_page", {"page_id": "123"})
+
+
+async def test_the_page_dates_come_from_its_metadata() -> None:
+    # recorded from mcp-atlassian 0.24.8 (page 753668, 2026-12-10)
+    dated = {"metadata": {**PAGE["metadata"], "created": "2026-12-09 18:50:12 IST",
+                          "updated": "2026-12-10 09:01:00 IST"}}  # fmt: skip
+    reader = FakeCaller(CONFLUENCE_READ_TOOLS, confluence_get_page=[dated])
+    got = await fetch_page(reader, "123", base_url=SITE)
+    assert (got.source.created, got.source.updated) == ("2026-12-09", "2026-12-10")
+
+
+async def test_updated_falls_back_to_the_latest_version_date() -> None:
+    dated = {"metadata": {**PAGE["metadata"], "version_date": "2026-12-09T13:20:12.272Z"}}
+    reader = FakeCaller(CONFLUENCE_READ_TOOLS, confluence_get_page=[dated])
+    got = await fetch_page(reader, "123", base_url=SITE)
+    assert (got.source.created, got.source.updated) == ("", "2026-12-09")

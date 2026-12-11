@@ -9,8 +9,11 @@ Pure functions, no I/O. Two promises the rest of the system relies on:
    healed locator is a one-line diff and an error location names one element.
 """
 
+import difflib
 import json
+import re
 from collections.abc import Iterable, Sequence
+from urllib.parse import urlsplit
 
 from agentic_qa.state import GeneratedPage, Locator, LocatorSpec, PageModel
 
@@ -138,17 +141,104 @@ def pages_json(pages: Iterable[PageModel]) -> str:
 # ---- checks on the model's page data (code, before anything is written) --------------------
 
 
-def _texts(spec: LocatorSpec) -> list[str]:
-    """Every user-visible string of a locator: what must be on a page the agent saw.
-    Test ids are not in ARIA snapshots, so they can't be checked here (Step 7 will)."""
-    locs = [spec.target, spec.within, spec.within_has]
-    out = [loc.value for loc in locs if loc and loc.value and loc.test_id is None]
-    out += [t for t in (spec.within_has_text, spec.has_text) if t]
+# Roles a getByLabel / getByPlaceholder locator finds: form controls.
+_FORM_ROLES = frozenset(
+    {"textbox", "searchbox", "combobox", "checkbox", "radio", "spinbutton", "slider", "switch"}
+)
+MAX_SUGGESTIONS = 5
+# snapshot lines: `- button "Login" [ref=e10]` (role + name) and `- text: Username`
+_NAMED_LINE = re.compile(r'^\s*- ([a-z]+) "((?:[^"\\]|\\.)*)"', re.MULTILINE)
+_TEXT_LINE = re.compile(r"^\s*- text: (.+?)\s*$", re.MULTILINE)
+_URL_LINE = re.compile(r"^- Page URL: (\S+)", re.MULTILINE)
+
+
+def locator_texts(spec: LocatorSpec) -> list[tuple[str, frozenset[str] | None]]:
+    """Every user-visible string of a locator, with the roles it may be the name of (None:
+    any). That's what must be on a page the agent saw. Test ids are not in ARIA snapshots,
+    so they can't be checked here (Step 7 will)."""
+    out: list[tuple[str, frozenset[str] | None]] = []
+    for loc in (spec.target, spec.within, spec.within_has):
+        if loc is None or not loc.value or loc.test_id is not None:
+            continue
+        if loc.role is not None:
+            out.append((loc.value, frozenset({loc.role})))
+        elif loc.label is not None or loc.placeholder is not None:
+            out.append((loc.value, _FORM_ROLES))
+        else:
+            out.append((loc.value, None))
+    out += [(t, None) for t in (spec.within_has_text, spec.has_text) if t]
     return out
 
 
+def snapshot_path(snapshot: str) -> str | None:
+    """'- Page URL: http://host/login' (or '/login', origin already removed) -> '/login'."""
+    found = _URL_LINE.search(snapshot)
+    return (urlsplit(found.group(1)).path.rstrip("/") or "/") if found else None
+
+
+def snapshot_elements(snapshot: str) -> list[tuple[str, str]]:
+    """(role, name) of every named element a snapshot shows; `- text:` lines as role text."""
+    named = [(m.group(1), m.group(2)) for m in _NAMED_LINE.finditer(snapshot)]
+    return named + [("text", m.group(1)) for m in _TEXT_LINE.finditer(snapshot)]
+
+
+def suggest(text: str, roles: frozenset[str] | None, snapshot: str) -> list[str]:
+    """What the page shows instead of `text`, as snapshot lines (button "Login"): the
+    closest names of the same kind of element, else every name of that kind, else the
+    closest names of any kind. Code picks the candidates; the model picks among them.
+    `snapshot` may be several snapshots of one page, newest first: candidates keep that
+    order (the newest state first), not difflib's score order."""
+    elements = list(dict.fromkeys(snapshot_elements(snapshot)))  # unique, in page order
+    same = [e for e in elements if roles is None or e[0] in roles]
+
+    def shown(found: Sequence[tuple[str, str]]) -> list[str]:
+        return [f'{role} "{name}"' for role, name in found[:MAX_SUGGESTIONS]]
+
+    def closest(pool: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+        names = difflib.get_close_matches(text, [n for _, n in pool], MAX_SUGGESTIONS, 0.5)
+        return [e for e in pool if e[1] in names]
+
+    if near := closest(same):
+        return shown(list(dict.fromkeys(near)))
+    if same and roles is not None:
+        return shown(same)
+    return shown(list(dict.fromkeys(closest(elements))))
+
+
+def ungrounded(
+    pages: Sequence[PageModel], snapshots: Sequence[str]
+) -> list[tuple[PageModel, str, str, frozenset[str] | None]]:
+    """(page, element name, text, roles) for every string no snapshot shows."""
+    seen = "\n".join(snapshots)
+    return [
+        (page, element.name, text, roles)
+        for page in pages
+        for element in page.elements
+        for text, roles in locator_texts(element.locator)
+        if text not in seen
+    ]
+
+
+def _hint(
+    page: PageModel, text: str, roles: frozenset[str] | None, snaps: dict[str, list[str]]
+) -> str:
+    own = snaps.get(page.url_path.rstrip("/") or "/")
+    if not own:  # nothing to choose from: say so, never invite another guess
+        return (
+            f"; you saw no snapshot of {page.url_path}, so use only elements from the pages you saw"
+        )
+    if options := suggest(text, roles, "\n".join(own)):
+        return f"; on {page.url_path} the page shows: {', '.join(options)}"
+    return ""
+
+
 def page_problems(pages: Sequence[PageModel], snapshots: Sequence[str]) -> list[str]:
-    """Problems the model can fix: duplicate pages, strings no snapshot shows."""
+    """Problems the model can fix: duplicate pages, strings no snapshot shows. For a missing
+    string, the page's own snapshots say what is there instead (check, then choose again).
+
+    `snapshots`: EVERY snapshot exploration took, newest first, not only the ones the write
+    prompt got. One URL has several states: SHOP-17 (2026-12-10) clicked "Add Baseball Cap to
+    cart", so the newest /inventory snapshot showed "Remove ..." and the right name failed."""
     problems: list[str] = []
     names = [p.name for p in pages]
     paths = [p.path for p in pages]
@@ -156,16 +246,50 @@ def page_problems(pages: Sequence[PageModel], snapshots: Sequence[str]) -> list[
         problems.append(f"page objects listed twice: {', '.join(dupes)}")
     elif dupes := sorted({p for p in paths if paths.count(p) > 1}):
         problems.append(f"page objects with the same file: {', '.join(dupes)}")
-    seen = "\n".join(snapshots)
-    for page in pages:
-        for element in page.elements:
-            for text in _texts(element.locator):
-                if text not in seen:
-                    problems.append(
-                        f"{page.name}.{element.name}: {text!r} is not on any page you saw; "
-                        "copy names exactly from the snapshots"
-                    )
+    snaps: dict[str, list[str]] = {}  # path -> its snapshots, newest first
+    for snap in snapshots:
+        if (path := snapshot_path(snap)) is not None:
+            snaps.setdefault(path, []).append(snap)
+    for page, element, text, roles in ungrounded(pages, snapshots):
+        problems.append(
+            f"{page.name}.{element}: {text!r} is not on any page you saw; copy names exactly "
+            f"from the snapshots{_hint(page, text, roles, snaps)}"
+        )
     return problems
+
+
+# ---- pruning: only what the specs use becomes code -------------------------------------------
+
+
+def prune_unused(
+    pages: Sequence[PageModel], codes: Sequence[str]
+) -> tuple[list[PageModel], list[str]]:
+    """Drop the page objects, actions and elements no spec uses, before they are checked:
+    an element the flow doesn't need can't fail the run, and isn't written as code.
+
+    Used = `<fixture>.<member>` in a spec (loginPage.login, productsPage.heading), plus the
+    elements a used action steps through. A page whose fixture no spec names is dropped.
+    A page that would be left with no element (only goto() used) is kept whole: a page
+    object needs one. A use this misses is not silent: tsc in the gate fails on it.
+    Returns the pages to keep and what was dropped ('LoginPage.heading', 'CartPage')."""
+    code = "\n".join(codes)
+    kept: list[PageModel] = []
+    dropped: list[str] = []
+    for page in pages:
+        if not re.search(rf"\b{page.fixture}\b", code):
+            dropped.append(page.name)
+            continue
+        used = set(re.findall(rf"\b{page.fixture}\s*\.\s*([A-Za-z_]\w*)", code))
+        actions = tuple(a for a in page.actions if a.name in used)
+        used |= {s.element for a in actions for s in a.steps}
+        elements = tuple(e for e in page.elements if e.name in used)
+        if not elements:
+            kept.append(page)
+            continue
+        dropped += [f"{page.name}.{a.name}" for a in page.actions if a not in actions]
+        dropped += [f"{page.name}.{e.name}" for e in page.elements if e not in elements]
+        kept.append(page.model_copy(update={"elements": elements, "actions": actions}))
+    return kept, dropped
 
 
 def to_generated(pages: Sequence[PageModel]) -> list[GeneratedPage]:

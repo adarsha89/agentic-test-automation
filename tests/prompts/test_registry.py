@@ -17,6 +17,7 @@ from agentic_qa.prompts.registry import (
     TEST_DESIGN_VARIABLES,
     PromptNotFound,
     get_prompt,
+    prompt_name,
 )
 
 
@@ -72,7 +73,7 @@ def test_render_is_byte_identical_and_versioned() -> None:
     second = get_prompt("requirement_analysis").render()
     assert first.text == second.text
     assert first.version_id == second.version_id
-    assert re.fullmatch(r"requirement_analysis@v2#[0-9a-f]{12}/[0-9a-f]{8}", first.version_id)
+    assert re.fullmatch(r"requirement_analysis@v3#[0-9a-f]{12}/[0-9a-f]{8}", first.version_id)
     assert "$" not in first.text  # every placeholder substituted
     assert "at most 8 atomic" in _flat(first.text)
 
@@ -118,9 +119,9 @@ def test_unknown_prompt_or_version(name: str, version: str | None) -> None:
 
 
 def test_every_agent_prompt_has_a_default_version() -> None:
-    for prompt_name in AGENT_PROMPTS.values():
-        assert prompt_name in DEFAULT_VERSIONS
-        assert get_prompt(prompt_name).version == DEFAULT_VERSIONS[prompt_name]
+    for name in AGENT_PROMPTS.values():
+        assert name in DEFAULT_VERSIONS
+        assert get_prompt(name).version == DEFAULT_VERSIONS[name]
 
 
 def test_explore_prompt_carries_the_placeholder_never_a_url() -> None:
@@ -137,15 +138,54 @@ def test_write_prompt_example_obeys_its_own_rules() -> None:
     assert "page.getBy" not in example and "new " not in example  # POM: fixtures only
 
 
+def test_explore_v2_one_call_a_turn_and_refs_as_target() -> None:
+    # SHOP-17: qwen2.5 sent 16 calls in one turn, with guessed targets
+    spec = get_prompt("automation_explore", "v2")
+    text = _flat(spec.render().text)
+    assert "Call one tool per answer, then wait for its result" in text
+    assert 'pass a ref from the latest snapshot as target, for example target "e12"' in text
+    assert "Never guess a target" in text
+    v1 = _flat(get_prompt("automation_explore", "v1").render().text)
+    assert "Use the ref values" in v1 and "one tool per answer" not in v1
+
+
 def test_the_old_write_prompt_is_kept_as_history() -> None:
     assert get_prompt("automation_write", "v1").version == "v1"
+    assert get_prompt("automation_write", "v2").version == "v2"
 
 
-def test_requirement_v1_is_kept_and_v2_knows_sources() -> None:
+def test_write_v3_says_which_snapshot_lines_are_not_roles() -> None:
+    # KAN-27: the model copied `generic` (the "Sort by" label) from a snapshot as a role.
+    for version in ("v3", "v4"):
+        text = _flat(get_prompt("automation_write", version).render().text)
+        assert "generic, strong, emphasis, text, term and definition are not roles" in text
+        assert '{"role": "combobox", "name": "Sort by"}' in text
+    assert "not roles" not in _flat(get_prompt("automation_write", "v2").render().text)
+
+
+def test_write_v4_keeps_element_and_action_names_apart() -> None:
+    # SHOP-17: the model named the Finish button and the action that clicks it `finish`.
+    text = _flat(get_prompt("automation_write", "v4").render().text)
+    assert "Give every element and every action of a page its own name" in text
+    assert "element finishButton" in text and "action finish that clicks finishButton" in text
+    assert "its own name" not in _flat(get_prompt("automation_write", "v3").render().text)
+
+
+def test_requirement_v1_v2_are_kept_and_v3_knows_sources() -> None:
     assert get_prompt("requirement_analysis", "v1").version == "v1"
+    assert get_prompt("requirement_analysis", "v2").version == "v2"
     text = _flat(get_prompt("requirement_analysis").render().text)
     assert '<source kind="..." ref="...">' in text
     assert "quotes both values and names both sources" in text
+
+
+def test_requirement_v3_leaves_ui_details_and_credentials_to_the_workflow() -> None:
+    # P13-6: v2 kept asking for labels, badges, passwords and form data, round after round
+    text = _flat(get_prompt("requirement_analysis").render().text)
+    assert "A later agent reads those from the app itself." in text
+    assert "the workflow provides the test users, their passwords" in text
+    assert "Never ask a more detailed version of it in a later round." in text
+    assert "A later agent" not in _flat(get_prompt("requirement_analysis", "v2").render().text)
 
 
 def test_failure_prompt_defines_every_category_and_leaks_no_label() -> None:
@@ -159,3 +199,51 @@ def test_failure_prompt_defines_every_category_and_leaks_no_label() -> None:
     # the seeded truth is the label: it must never be in the prompt (Step 8 security rule)
     for leak in ("tax_rounding", "cart_badge", "sort_price", "locked_user_can", "slow_inv", "v2"):
         assert leak not in text
+
+
+def test_explore_v3_is_the_default_and_says_click_do_not_guess_urls() -> None:
+    # 2026-12-10: qwen2.5 navigated to a guessed /cart/checkout instead of clicking "Checkout"
+    spec = get_prompt("automation_explore")
+    assert spec.version == "v3"
+    text = _flat(spec.render().text)
+    assert "click the link or button in the latest snapshot" in text
+    assert "Never guess a URL" in text
+    assert "Call one tool per answer" in text  # v2's rules stay
+    assert "Never guess a URL" not in _flat(get_prompt("automation_explore", "v2").render().text)
+
+
+# ---- hosted models get prompts without the Ollama-only rules (ollama-fixes) ----------------
+
+
+def test_prompt_name_picks_the_hosted_prompt_only_where_it_differs() -> None:
+    assert prompt_name("test_design", ollama=True) == "test_design"
+    assert prompt_name("test_design", ollama=False) == "test_design_hosted"
+    assert prompt_name("automation_write", ollama=False) == "automation_write_hosted"
+    for agent in ("requirement", "automation_explore", "failure_analysis", "self_healing"):
+        assert prompt_name(agent, ollama=False) == prompt_name(agent, ollama=True)
+
+
+def test_hosted_test_design_has_no_fewest_rule() -> None:  # 1.3
+    text = " ".join(get_prompt("test_design_hosted").render({"max_scenarios": "8"}).text.split())
+    assert "at most 8" in text
+    assert "fewest" not in text and "not a target" not in text
+
+
+def test_hosted_write_prompt_has_the_original_locator_format_and_no_ollama_rules() -> None:
+    text = " ".join(get_prompt("automation_write_hosted").render().text.split())
+    assert '{"strategy": "role", "role": "button", "value": "Login"}' in text  # 1.6
+    assert "meaning (required)" in text  # 1.7
+    assert "Always list page first" not in text  # 1.9
+    assert "are not roles" not in text  # 1.13
+    assert "its own name" not in text  # 1.19
+    assert "never write a full URL" in text  # 1.5: all models
+
+
+@pytest.mark.parametrize("name", ["automation_write", "automation_write_hosted"])
+def test_write_prompts_say_which_names_are_reserved(name: str) -> None:
+    # SHOP-17, 2026-12-10: an action named goto on both attempts (Claude)
+    spec = get_prompt(name)
+    assert spec.version == {"automation_write": "v5", "automation_write_hosted": "v2"}[name]
+    assert "Never name an element or action page, goto or constructor" in _flat(spec.render().text)
+    # v5 keeps v4's naming rule (Ollama); the hosted prompt still has no Ollama-only rules
+    assert ("its own name" in _flat(spec.render().text)) == (name == "automation_write")

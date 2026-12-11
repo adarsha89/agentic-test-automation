@@ -15,13 +15,17 @@ Security layers (each one alone is not enough):
    any action (a click, a redirect) ends on another origin.
 4. `SecretFiller` (Step 6, D24): the model types {{DEMO_PASSWORD}}; the browser gets the
    real value; no result ever shows it to the model.
+5. `KnownPagesOnly`: browser_navigate only to a page the run knows (the start URL, a path the
+   test plan names, a page or link seen in a result). Not security: it stops a model from
+   guessing URLs (qwen2.5 tried /cart/checkout, a 404, on 2026-12-10) and points it at the link.
 """
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
+from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -64,7 +68,17 @@ FILE_ARGS = frozenset({"filename"})  # arguments that make the server write a fi
 # Without these the agents can't work: a server upgrade that renames them must fail loudly.
 REQUIRED_TOOLS = frozenset({"browser_navigate", "browser_snapshot", "browser_click"})
 
+# A snapshot ref: e12, or f3e12 inside a frame. The server also takes CSS selectors as
+# `target`; the agent never needs them, and a guessed one (qwen2.5 sent "standard_user_login",
+# 2026-12-09) only fails later with a vaguer error.
+_REF = re.compile(r"(f[0-9]+)?e[0-9]+")
+
 _PAGE_URL = re.compile(r"^- Page URL: (\S+)$", re.MULTILINE)
+# A link's address in a snapshot: `- link "Cart" [ref=f1e7]:` then `  - /url: /cart`.
+_LINK_URL = re.compile(r"^\s*- /url: (\S+)\s*$", re.MULTILINE)
+# A path written in plan text ("opens /orders"); not part of a word or a longer path (and/or).
+_PLAN_PATH = re.compile(r"(?<![\w/.:])(/[A-Za-z0-9._~%-]+(?:/[A-Za-z0-9._~%-]+)*/?)")
+_ABSOLUTE_URL = re.compile(r"https?://[^\s\"'<>)]+")
 # The browser's own empty page (before the first navigate, after "back" past it): no content,
 # no origin. Not a page outside the target app, so it must not trigger the guard.
 BLANK_PAGE = "about:blank"
@@ -92,12 +106,43 @@ def is_allowed_url(url: str, allowed_origin: str) -> bool:
     return found is not None and found == origin_of(allowed_origin)
 
 
+def _result_text(result: MCPToolCallResult) -> str:
+    if not isinstance(result, CallToolResult):
+        return ""
+    return "\n".join(c.text for c in result.content if isinstance(c, TextContent))
+
+
 def page_urls(result: MCPToolCallResult) -> list[str]:
     """The "- Page URL: …" lines Playwright MCP adds to a tool result."""
-    if not isinstance(result, CallToolResult):
-        return []
-    text = "\n".join(c.text for c in result.content if isinstance(c, TextContent))
-    return _PAGE_URL.findall(text)
+    return _PAGE_URL.findall(_result_text(result))
+
+
+def link_urls(result: MCPToolCallResult) -> list[str]:
+    """The links' "- /url: …" lines of a snapshot, as written (relative or absolute)."""
+    return _LINK_URL.findall(_result_text(result))
+
+
+def path_of(url: str) -> str:
+    """'/cart/' and 'http://host/cart?x=1#y' -> '/cart'; '' for an empty path -> '/'."""
+    path = urlsplit(url.strip()).path or "/"
+    return path.rstrip("/") or "/"
+
+
+def plan_paths(text: str, origin: str) -> set[str]:
+    """Paths the test plan names: '/orders', or absolute URLs on the target's origin."""
+    found = {path_of(p) for p in _PLAN_PATH.findall(text)}
+    found |= {path_of(u) for u in _ABSOLUTE_URL.findall(text) if is_allowed_url(u, origin)}
+    return found
+
+
+def targets(args: Mapping[str, Any]) -> list[object]:
+    """Every `target` of a tool call: top level (click, type, hover, select_option, snapshot)
+    and inside browser_fill_form's fields."""
+    found: list[object] = [args["target"]] if "target" in args else []
+    fields = args.get("fields")
+    if isinstance(fields, list):
+        found += [f["target"] for f in fields if isinstance(f, dict) and "target" in f]
+    return found
 
 
 def _error(message: str) -> CallToolResult:
@@ -120,6 +165,14 @@ class OriginGuard:
             # browser_snapshot / browser_find accept `filename` and write it under the project
             # root (found in review 2026-12-08). Exploring never needs to save a file.
             return _error(f"blocked: {request.name} may not save files; omit 'filename'")
+        if bad := [
+            t for t in targets(request.args) if not (isinstance(t, str) and _REF.fullmatch(t))
+        ]:
+            return _error(
+                f"blocked: target {bad[0]!r} is not a ref. Use a ref from the latest "
+                'browser_snapshot, for example target "e12"; call browser_snapshot first '
+                "if you have not seen the page."
+            )
         if request.name == "browser_navigate":
             url = str(request.args.get("url", ""))
             if not is_allowed_url(url, self.allowed_origin):
@@ -140,6 +193,61 @@ class OriginGuard:
 
     def _stays_inside(self, page_url: str) -> bool:
         return page_url == BLANK_PAGE or is_allowed_url(page_url, self.allowed_origin)
+
+
+class KnownPagesOnly:
+    """MCP tool-call interceptor: browser_navigate only to a page this run knows.
+
+    Known from the start: the start URL and the paths the test plan names (a scenario may
+    need to open /orders without a link, e.g. as an anonymous visitor). Learned from every
+    result: the page URLs and the snapshot's link URLs. Anything else is a guess: blocked,
+    with the known pages listed, so the model clicks the link instead. Runs after OriginGuard
+    (which already refused other origins); one instance per browser session.
+    """
+
+    def __init__(self, start_url: str, plan_text: str = "") -> None:
+        self.start_url = start_url
+        self.known = {path_of(start_url), *plan_paths(plan_text, start_url)}
+
+    async def __call__(self, request: MCPToolCallRequest, handler: Handler) -> MCPToolCallResult:
+        if request.name == "browser_navigate":
+            path = path_of(str(request.args.get("url", "")))
+            if path not in self.known:
+                return _error(
+                    f"blocked: {path} is not a page you have seen. Do not guess URLs: to reach "
+                    "another page, click its link or button in the latest browser_snapshot "
+                    "(a link shows its address as '- /url: ...'). Pages you may open directly: "
+                    f"{', '.join(sorted(self.known))}"
+                )
+        result = await handler(request)
+        for page in page_urls(result):
+            if page != BLANK_PAGE:
+                self.known.add(path_of(page))
+        base = (page_urls(result) or [self.start_url])[-1]
+        for link in link_urls(result):
+            url = urljoin(base, link)
+            if is_allowed_url(url, self.start_url):  # links to other sites stay unknown
+                self.known.add(path_of(url))
+        return result
+
+
+class OneAtATime:
+    """MCP tool-call interceptor: run the browser tools one call at a time. Ollama only
+    (ollama-fixes 1.16): added by playwright_tools(..., ollama=True).
+
+    A model may put several tool calls in one message (Qwen via Ollama does), and the agent
+    runs them concurrently. Playwright MCP's ensureTab() is not safe for that: each call that
+    finds no current tab opens a new one (@playwright/mcp 0.0.86, reproduced 2026-12-09:
+    3 concurrent snapshots -> 3 tabs). Extra tabs also move the "current" tab, so a snapshot
+    and the next click can act on different pages. One lock, outermost, fixes it for every model.
+    """
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+
+    async def __call__(self, request: MCPToolCallRequest, handler: Handler) -> MCPToolCallResult:
+        async with self._lock:
+            return await handler(request)
 
 
 PASSWORD_PLACEHOLDER = "{{DEMO_PASSWORD}}"  # noqa: S105 (a placeholder, not a password)
@@ -222,17 +330,25 @@ def select_tools(tools: Iterable[BaseTool]) -> list[BaseTool]:
 
 
 @asynccontextmanager
-async def playwright_tools(settings: Settings) -> AsyncIterator[list[BaseTool]]:
-    """One server process and ONE browser for the whole block.
+async def playwright_tools(
+    settings: Settings, plan_text: str = "", *, ollama: bool = False
+) -> AsyncIterator[list[BaseTool]]:
+    """One server process and ONE browser for the whole block. `plan_text`: the test plan the
+    exploration is for; the paths it names may be opened directly (KnownPagesOnly).
+    ollama=True: the exploring model is Ollama, so OneAtATime is added (ollama-fixes 1.16);
+    never for a hosted model.
 
     client.get_tools() would open a new session (a new browser) for every tool call, so a
     click could never act on the page a navigate opened. client.session() keeps one.
     """
     client = MultiServerMCPClient({SERVER_NAME: server_connection(settings)})
-    # Onion order: the first interceptor is the outermost. The guard decides first; the filler
-    # sits next to the server, so the guard never sees (or logs) the real password.
+    # Onion order: the first interceptor is the outermost. OneAtATime (Ollama only) queues
+    # concurrent calls before anything else runs; the guards decide next (origin first, then
+    # known pages); the filler sits next to the server, so no guard ever sees the password.
     interceptors: list[ToolCallInterceptor] = [
+        *([OneAtATime()] if ollama else []),
         OriginGuard(str(settings.target_base_url)),
+        KnownPagesOnly(str(settings.target_base_url), plan_text),
         SecretFiller(settings.demo_password),
     ]
     async with client.session(SERVER_NAME) as session:

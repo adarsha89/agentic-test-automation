@@ -1,3 +1,4 @@
+import dataclasses
 from typing import Any, get_args
 
 import pytest
@@ -9,8 +10,12 @@ from agentic_qa.agents.stubs import Status, stub_nodes, stub_patch
 from agentic_qa.config import Settings
 from agentic_qa.graph import (
     Workflow,
+    after_change_plan_approval,
     after_execution,
     after_heal_approval,
+    after_repo_analysis,
+    after_repo_changes_approval,
+    after_repo_write,
     after_script_approval,
     after_self_healing,
     build_graph,
@@ -21,10 +26,15 @@ from agentic_qa.graph import (
 )
 from agentic_qa.state import (
     ApprovalDecision,
+    ChangeItem,
+    ChangePlan,
     ExecutionResult,
     FailureCategory,
     FailureDiagnosis,
+    NodeEvent,
     Question,
+    RepoChanges,
+    RepoFileChange,
     RequirementSpec,
     TestOutcome,
     WorkflowState,
@@ -428,3 +438,194 @@ async def test_an_async_automation_node_runs_under_ainvoke_with_sync_nodes() -> 
     final: WorkflowState = out.value
     assert [e.node for e in final.events] == [*PREFIX, "execution", "evaluation"]
     assert [c.name for c in final.tool_calls] == ["browser_snapshot"]  # restored from checkpoint
+
+
+# ---- automation repo analysis: test_design -> repo_analysis -> approve_change_plan --------
+
+CHANGE_PLAN = ChangePlan(
+    story_id="KAN-1",
+    repo_url="https://github.com/adarsha89/team-tests.git",
+    repo_commit="c" * 40,
+    repo_kind="has_tests",
+    items=(
+        ChangeItem(
+            action="reuse",
+            kind="page_object",
+            path="pages/login.page.ts",
+            symbol="LoginPage",
+            scenario_ids=("SC-1",),
+            reason="it has the login form",
+        ),
+    ),
+    conventions="extend BasePage",
+)
+
+
+def _analyzing_graph() -> Workflow:
+    def repo_analysis(state: WorkflowState) -> dict[str, Any]:
+        return {"change_plan": CHANGE_PLAN}
+
+    nodes = dataclasses.replace(stub_nodes(statuses=["passed"]), repo_analysis=repo_analysis)
+    return build_graph(
+        nodes, checkpointer=make_checkpointer(), max_heal_rounds=1, max_clarification_rounds=1
+    )
+
+
+def test_repo_analysis_is_off_by_default() -> None:
+    assert after_repo_analysis(_state()) == "automation"
+    out = _start(_graph(["passed"]))
+    assert out.interrupts[0].value["kind"] == "approve_scripts"  # no change-plan gate
+
+
+def test_a_change_plan_pauses_for_approval_before_automation() -> None:
+    graph = _analyzing_graph()
+    out = _start(graph)
+    payload = out.interrupts[0].value
+    assert payload["kind"] == "approve_change_plan"
+    assert (
+        payload["repo"] == f"https://github.com/adarsha89/team-tests.git @ {'c' * 12} (has_tests)"
+    )
+    assert payload["items"][0]["path"] == "pages/login.page.ts"
+    assert out.value.scripts == ()  # nothing written yet
+
+
+def test_a_rejected_change_plan_writes_no_tests() -> None:
+    graph = _analyzing_graph()
+    _start(graph)
+    out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
+    assert out.interrupts == ()
+    assert out.value.scripts == () and out.value.change_plan_approval is not None
+    assert after_change_plan_approval(out.value) == "rejected"
+
+
+def test_an_approved_change_plan_goes_on_to_automation() -> None:
+    graph = _analyzing_graph()
+    _start(graph)
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.interrupts[0].value["kind"] == "approve_scripts"
+    assert out.value.scripts  # the automation (stub) ran
+    assert graph.get_state(CONFIG).values["change_plan"] == CHANGE_PLAN  # survives checkpoints
+
+
+REPO_CHANGES = RepoChanges(
+    repo_commit="c" * 40,
+    branch="agentic-qa/kan-1-0123abcd",
+    files=(
+        RepoFileChange(
+            path="tests/login.spec.ts",
+            action="extend",
+            content="x",
+            sha256="a" * 64,
+            base_sha256="b" * 64,
+            added=3,
+            removed=0,
+        ),
+    ),
+    diff="--- a/tests/login.spec.ts\n+++ b/tests/login.spec.ts\n",
+)
+
+
+def _writing_graph() -> Workflow:
+    def repo_write(state: WorkflowState) -> dict[str, Any]:
+        return {"repo_changes": REPO_CHANGES}
+
+    def apply_repo_changes(state: WorkflowState) -> dict[str, Any]:
+        return {"events": [NodeEvent(node="apply_repo_changes", detail="written")]}
+
+    nodes = dataclasses.replace(
+        stub_nodes(statuses=["passed"]),
+        repo_write=repo_write,
+        apply_repo_changes=apply_repo_changes,
+    )
+    return build_graph(
+        nodes, checkpointer=make_checkpointer(), max_heal_rounds=1, max_clarification_rounds=1
+    )
+
+
+def test_repo_write_is_off_by_default() -> None:
+    assert after_repo_write(_state()) == "draft_defects"
+    graph = _graph(["passed"])
+    _start(graph)
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.interrupts == ()  # no repo-changes gate after a green run
+    assert "repo_write" not in [e.node for e in out.value.events]
+
+
+def test_repo_changes_pause_after_evaluation_with_the_diff() -> None:
+    graph = _writing_graph()
+    _start(graph)
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # the scripts
+    payload = out.interrupts[0].value
+    assert payload["kind"] == "approve_repo_changes"
+    assert payload["branch"] == "agentic-qa/kan-1-0123abcd"
+    assert payload["files"] == [
+        {"path": "tests/login.spec.ts", "action": "extend", "added": 3, "removed": 0}
+    ]
+    assert payload["diff"].startswith("--- a/tests/login.spec.ts")
+    assert [e.node for e in out.value.events][-1] == "evaluation"
+
+
+def test_approved_repo_changes_are_applied_then_the_run_finishes() -> None:
+    graph = _writing_graph()
+    _start(graph)
+    graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # the repo changes
+    assert out.interrupts == ()
+    assert [e.node for e in out.value.events][-2:] == ["approve_repo_changes", "apply_repo_changes"]
+
+
+def test_rejected_repo_changes_write_nothing() -> None:
+    graph = _writing_graph()
+    _start(graph)
+    graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
+    assert out.interrupts == ()
+    assert "apply_repo_changes" not in [e.node for e in out.value.events]
+    assert after_repo_changes_approval(out.value) == "draft_defects"
+
+
+# ---- entry="execution": start at the approval in front of execution (--execute) ----------
+
+
+def _executing_graph(statuses: list[Status]) -> Workflow:
+    return build_graph(
+        stub_nodes(statuses=statuses),
+        checkpointer=make_checkpointer(),
+        max_heal_rounds=1,
+        max_clarification_rounds=1,
+        entry="execution",
+    )
+
+
+def test_execution_entry_asks_for_approval_first() -> None:
+    graph = _executing_graph(["passed"])
+    out = _start(graph)
+    assert out.interrupts[0].value["kind"] == "approve_scripts"
+    assert out.value.requirement is None and out.value.plan is None  # never ran
+    assert out.value.execution is None
+
+
+def test_execution_entry_runs_the_rest_of_the_workflow() -> None:
+    graph = _executing_graph(["failed", "passed"])
+    _start(graph)
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # scripts
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # heal
+    assert not out.interrupts
+    assert [e.node for e in out.value.events] == [
+        "approve_scripts",
+        "execution",
+        "failure_analysis",
+        "self_healing",
+        "approve_heal",
+        "apply_heal",
+        "execution",
+        "evaluation",
+    ]
+
+
+def test_execution_entry_rejected_runs_nothing() -> None:
+    graph = _executing_graph(["passed"])
+    _start(graph)
+    out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
+    assert out.value.execution is None
+    assert [e.node for e in out.value.events] == ["approve_scripts"]

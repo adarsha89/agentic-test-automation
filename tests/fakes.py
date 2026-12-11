@@ -108,8 +108,10 @@ class FakeBrowser:
         )
 
     @asynccontextmanager
-    async def __call__(self, *_: object) -> AsyncIterator[list[BaseTool]]:  # (settings) ok
+    async def __call__(self, *_: object, ollama: bool = False) -> AsyncIterator[list[BaseTool]]:
+        # (settings, plan_text, ollama=...) like playwright_tools; `ollama` is recorded
         self.opened += 1
+        self.ollama = ollama
         yield [
             self._tool("browser_navigate", "### Page\n- Page URL: http://127.0.0.1:8000/login"),
             self._tool("browser_snapshot", LOGIN_PAGE),

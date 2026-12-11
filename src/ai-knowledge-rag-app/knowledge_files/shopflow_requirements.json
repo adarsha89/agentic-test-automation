@@ -1,0 +1,127 @@
+[
+  {
+    "id": "REQ-AUTH-001",
+    "area": "Authentication",
+    "summary": "Log in with a valid username and password",
+    "acceptance_criteria": [
+      "The login page (/login, heading \"Login\") has a \"Username\" field, a \"Password\" field and a \"Login\" button.",
+      "With the correct password, standard_user lands on the products page (/inventory, heading \"Products\").",
+      "The products page shows the one-time message \"Welcome, standard_user! You are logged in.\"",
+      "The header shows the links \"Products\", \"Cart\", \"Orders\" and a \"Log out\" button."
+    ]
+  },
+  {
+    "id": "REQ-AUTH-002",
+    "area": "Authentication",
+    "summary": "One generic error for a wrong username or password",
+    "acceptance_criteria": [
+      "An unknown username shows \"Epic sadface: Username and password do not match any user in this service\".",
+      "A known username with a wrong password shows exactly the same error.",
+      "The user stays on the login page; the Username field keeps the typed username and the Password field is empty."
+    ]
+  },
+  {
+    "id": "REQ-AUTH-003",
+    "area": "Authentication",
+    "summary": "A locked-out user cannot log in",
+    "acceptance_criteria": [
+      "locked_out_user with the correct password stays on the login page and sees \"Epic sadface: Sorry, this user has been locked out.\"",
+      "The account is locked by its state; there is no lockout after a number of failed attempts."
+    ]
+  },
+  {
+    "id": "REQ-AUTH-004",
+    "area": "Authentication",
+    "summary": "Log out and protect pages from anonymous visitors",
+    "acceptance_criteria": [
+      "\"Log out\" returns to the login page with the one-time message \"You have been logged out.\"",
+      "Anonymous visitors who open /inventory, /cart, /checkout or /orders are sent to the login page."
+    ]
+  },
+  {
+    "id": "REQ-CAT-001",
+    "area": "Product catalogue",
+    "summary": "Show the product list",
+    "acceptance_criteria": [
+      "Six products are shown, each with name, description, price and an \"Add <name> to cart\" button.",
+      "The default order is by name, A to Z: Baseball Cap first, Zip Hoodie last."
+    ]
+  },
+  {
+    "id": "REQ-CAT-002",
+    "area": "Product catalogue",
+    "summary": "Sort the product list",
+    "acceptance_criteria": [
+      "The Sort by options are \"Name (A to Z)\", \"Name (Z to A)\", \"Price (low to high)\" and \"Price (high to low)\".",
+      "\"Price (low to high)\" shows Coffee Mug, Sticker Pack, Baseball Cap, Classic T-Shirt, Water Bottle, Zip Hoodie.",
+      "Products with the same price are listed by name, A to Z."
+    ]
+  },
+  {
+    "id": "REQ-CART-001",
+    "area": "Shopping cart",
+    "summary": "Add a product to the cart and remove it from the product list",
+    "acceptance_criteria": [
+      "\"Add Coffee Mug to cart\" keeps the user on the products page and the button changes to \"Remove Coffee Mug from cart\".",
+      "The Cart link shows a badge with the number of items in the cart; with an empty cart no badge is shown."
+    ]
+  },
+  {
+    "id": "REQ-CART-002",
+    "area": "Shopping cart",
+    "summary": "Review the cart",
+    "acceptance_criteria": [
+      "The cart page (/cart, heading \"Your cart\") shows one row per product with Product, Quantity and Price, sorted by product name.",
+      "With an empty cart the page shows \"Your cart is empty.\" and no \"Checkout\" link.",
+      "The cart is kept per user across logout and login."
+    ]
+  },
+  {
+    "id": "REQ-CART-003",
+    "area": "Shopping cart",
+    "summary": "Remove a product on the cart page",
+    "acceptance_criteria": [
+      "\"Remove <name>\" removes the product's row and keeps the user on the cart page.",
+      "Removing the last product shows \"Your cart is empty.\""
+    ]
+  },
+  {
+    "id": "REQ-CHK-001",
+    "area": "Checkout",
+    "summary": "Enter checkout information with required fields",
+    "acceptance_criteria": [
+      "The page (/checkout, heading \"Checkout: your information\") has \"First Name\", \"Last Name\" and \"Postal Code\", a \"Continue\" button and a \"Cancel\" link.",
+      "All three fields are required; spaces only count as empty.",
+      "The first missing field is reported, in this order: \"Error: First Name is required\", \"Error: Last Name is required\", \"Error: Postal Code is required\".",
+      "With an empty cart, \"Continue\" shows \"Error: Your cart is empty\"."
+    ]
+  },
+  {
+    "id": "REQ-CHK-002",
+    "area": "Checkout",
+    "summary": "Order overview with item total, tax and total",
+    "acceptance_criteria": [
+      "Tax is 8% of the item total, rounded half up to the cent; Total = item total + tax.",
+      "Coffee Mug only: Item total $9.99, Tax $0.80, Total $10.79."
+    ]
+  },
+  {
+    "id": "REQ-CHK-003",
+    "area": "Checkout",
+    "summary": "Place the order",
+    "acceptance_criteria": [
+      "\"Finish\" leads to /checkout/complete with \"Thank you for your order!\" and \"Order #<number>\".",
+      "The cart is empty afterwards."
+    ]
+  },
+  {
+    "id": "REQ-ORD-001",
+    "area": "Order history",
+    "summary": "See my past orders",
+    "acceptance_criteria": [
+      "The orders page (/orders, heading \"Your orders\") lists each order with its number, date and time (UTC), total and number of products.",
+      "The newest order is first; a user sees only their own orders.",
+      "With no orders the page shows \"You have no orders yet.\""
+    ]
+  }
+]

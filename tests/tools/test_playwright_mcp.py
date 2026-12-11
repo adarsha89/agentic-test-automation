@@ -1,6 +1,9 @@
 """Deterministic tests of the Playwright MCP wrapper: no server, no browser, no network."""
 
+import asyncio
+import contextlib
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -17,13 +20,20 @@ from agentic_qa.tools.playwright_mcp import (
     PLAYWRIGHT_MCP_VERSION,
     REQUIRED_TOOLS,
     SERVER_BIN,
+    KnownPagesOnly,
+    OneAtATime,
     OriginGuard,
     PlaywrightToolsError,
     SecretFiller,
     is_allowed_url,
+    link_urls,
     page_urls,
+    path_of,
+    plan_paths,
+    playwright_tools,
     select_tools,
     server_connection,
+    targets,
 )
 
 TARGET = "http://127.0.0.1:8000"
@@ -273,3 +283,173 @@ def test_headless_by_default_headed_only_on_request() -> None:
     assert "--headless" in base
     assert "--headless" not in headed
     assert [a for a in base if a != "--headless"] == headed  # nothing else loosens
+
+
+async def test_concurrent_calls_reach_the_server_one_at_a_time() -> None:
+    running = 0
+    most = 0
+
+    async def handler(request: MCPToolCallRequest) -> MCPToolCallResult:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)  # let the other calls in, if nothing stops them
+        running -= 1
+        return CallToolResult(content=[TextContent(type="text", text=request.name)])
+
+    serial = OneAtATime()
+    results = await asyncio.gather(
+        *(serial(_request("browser_snapshot", {}), handler) for _ in range(3))
+    )
+
+    assert most == 1
+    assert len(results) == 3
+
+
+async def test_one_at_a_time_returns_the_server_result_unchanged() -> None:
+    expected = CallToolResult(content=[TextContent(type="text", text="ok")])
+
+    async def handler(request: MCPToolCallRequest) -> MCPToolCallResult:
+        return expected
+
+    assert await OneAtATime()(_request("browser_click", {"ref": "e1"}), handler) is expected
+
+
+# ---- targets must be snapshot refs (qwen2.5 guessed "standard_user_login", 2026-12-09) -----
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("browser_click", {"target": "e12", "element": "Login button"}),
+        ("browser_type", {"target": "f3e9", "text": "standard_user"}),  # ref inside a frame
+        ("browser_fill_form", {"fields": [{"target": "e9", "value": "x"}, {"target": "e11"}]}),
+        ("browser_navigate", {"url": f"{TARGET}/login"}),  # no target at all
+    ],
+)
+async def test_refs_as_targets_pass_through(tool: str, args: dict[str, Any]) -> None:
+    handler = FakeHandler(_page(f"{TARGET}/login"))
+    result = await OriginGuard(TARGET)(_request(tool, args), handler)
+    assert isinstance(result, CallToolResult) and not result.isError
+    assert len(handler.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "shown"),
+    [
+        ("browser_click", {"target": "standard_user_login"}, "'standard_user_login'"),
+        ("browser_type", {"target": "#username", "text": "x"}, "'#username'"),  # CSS selector
+        ("browser_hover", {"target": "e12 >> nth=0"}, "'e12 >> nth=0'"),
+        ("browser_snapshot", {"target": 12}, "12"),
+        ("browser_fill_form", {"fields": [{"target": "e9"}, {"target": "Username"}]}, "'Username'"),
+    ],
+)
+async def test_a_target_that_is_not_a_ref_never_reaches_the_server(
+    tool: str, args: dict[str, Any], shown: str
+) -> None:
+    handler = FakeHandler()
+    result = await OriginGuard(TARGET)(_request(tool, args), handler)
+    assert isinstance(result, CallToolResult) and result.isError
+    assert f"target {shown} is not a ref" in _text(result)
+    assert 'target "e12"' in _text(result)  # says what a good one looks like
+    assert handler.requests == []
+
+
+def test_targets_finds_top_level_and_form_field_targets() -> None:
+    assert targets({"target": "e1"}) == ["e1"]
+    assert targets({"fields": [{"target": "e2"}, {"name": "x"}, "junk"]}) == ["e2"]
+    assert targets({"url": "x"}) == []
+
+
+# ---- KnownPagesOnly: navigate only to pages the run knows ---------------------------------
+
+PRODUCTS = _result(
+    "### Page\n- Page URL: http://127.0.0.1:8000/inventory\n### Snapshot\n```yaml\n"
+    '      - link "Cart" [ref=f1e7] [cursor=pointer]:\n        - /url: /cart\n'
+    '      - link "Help" [ref=f1e9]:\n        - /url: https://help.example/faq\n'
+    '      - link "Next" [ref=f1e10]:\n        - /url: page/2\n```'
+)
+
+
+def _navigate(path: str) -> MCPToolCallRequest:
+    return _request("browser_navigate", {"url": f"{TARGET}{path}"})
+
+
+async def test_a_guessed_url_never_reaches_the_server() -> None:
+    # 2026-12-10: qwen2.5 navigated to /cart/checkout (a 404) instead of clicking "Checkout"
+    guard, handler = KnownPagesOnly(f"{TARGET}/"), FakeHandler()
+    result = await guard(_navigate("/cart/checkout"), handler)
+    assert isinstance(result, CallToolResult) and result.isError
+    text = _text(result)
+    assert "blocked: /cart/checkout is not a page you have seen" in text
+    assert "click its link or button" in text and "open directly: /" in text
+    assert handler.requests == []
+
+
+async def test_the_start_url_and_plan_paths_are_known_from_the_start() -> None:
+    plan = "SC-1: anonymous visitor opens /orders and sees the login page"
+    guard = KnownPagesOnly(f"{TARGET}/", plan)
+    handler = FakeHandler(_page(f"{TARGET}/login"), _page(f"{TARGET}/login"))
+    for path in ("/", "/orders/"):  # a trailing slash is the same page
+        result = await guard(_navigate(path), handler)
+        assert not (isinstance(result, CallToolResult) and result.isError)
+    assert len(handler.requests) == 2
+
+
+async def test_pages_and_links_seen_become_known() -> None:
+    guard = KnownPagesOnly(f"{TARGET}/")
+    await guard(_request("browser_snapshot", {}), FakeHandler(PRODUCTS))
+    assert {"/inventory", "/cart", "/page/2"} <= guard.known  # page URL, links (relative ok)
+    assert "/faq" not in guard.known  # a link to another site never becomes known
+    handler = FakeHandler(_page(f"{TARGET}/cart"))
+    await guard(_navigate("/cart?x=1"), handler)
+    assert len(handler.requests) == 1
+
+
+async def test_other_tools_pass_through_unchanged() -> None:
+    handler = FakeHandler(_page(f"{TARGET}/inventory"))
+    result = await KnownPagesOnly(f"{TARGET}/")(
+        _request("browser_click", {"target": "e12"}), handler
+    )
+    assert result == _page(f"{TARGET}/inventory")
+
+
+def test_link_urls_and_paths() -> None:
+    assert link_urls(PRODUCTS) == ["/cart", "https://help.example/faq", "page/2"]
+    assert path_of("http://h:1/cart/?a=1#b") == "/cart"
+    assert path_of("http://h:1") == "/"
+
+
+def test_plan_paths_finds_paths_and_same_origin_urls_only() -> None:
+    text = (
+        "open /orders; then and/or check http://127.0.0.1:8000/cart/ and "
+        "https://evil.example/x, ratio 1/2, (/checkout)"
+    )
+    assert plan_paths(text, TARGET) == {"/orders", "/cart", "/checkout"}
+
+
+@pytest.mark.parametrize(("ollama", "first"), [(True, "OneAtATime"), (False, "OriginGuard")])
+async def test_one_at_a_time_is_added_for_ollama_only(
+    monkeypatch: pytest.MonkeyPatch, ollama: bool, first: str
+) -> None:
+    # ollama-fixes 1.16: a hosted model's browser calls are not queued; the guards stay
+    seen: list[str] = []
+
+    class _Client:
+        def __init__(self, *_: object) -> None: ...
+
+        @contextlib.asynccontextmanager
+        async def session(self, _name: str) -> AsyncIterator[object]:
+            yield object()
+
+    async def load(_session: object, **kwargs: Any) -> list[BaseTool]:
+        seen.extend(type(i).__name__ for i in kwargs["tool_interceptors"])
+        return []
+
+    monkeypatch.setattr("agentic_qa.tools.playwright_mcp.MultiServerMCPClient", _Client)
+    monkeypatch.setattr("agentic_qa.tools.playwright_mcp.load_mcp_tools", load)
+    monkeypatch.setattr("agentic_qa.tools.playwright_mcp.select_tools", lambda tools: tools)
+    async with playwright_tools(Settings(), ollama=ollama):
+        pass
+    assert seen[0] == first
+    assert seen[-3:] == ["OriginGuard", "KnownPagesOnly", "SecretFiller"]

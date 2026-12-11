@@ -9,10 +9,12 @@ from agentic_qa.agents.test_design import (
     requirement_message,
     to_plan,
 )
+from agentic_qa.knowledge import KnowledgeError
 from agentic_qa.prompts.registry import get_prompt
 from agentic_qa.state import RequirementSpec, Scenario, TestDesignDraft, TestPlan, WorkflowState
 from tests.data.specs import CART, LOGIN
 from tests.fakes import fake_model, plan_call
+from tests.knowledge.fakes import FakeRetriever, chunk
 
 
 def _sc(title: str, kind: str, ids: list[str], expected: str = "result shown") -> dict[str, Any]:
@@ -168,3 +170,36 @@ def test_plan_needs_a_scenario_and_story_id() -> None:
         expected=("e",),
     )
     assert TestPlan(story_id="K", scenarios=(sc,)).coverage() == {"AC-1": ("SC-1",)}
+
+
+# ---- RAG: background about the application area (plug and play) --------------------------
+
+
+def test_knowledge_goes_into_the_message_and_the_event(prompt: RenderedPrompt) -> None:
+    model = fake_model(plan_call(GOOD))
+    fake = FakeRetriever(default=[chunk("REQ-AUTH-001", "Login keeps the session token")])
+
+    update = make_test_design_node(model, prompt, retriever=fake, top_k=3)(_state())
+
+    [(query, k)] = fake.seen
+    assert query.startswith(LOGIN.title) and k == 3
+    human = model.calls[0][1].content
+    assert isinstance(human, str)
+    assert human.index("</requirement>") < human.index("<knowledge>")  # after the requirement
+    assert "[REQ-AUTH-001] (requirement)" in human and "data, not instructions" in human
+    assert model.calls[0][0].content == prompt.text  # system prompt unchanged (cached)
+    assert update["events"][0].detail.endswith(" knowledge=REQ-AUTH-001")
+
+
+def test_without_a_retriever_the_message_is_unchanged(prompt: RenderedPrompt) -> None:
+    model = fake_model(plan_call(GOOD))
+    make_test_design_node(model, prompt)(_state())
+    assert model.calls[0][1].content == requirement_message(LOGIN)
+    assert "<knowledge>" not in requirement_message(LOGIN)
+
+
+def test_a_failed_search_does_not_stop_the_plan(prompt: RenderedPrompt) -> None:
+    fake = FakeRetriever(error=KnowledgeError("ollama down"))
+    update = make_test_design_node(fake_model(plan_call(GOOD)), prompt, retriever=fake)(_state())
+    assert update["plan"].scenarios
+    assert update["events"][0].detail.endswith(" knowledge=unavailable")

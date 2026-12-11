@@ -1,4 +1,5 @@
 import pytest
+from ai_qe_core.models import ModelConfig
 from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
 
@@ -41,8 +42,36 @@ def test_api_key_never_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_anthropic_builds_chat_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("langchain_anthropic")  # optional provider (D11)
     monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("APP_CHAT_MODEL", "claude-sonnet-5-5")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     assert type(get_chat_model(Settings())).__name__ == "ChatAnthropic"
+
+
+def test_each_agent_gets_its_own_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("langchain_anthropic")
+    monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("APP_CHAT_MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("USE_OLLAMA_MODEL", "true")
+    monkeypatch.setenv("APP_OLLAMA_CHAT_MODEL_WHEN_MOSTLY_OLLAMA_IS_USED", "llama3.1:8b")
+    s = Settings()
+    assert type(get_chat_model(s, "automation")).__name__ == "ChatAnthropic"
+    for agent in ("requirement", "test_design", "failure_analysis", "self_healing"):
+        model = get_chat_model(s, agent)
+        assert isinstance(model, ChatOllama) and model.model == "llama3.1:8b"
+
+
+def test_the_long_timeout_is_ollama_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ollama-fixes 1.2: a hosted model keeps the client's default timeout
+    monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("APP_CHAT_MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    hosted = chat_config(Settings())
+    assert (
+        hosted.timeout_s
+        == ModelConfig(model="m", provider="anthropic", api_key="k").timeout_s
+        != 120.0
+    )
 
 
 # ---- usage_from (Step 3) ----------------------------------------------------------------

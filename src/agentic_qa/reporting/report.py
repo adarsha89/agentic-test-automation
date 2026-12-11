@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from agentic_qa.automation_repo.render import change_plan_markdown
 from agentic_qa.config import Settings
 from agentic_qa.state import WorkflowState
 
@@ -216,6 +217,47 @@ def build_sections(
             for sc in state.plan.scenarios
         ]
         s.append(Section("Test plan", [], Table(("scenario", "kind", "criteria", "title"), rows)))
+
+    if state.change_plan:
+        cp = state.change_plan
+        rows = [
+            (str(n), i.action, i.kind, i.path, _cut(i.symbol), ", ".join(i.scenario_ids),
+             _cut(i.reason))
+            for n, i in enumerate(cp.items, start=1)
+        ]  # fmt: skip
+        s.append(
+            Section(
+                "Change plan (automation repo)",
+                [
+                    f"Repo: {cp.repo_url} @ `{cp.repo_commit[:12]}` ({cp.repo_kind})",
+                    f"Approval: {_who(state.change_plan_approval)}",
+                    f"Conventions: {_cut(cp.conventions, 600)}",
+                ],
+                Table(("#", "action", "kind", "path", "symbol", "scenarios", "why"), rows),
+            )
+        )
+
+    if state.repo_changes:
+        rc = state.repo_changes
+        written = state.repo_write
+        status = (
+            f"written to the working tree on `{written.branch}`, not committed"
+            if written
+            else "not written"
+        )
+        rows = [(f.path, f.action, f"+{f.added}", f"-{f.removed}") for f in rc.files]
+        s.append(
+            Section(
+                "Automation repo changes",
+                [
+                    f"Branch: `{rc.branch}` from `{rc.repo_commit[:12]}`: {status}",
+                    f"Approval: {_who(state.repo_changes_approval)}",
+                    *([f"Notes: {_cut(rc.notes, 600)}"] if rc.notes else []),
+                    "Diff: `repo_changes.diff` in this folder",
+                ],
+                Table(("file", "action", "added", "removed"), rows),
+            )
+        )
 
     if state.scripts or state.pages:
         rows = [(sc.path, ", ".join(sc.scenario_ids), _sha8(sc.code)) for sc in state.scripts]
@@ -451,6 +493,17 @@ def write_report(
     title = f"agentic-qa report: {state.story_id}"
     folder.mkdir(parents=True, exist_ok=True)
     md, page = folder / "report.md", folder / "report.html"
+    if state.plan is not None:  # --execute <run-id> reloads it (execution/load.py)
+        plan_json = state.plan.model_dump_json(indent=2)
+        (folder / "plan.json").write_text(plan_json + "\n", encoding="utf-8")
+    if state.change_plan is not None:  # the reviewed plan, next to the tests it shaped
+        plan_json = state.change_plan.model_dump_json(indent=2)
+        (folder / "change_plan.json").write_text(plan_json + "\n", encoding="utf-8")
+        (folder / "change_plan.md").write_text(
+            change_plan_markdown(state.change_plan), encoding="utf-8"
+        )
+    if state.repo_changes is not None:  # the reviewed diff, written or not
+        (folder / "repo_changes.diff").write_text(state.repo_changes.diff, encoding="utf-8")
     md.write_text(render_markdown(sections, title), encoding="utf-8")
     page.write_text(render_html(sections, title), encoding="utf-8")
     return md, page

@@ -2,9 +2,17 @@
 
 import operator
 import re
-from typing import Annotated, Literal, cast
+from collections.abc import Sequence
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 FailureCategory = Literal[
     "product_bug", "locator_issue", "ui_drift", "test_data", "environment", "timing", "script_logic"
@@ -137,11 +145,19 @@ LocatorText = Annotated[
 # A TypeScript member name: cartBadge, login, username
 Member = Annotated[str, StringConstraints(pattern=r"^[a-z][A-Za-z0-9]{0,39}$")]
 RESERVED_MEMBERS = frozenset({"page", "goto", "constructor"})
+# what each reserved member already is in a generated page object (said in the error)
+RESERVED_WHY = {
+    "page": "the Playwright page",
+    "goto": "the built-in goto() that opens the page's url_path",
+    "constructor": "the class constructor",
+}
 
 
 _STRATEGY_FIELDS: tuple[LocatorStrategy, ...] = (
     "role", "text", "label", "placeholder", "alt_text", "title", "test_id"
 )  # fmt: skip
+# Snapshot lines Playwright shows that are not ARIA roles getByRole can find.
+NOT_A_ROLE = frozenset({"generic", "strong", "emphasis", "text", "term", "definition"})
 
 
 class Locator(Artifact):
@@ -224,6 +240,84 @@ class PageAction(Artifact):
     steps: tuple[ActionStep, ...] = Field(min_length=1, max_length=10)
 
 
+# role -> what a renamed element's name ends with (PageModel._rename_elements_named_like_actions)
+_ROLE_SUFFIX = {
+    "button": "Button",
+    "link": "Link",
+    "textbox": "Field",
+    "searchbox": "Field",
+    "combobox": "Select",
+    "checkbox": "Checkbox",
+    "radio": "Radio",
+    "heading": "Heading",
+}
+_MEMBER = re.compile(r"[a-z][A-Za-z0-9]{0,39}")
+
+
+def _role_of(element: dict[str, Any]) -> str | None:
+    locator = element.get("locator")
+    target = locator.get("target") if isinstance(locator, dict) else None
+    role = target.get("role") if isinstance(target, dict) else None
+    return role if isinstance(role, str) else None
+
+
+def _member_for(name: str, role: str | None, taken: set[str]) -> str | None:
+    """finish + button -> finishButton; a free, valid member name, or None (then the clash
+    is left for _consistent to report)."""
+    suffixes = [_ROLE_SUFFIX[role]] if role in _ROLE_SUFFIX else []
+    suffixes = [s for s in suffixes if not name.lower().endswith(s.lower())] + ["Element"]
+    for suffix in suffixes:
+        candidate = name + suffix
+        if candidate not in taken and _MEMBER.fullmatch(candidate):
+            return candidate
+    return None
+
+
+def _check_page(
+    page: str, elements: Sequence[str], actions: Sequence["PageAction"], *, clash_hint: bool
+) -> None:
+    """Names unique and not reserved; every action step valid. clash_hint (Ollama only,
+    ollama-fixes 1.19): say how to fix an element/action name clash."""
+    action_names = [a.name for a in actions]
+    names = [*elements, *action_names]
+    if dupes := sorted({n for n in names if names.count(n) > 1}):
+        message = f"{page}: names used twice: {', '.join(dupes)}"
+        if clash_hint and any(d in elements and d in action_names for d in dupes):
+            message += (
+                "; an element and an action can't share a name: name the element after "
+                "what it is (finishButton) and the action after what it does (finish)"
+            )
+        raise ValueError(message)
+    if reserved := sorted(set(names) & RESERVED_MEMBERS):
+        # SHOP-17 (2026-12-10, Claude): an action named goto on both attempts; the bare
+        # "reserved names: goto" did not say why or what to use instead
+        why = "; ".join(f"{n} is {RESERVED_WHY[n]}" for n in reserved)
+        raise ValueError(
+            f"{page}: reserved names: {', '.join(reserved)} ({why}); every page object "
+            "already has these. Rename the element or action after what it does or where it "
+            "leads, for example proceedToCheckout"
+        )
+    for action in actions:
+        where = f"{page}.{action.name}"
+        if len(set(action.params)) != len(action.params):
+            raise ValueError(f"{where}: a parameter is listed twice")
+        used: set[str] = set()
+        for step in action.steps:
+            if step.element not in elements:
+                raise ValueError(f"{where}: unknown element {step.element!r}")
+            needs_arg = step.op in {"fill", "select_option"}
+            if needs_arg and step.arg is None:
+                raise ValueError(f"{where}: {step.op} needs an arg")
+            if not needs_arg and step.arg is not None:
+                raise ValueError(f"{where}: {step.op} takes no arg")
+            if step.arg is not None:
+                if step.arg not in action.params:
+                    raise ValueError(f"{where}: {step.arg!r} is not a parameter")
+                used.add(step.arg)
+        if unused := [p for p in action.params if p not in used]:
+            raise ValueError(f"{where}: unused parameters: {', '.join(unused)}")
+
+
 class PageModel(Artifact):
     """One page object, as data. No assertions anywhere (D50): a page object only finds
     elements and acts on them; specs check results."""
@@ -235,32 +329,7 @@ class PageModel(Artifact):
 
     @model_validator(mode="after")
     def _consistent(self) -> "PageModel":
-        elements = [e.name for e in self.elements]
-        actions = [a.name for a in self.actions]
-        names = elements + actions
-        if dupes := sorted({n for n in names if names.count(n) > 1}):
-            raise ValueError(f"{self.name}: names used twice: {', '.join(dupes)}")
-        if reserved := sorted(set(names) & RESERVED_MEMBERS):
-            raise ValueError(f"{self.name}: reserved names: {', '.join(reserved)}")
-        for action in self.actions:
-            where = f"{self.name}.{action.name}"
-            if len(set(action.params)) != len(action.params):
-                raise ValueError(f"{where}: a parameter is listed twice")
-            used: set[str] = set()
-            for step in action.steps:
-                if step.element not in elements:
-                    raise ValueError(f"{where}: unknown element {step.element!r}")
-                needs_arg = step.op in {"fill", "select_option"}
-                if needs_arg and step.arg is None:
-                    raise ValueError(f"{where}: {step.op} needs an arg")
-                if not needs_arg and step.arg is not None:
-                    raise ValueError(f"{where}: {step.op} takes no arg")
-                if step.arg is not None:
-                    if step.arg not in action.params:
-                        raise ValueError(f"{where}: {step.arg!r} is not a parameter")
-                    used.add(step.arg)
-            if unused := [p for p in action.params if p not in used]:
-                raise ValueError(f"{where}: unused parameters: {', '.join(unused)}")
+        _check_page(self.name, [e.name for e in self.elements], self.actions, clash_hint=False)
         return self
 
     @property
@@ -276,10 +345,217 @@ class PageModel(Artifact):
 
 
 class AutomationDraft(Artifact):
-    """What the MODEL returns: the page objects (data) and one spec per scenario (code)."""
+    """The page objects (data) and one spec per scenario (code), as the workflow keeps them.
+    A model answers in OllamaAutomationDraft or HostedAutomationDraft; `to_draft()` gives this.
+    """
 
     pages: tuple[PageModel, ...] = Field(min_length=1, max_length=10)
     scripts: tuple[ScriptDraft, ...] = Field(min_length=1, max_length=20)
+
+    def to_draft(self) -> "AutomationDraft":
+        return self
+
+
+# ---- what an OLLAMA model answers: today's format + repairs (ollama-fixes 1.13, 1.15, 1.19).
+# Never used for a hosted model. to_draft() turns it into the plain models above.
+
+
+class OllamaLocator(Locator):
+    @model_validator(mode="before")
+    @classmethod
+    def _snapshot_line_to_text(cls, data: Any) -> Any:
+        """{"role": "generic", "name": "Sort by"} -> {"text": "Sort by"}. A snapshot line
+        like `generic "Sort by"` is not a role; its name is the text a user sees. The prompt
+        rule (automation_write.v3) and the retry message did not stop the model (KAN-27,
+        2026-12-09: both attempts failed), so the mistake is repaired here. Without a name
+        there is nothing to find: left as is, the role check rejects it."""
+        if not isinstance(data, dict) or data.get("role") not in NOT_A_ROLE:
+            return data
+        name = data.get("name")
+        others = [f for f in _STRATEGY_FIELDS if f != "role" and data.get(f) is not None]
+        if not isinstance(name, str) or not name.strip() or others:
+            return data
+        repaired = {k: v for k, v in data.items() if k not in ("role", "name")}
+        return {**repaired, "text": name}
+
+
+class OllamaLocatorSpec(LocatorSpec):
+    target: OllamaLocator
+    within: OllamaLocator | None = None
+    within_has: OllamaLocator | None = None
+
+
+class OllamaPageElement(PageElement):
+    locator: OllamaLocatorSpec
+
+
+class OllamaPageModel(PageModel):
+    elements: tuple[OllamaPageElement, ...] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_empty_actions(cls, data: Any) -> Any:
+        """An action with "steps": [] does nothing: drop it instead of failing the draft
+        (KAN-27, 2026-12-09: the model wrote one on both attempts). If a spec still calls it,
+        the gate's typecheck names the missing method and the retry passes that on."""
+        if not isinstance(data, dict) or not isinstance(data.get("actions"), list | tuple):
+            return data
+        kept = [
+            a for a in data["actions"] if not (isinstance(a, dict) and a.get("steps") in ([], ()))
+        ]
+        return {**data, "actions": kept}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rename_elements_named_like_actions(cls, data: Any) -> Any:
+        """Element `finish` + action `finish` (which clicks it) -> element `finishButton`.
+        Both become members of one TS class, so the names must differ. SHOP-17, 2026-12-09:
+        qwen2.5 sent the same clash on both attempts, though the retry named it. The action
+        keeps its name (specs call it); its steps follow the renamed element. Only a clean
+        element/action clash is repaired: two elements or two actions with one name still fail.
+        """
+        if not isinstance(data, dict):
+            return data
+        elements, actions = data.get("elements"), data.get("actions")
+        if not isinstance(elements, list | tuple) or not isinstance(actions, list | tuple):
+            return data
+        if not all(isinstance(x, dict) for x in [*elements, *actions]):
+            return data
+        element_names = [e.get("name") for e in elements]
+        action_names = [a.get("name") for a in actions]
+        taken = set(element_names) | set(action_names)
+        renames: dict[str, str] = {}
+        for element in elements:
+            old = element.get("name")
+            if not isinstance(old, str) or old not in action_names:
+                continue
+            if element_names.count(old) > 1 or action_names.count(old) > 1:
+                continue
+            new = _member_for(old, _role_of(element), taken)
+            if new is not None:
+                renames[old] = new
+                taken.add(new)
+        if not renames:
+            return data
+        new_elements = [
+            {**e, "name": renames[e["name"]]} if e.get("name") in renames else e for e in elements
+        ]
+        new_actions = [
+            {
+                **a,
+                "steps": [
+                    {**s, "element": renames[s["element"]]}
+                    if isinstance(s, dict) and s.get("element") in renames
+                    else s
+                    for s in a["steps"]
+                ],
+            }
+            if isinstance(a.get("steps"), list | tuple)
+            else a
+            for a in actions
+        ]
+        return {**data, "elements": new_elements, "actions": new_actions}
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "OllamaPageModel":
+        _check_page(self.name, [e.name for e in self.elements], self.actions, clash_hint=True)
+        return self
+
+
+class OllamaAutomationDraft(AutomationDraft):
+    # the tool name the model sees and answers with stays AutomationDraft
+    model_config = ConfigDict(title="AutomationDraft")
+
+    pages: tuple[OllamaPageModel, ...] = Field(min_length=1, max_length=10)
+
+    def to_draft(self) -> AutomationDraft:
+        return AutomationDraft.model_validate(self.model_dump())
+
+
+# ---- what a HOSTED model answers (Anthropic, OpenAI): the original format, before
+# ollama-fixes 1.6 / 1.7. A locator is strategy + value (+ role), and `meaning` is required.
+# No repairs: a mistake fails the schema. to_draft() converts it to the models above.
+
+
+class HostedLocator(Artifact):
+    """{"strategy": "role", "role": "button", "value": "Login"} -> getByRole('button',
+    { name: 'Login' }); {"strategy": "label", "value": "Username"}."""
+
+    strategy: LocatorStrategy
+    # the name (role; may be left out, e.g. a container), text, label, placeholder, alt
+    # text, title or test id
+    value: LocatorText | None = None
+    role: AriaRole | None = None  # with strategy role only
+    exact: bool = True
+
+    @model_validator(mode="after")
+    def _role_iff_role_strategy(self) -> "HostedLocator":
+        if (self.role is not None) != (self.strategy == "role"):
+            raise ValueError("role is required with strategy role, and only there")
+        if self.value is None and self.strategy != "role":
+            raise ValueError(f"strategy {self.strategy} needs a value")
+        return self
+
+    def to_locator(self) -> Locator:
+        if self.strategy == "role":
+            return Locator(role=self.role, name=self.value, exact=self.exact)
+        return Locator.model_validate({self.strategy: self.value, "exact": self.exact})
+
+
+class HostedLocatorSpec(Artifact):
+    target: HostedLocator
+    within: HostedLocator | None = None
+    within_has_text: LocatorText | None = None
+    within_has: HostedLocator | None = None
+    has_text: LocatorText | None = None
+
+    def to_spec(self) -> LocatorSpec:
+        return LocatorSpec(
+            target=self.target.to_locator(),
+            within=self.within.to_locator() if self.within else None,
+            within_has_text=self.within_has_text,
+            within_has=self.within_has.to_locator() if self.within_has else None,
+            has_text=self.has_text,
+        )
+
+
+class HostedPageElement(Artifact):
+    name: Member
+    locator: HostedLocatorSpec
+    meaning: str = Field(min_length=1, max_length=120)  # required for hosted models
+
+
+class HostedPageModel(Artifact):
+    name: str = Field(pattern=r"^[A-Z][A-Za-z0-9]{0,39}Page$")
+    url_path: str = Field(pattern=r"^/[A-Za-z0-9/_-]*$")
+    elements: tuple[HostedPageElement, ...] = Field(min_length=1, max_length=30)
+    actions: tuple[PageAction, ...] = Field(default=(), max_length=10)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "HostedPageModel":
+        _check_page(self.name, [e.name for e in self.elements], self.actions, clash_hint=False)
+        return self
+
+    def to_page(self) -> PageModel:
+        return PageModel(
+            name=self.name,
+            url_path=self.url_path,
+            elements=tuple(
+                PageElement(name=e.name, locator=e.locator.to_spec(), meaning=e.meaning)
+                for e in self.elements
+            ),
+            actions=self.actions,
+        )
+
+
+class HostedAutomationDraft(Artifact):
+    model_config = ConfigDict(title="AutomationDraft")  # same tool name for every model
+
+    pages: tuple[HostedPageModel, ...] = Field(min_length=1, max_length=10)
+    scripts: tuple[ScriptDraft, ...] = Field(min_length=1, max_length=20)
+
+    def to_draft(self) -> AutomationDraft:
+        return AutomationDraft(pages=tuple(p.to_page() for p in self.pages), scripts=self.scripts)
 
 
 class ToolCall(Artifact):
@@ -444,6 +720,9 @@ class StorySource(Artifact):
     title: str = ""
     chars: int = Field(ge=0)  # characters kept
     truncated: bool = False
+    # YYYY-MM-DD when the source says (Jira/Confluence fields, a file's timestamps); "" = unknown
+    created: str = Field(default="", pattern=r"^([0-9]{4}-[0-9]{2}-[0-9]{2})?$")
+    updated: str = Field(default="", pattern=r"^([0-9]{4}-[0-9]{2}-[0-9]{2})?$")
 
 
 class SeedFact(Artifact):
@@ -491,6 +770,159 @@ class CommitResult(Artifact):
     detail: str = Field(max_length=500)  # the server's answer to git_commit
 
 
+# ---- automation repo analysis (cloned repo -> inventory + RAG -> reviewed change plan) ------
+
+RepoKind = Literal["framework_only", "has_tests"]
+ChangeAction = Literal["reuse", "extend", "create"]
+ChangeKind = Literal["page_object", "fixture", "spec", "helper"]
+
+
+def _inside_repo(path: str) -> str:
+    if ".." in path.split("/"):
+        raise ValueError(f"{path!r} leaves the repo: use a path inside it, without '..'")
+    return path
+
+
+# a path inside the repo: relative, forward slashes, no "..", no leading "/"
+RepoPath = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]{0,199}$"),
+    AfterValidator(_inside_repo),
+]
+
+
+class RepoPageObject(Artifact):
+    path: str
+    name: str  # LoginPage
+    base: str = ""  # BasePage, when it extends one
+    members: tuple[str, ...] = ()  # public fields and methods
+
+
+class RepoFixture(Artifact):
+    path: str
+    names: tuple[str, ...]  # fixtures declared in base.extend<{ ... }>
+
+
+class RepoSpec(Artifact):
+    path: str
+    titles: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+
+
+class RepoProfile(Artifact):
+    """What the automation repo HAS, found by code (not search): the analysis is checked
+    against it, so a plan can't reuse a file or class that doesn't exist."""
+
+    url: str
+    commit: str
+    kind: RepoKind
+    files: tuple[str, ...] = ()  # every ingested file
+    pages: tuple[RepoPageObject, ...] = ()
+    fixtures: tuple[RepoFixture, ...] = ()
+    specs: tuple[RepoSpec, ...] = ()
+    framework_files: tuple[str, ...] = ()  # config, base page, fixtures index, README
+
+    def symbols(self, path: str) -> set[str]:
+        """Class, member, fixture and test names a file declares; for a spec also every
+        describe group ("A > B > title" declares "A" and "A > B"): extending a spec means
+        adding a test to one of them (found on a real repo, 2026-12-10)."""
+        out: set[str] = set()
+        for p in self.pages:
+            if p.path == path:
+                out |= {p.name, *p.members}
+        for f in self.fixtures:
+            if f.path == path:
+                out |= set(f.names)
+        for s in self.specs:
+            if s.path == path:
+                out |= set(s.titles)
+                for title in s.titles:
+                    parts = title.split(" > ")
+                    out |= {" > ".join(parts[:n]) for n in range(1, len(parts))}
+        return out
+
+
+DETAILS_CEILING = 10_000  # chars; APP_AUTOMATION_MAX_DETAILS may not exceed it
+
+
+class ChangeItem(Artifact):
+    action: ChangeAction
+    kind: ChangeKind
+    path: RepoPath  # existing file for reuse / extend, proposed file for create
+    symbol: str = Field(min_length=1, max_length=120)  # class, fixture or test it is about
+    scenario_ids: tuple[str, ...] = Field(default=(), max_length=20)
+    # Members or tests to add. The working limit is APP_AUTOMATION_MAX_DETAILS, checked by
+    # code (a retry, not a schema error); this ceiling only stops a runaway answer.
+    details: str = Field(default="", max_length=DETAILS_CEILING)
+    reason: str = Field(min_length=1, max_length=400)
+    evidence: tuple[str, ...] = Field(default=(), max_length=8)  # chunk ids it relies on
+
+
+class ChangePlanDraft(Artifact):
+    """What the MODEL answers in the repo_analysis node."""
+
+    items: tuple[ChangeItem, ...] = Field(min_length=1, max_length=40)
+    conventions: str = Field(min_length=1, max_length=1500)  # base class, imports, folders
+
+
+class ChangePlan(Artifact):
+    """The checked plan: what a human approves before tests are generated."""
+
+    story_id: str
+    repo_url: str
+    repo_commit: str
+    repo_kind: RepoKind
+    items: tuple[ChangeItem, ...]
+    conventions: str
+
+
+# ---- writing the approved changes into the clone (repo_write; never committed or pushed) ---
+
+RepoWriteAction = Literal["extend", "create"]
+MAX_REPO_FILE_CHARS = 60_000
+_SHA256 = r"^[0-9a-f]{64}$"
+
+
+class RepoFileDraft(Artifact):
+    path: RepoPath
+    content: str = Field(min_length=1, max_length=MAX_REPO_FILE_CHARS)  # the WHOLE new file
+
+
+class RepoChangesDraft(Artifact):
+    """What the MODEL answers in the repo_write node: one complete file per extend / create
+    item of the approved change plan."""
+
+    files: tuple[RepoFileDraft, ...] = Field(min_length=1, max_length=20)
+    notes: str = Field(default="", max_length=1000)  # anything the reviewer should know
+
+
+class RepoFileChange(Artifact):
+    path: RepoPath
+    action: RepoWriteAction
+    content: str
+    sha256: str = Field(pattern=_SHA256)  # of content: checked again before writing
+    base_sha256: str | None = Field(default=None, pattern=_SHA256)  # the file when drafted
+    added: int = Field(ge=0)  # diff lines, for the gate and the report
+    removed: int = Field(ge=0)
+
+
+class RepoChanges(Artifact):
+    """What a human approves: complete files + the unified diff against the pinned commit."""
+
+    repo_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    branch: str = Field(pattern=r"^agentic-qa/[a-z0-9-]{1,40}-[0-9a-f]{8}$")
+    files: tuple[RepoFileChange, ...] = Field(min_length=1)
+    diff: str
+    notes: str = ""
+
+
+class RepoWriteResult(Artifact):
+    """Written to the clone's working tree on a new local branch. No commit, no push."""
+
+    branch: str
+    files: tuple[str, ...]
+
+
 class ApprovalDecision(Artifact):  # what a human sends to resume
     approved: bool
     reviewer: str = Field(min_length=1)
@@ -533,6 +965,14 @@ class WorkflowState(BaseModel):
     clarification_rounds: int = 0
     prompt_versions: dict[str, str] = {}  # agent -> RenderedPrompt.version_id (set by the CLI)
     plan: TestPlan | None = None
+    # automation repo analysis (optional): what the team's repo has, and the approved plan
+    repo_profile: RepoProfile | None = None
+    change_plan: ChangePlan | None = None
+    change_plan_approval: ApprovalDecision | None = None
+    # after the run is green: the planned files in the repo's conventions (approved, written)
+    repo_changes: RepoChanges | None = None
+    repo_changes_approval: ApprovalDecision | None = None
+    repo_write: RepoWriteResult | None = None
     scripts: tuple[GeneratedScript, ...] = ()
     pages: tuple[GeneratedPage, ...] = ()  # page objects the scripts use (approved with them)
     script_approval: ApprovalDecision | None = None
@@ -579,6 +1019,16 @@ STATE_TYPES: tuple[type[BaseModel], ...] = (
     TestDesignDraft,
     Scenario,
     TestPlan,
+    RepoPageObject,
+    RepoFixture,
+    RepoSpec,
+    RepoProfile,
+    ChangeItem,
+    ChangePlanDraft,
+    ChangePlan,
+    RepoFileChange,
+    RepoChanges,
+    RepoWriteResult,
     ScriptDraft,
     Locator,
     LocatorSpec,
@@ -606,4 +1056,22 @@ STATE_TYPES: tuple[type[BaseModel], ...] = (
     CommitResult,
     ApprovalDecision,
     NodeEvent,
+)
+
+
+# What a model ANSWERS in, never stored: to_draft() converts it before it enters the state,
+# so these are not checkpoint types.
+ANSWER_FORMATS: tuple[type[BaseModel], ...] = (
+    RepoFileDraft,  # repo_write: checked and hashed into RepoChanges, never stored
+    RepoChangesDraft,
+    OllamaLocator,
+    OllamaLocatorSpec,
+    OllamaPageElement,
+    OllamaPageModel,
+    OllamaAutomationDraft,
+    HostedLocator,
+    HostedLocatorSpec,
+    HostedPageElement,
+    HostedPageModel,
+    HostedAutomationDraft,
 )

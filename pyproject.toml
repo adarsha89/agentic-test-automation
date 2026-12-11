@@ -9,9 +9,13 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "ai-qe-core>=0.4.0,<0.5",
+    "beautifulsoup4>=4.15.0",
+    "chromadb>=1.5.9,<2",
     "httpx>=0.29.0",
+    "jq>=1.13.0",
     "langchain>=1.5.2",
     "langchain-anthropic>=1.9.0",
+    "langchain-community>=0.4.2",
     "langchain-mcp-adapters>=0.3.2",
     "langchain-ollama>=1.2.0",
     "langfuse>=5.3.0",
@@ -20,6 +24,10 @@ dependencies = [
     "ollama>=0.6.5",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "pypdf>=7.3.1",
+    "pyyaml>=6.0.4",
+    "tree-sitter>=0.27.0",
+    "tree-sitter-typescript>=0.23.2",
 ]
 
 [build-system]
@@ -47,6 +55,7 @@ dev = [
     "respx>=0.23.1",
     "ruff>=0.17.6",
     "time-machine>=3.6.0",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 eval = [
     "deepeval>=4.3.7",
@@ -55,7 +64,7 @@ eval = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-extend-exclude = ["sandbox", "target_app", "node_modules"]   # target_app has its own config
+extend-exclude = ["sandbox", "target_app", "node_modules", "./automation_repo"]   # target_app has its own config
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]

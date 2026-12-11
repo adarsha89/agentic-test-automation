@@ -2,6 +2,9 @@
 
 The model writes ScenarioDrafts. Code checks the plan against the requirement (known
 criterion ids, every criterion covered), assigns SC ids and drops duplicates.
+
+RAG (optional): a `Retriever` adds background about the application area of the requirement
+to the human message (<knowledge> block). Off (NO_RETRIEVER) = the message is unchanged.
 """
 
 import re
@@ -13,6 +16,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from agentic_qa.agents.messages import block
 from agentic_qa.graph import Node, Update
+from agentic_qa.knowledge import (
+    NO_RETRIEVER,
+    Retriever,
+    knowledge_message,
+    requirement_query,
+    retrieve,
+)
 from agentic_qa.llm import usage_from
 from agentic_qa.state import (
     ModelUsage,
@@ -34,7 +44,7 @@ class TestDesignAgentError(RuntimeError):
     __test__ = False  # pytest: not a test class
 
 
-def requirement_message(spec: RequirementSpec) -> str:
+def requirement_message(spec: RequirementSpec, knowledge: str = "") -> str:
     lines = [f"Title: {spec.title}", "Actors: " + "; ".join(spec.actors)]
     if spec.preconditions:
         lines.append("Preconditions: " + "; ".join(spec.preconditions))
@@ -45,7 +55,8 @@ def requirement_message(spec: RequirementSpec) -> str:
     open_questions = [q.text for q in spec.questions if not q.blocking]
     if open_questions:  # blocking ones never get here (the Step 3 router stops them)
         lines.append("Open questions (do not assume an answer): " + "; ".join(open_questions))
-    return f"Story id: {spec.story_id}\n\n" + block("requirement", "\n".join(lines))
+    message = f"Story id: {spec.story_id}\n\n" + block("requirement", "\n".join(lines))
+    return f"{message}\n\n{knowledge}" if knowledge else message
 
 
 def plan_problems(spec: RequirementSpec, draft: TestDesignDraft) -> list[str]:
@@ -86,7 +97,14 @@ def to_plan(spec: RequirementSpec, draft: TestDesignDraft) -> tuple[TestPlan, in
     return plan, len(draft.scenarios) - len(scenarios)
 
 
-def make_test_design_node(model: BaseChatModel, prompt: RenderedPrompt) -> Node:
+def make_test_design_node(
+    model: BaseChatModel,
+    prompt: RenderedPrompt,
+    *,
+    retriever: Retriever = NO_RETRIEVER,
+    top_k: int = 4,
+    max_chunks: int = 6,
+) -> Node:
     # Built once per run: the same SystemMessage for every requirement -> stable prefix.
     structured = model.with_structured_output(TestDesignDraft, include_raw=True)
     system = SystemMessage(prompt.text)
@@ -95,7 +113,9 @@ def make_test_design_node(model: BaseChatModel, prompt: RenderedPrompt) -> Node:
         spec = state.requirement
         if spec is None:  # the router guarantees one; fail loudly if wiring changes
             raise TestDesignAgentError("test_design ran without a requirement")
-        messages: list[BaseMessage] = [system, HumanMessage(requirement_message(spec))]
+        chunks, found = retrieve(retriever, [requirement_query(spec)], k=top_k, limit=max_chunks)
+        human = HumanMessage(requirement_message(spec, knowledge_message(chunks)))
+        messages: list[BaseMessage] = [system, human]
         usage: list[ModelUsage] = []
         for attempt in (1, 2):
             out = cast(dict[str, Any], structured.invoke(messages))
@@ -106,7 +126,10 @@ def make_test_design_node(model: BaseChatModel, prompt: RenderedPrompt) -> Node:
                 problems = plan_problems(spec, draft)
                 if not problems:
                     plan, dropped = to_plan(spec, draft)
-                    detail = f"attempt={attempt} scenarios={len(plan.scenarios)} dropped={dropped}"
+                    detail = (
+                        f"attempt={attempt} scenarios={len(plan.scenarios)} dropped={dropped}"
+                        f"{found}"
+                    )
                     return {
                         "plan": plan,
                         "usage": usage,

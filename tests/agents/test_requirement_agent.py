@@ -149,8 +149,15 @@ def test_an_answered_question_asked_again_still_blocks_and_is_counted(
             reviewer="qa",
         ),
     )
-    update = make_requirement_node(fake_model(draft_call(again)), prompt)(
-        _state(clarifications=answered)
-    )
+
+    def run(ollama: bool) -> Any:
+        node = make_requirement_node(fake_model(draft_call(again)), prompt, ollama=ollama)
+        return node(_state(clarifications=answered))
+
+    update = run(ollama=True)
     assert len(update["requirement"].blocking_questions) == 2
     assert update["events"][0].detail == "attempt=1 reasked=1"
+    # the re-ask count is Ollama only (ollama-fixes 1.11); the question still blocks
+    hosted = run(ollama=False)
+    assert len(hosted["requirement"].blocking_questions) == 2
+    assert hosted["events"][0].detail == "attempt=1"

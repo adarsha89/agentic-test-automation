@@ -23,6 +23,7 @@ from agentic_qa.prompts.registry import (
     REQUIREMENT_INSTRUCTIONS,
     TEST_DESIGN_INSTRUCTIONS,
     get_prompt,
+    prompt_name,
 )
 from agentic_qa.state import DiagnosisDraft, RequirementSpec, WorkflowState
 from evaluation.judge import (
@@ -47,7 +48,9 @@ def _criteria(spec: RequirementSpec) -> str:
 def _requirement(story: LabelledStory, settings: Settings) -> RequirementSpec:
     if story.story_id not in _SPECS:
         node = make_requirement_node(
-            get_chat_model(settings), get_prompt("requirement_analysis").render()
+            get_chat_model(settings, "requirement"),
+            get_prompt("requirement_analysis").render(),
+            ollama=settings.uses_ollama("requirement"),
         )
         state = WorkflowState(run_id="eval", story_id=story.story_id, story=story.story)
         _SPECS[story.story_id] = node(state)["requirement"]
@@ -76,7 +79,11 @@ def test_requirement_understanding(story: LabelledStory, agent_settings: Setting
 @pytest.mark.parametrize("story", STORIES, ids=lambda s: s.story_id)
 def test_scenario_completeness(story: LabelledStory, agent_settings: Settings) -> None:
     spec = _requirement(story, agent_settings)
-    node = make_test_design_node(get_chat_model(agent_settings), get_prompt("test_design").render())
+    ollama = agent_settings.uses_ollama("test_design")
+    node = make_test_design_node(
+        get_chat_model(agent_settings, "test_design"),
+        get_prompt(prompt_name("test_design", ollama=ollama)).render(),
+    )
     plan = node(
         WorkflowState(run_id="eval", story_id=spec.story_id, story=story.story, requirement=spec)
     )["plan"]
@@ -107,7 +114,7 @@ FAILURES = ("drift-sign-in", "pb-tax-rounding", "data-wrong-password", "timing-s
 def test_failure_root_cause_is_supported(name: str, agent_settings: Settings) -> None:
     case_data = load(name)
     prompt = get_prompt("failure_analysis").render()
-    model = get_chat_model(agent_settings)
+    model = get_chat_model(agent_settings, "failure_analysis")
     structured = model.with_structured_output(DiagnosisDraft, include_raw=True)
     facts = build_facts(
         case_data.outcome,

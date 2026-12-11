@@ -1,5 +1,12 @@
-"""LangGraph wiring: 7 agent nodes (+ apply_heal), the Step 11 integration nodes, the human
-gates (clarify, approve scripts / heal / defects / commit), routers, checkpointer."""
+"""LangGraph wiring: 7 agent nodes (+ apply_heal), the optional repo analysis, the Step 11
+integration nodes, the human gates (clarify, approve change plan / scripts / heal / repo
+changes / defects / commit), routers, checkpointer.
+
+Two entry points (build_graph(entry=...)):
+- "story": the full workflow, from the story to the tests (START -> requirement).
+- "execution": run tests that already exist (agentic-qa --execute <run-id>). The state
+  starts with scripts + pages; START -> approve_scripts, so a human still approves the exact
+  bytes before execution (D30), and everything after execution is the same workflow."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -25,6 +32,8 @@ from agentic_qa.state import (
 
 Update = dict[str, Any]  # a node returns ONLY the fields it changes
 Workflow = CompiledStateGraph[WorkflowState, None, WorkflowState, WorkflowState]
+Entry = Literal["story", "execution"]
+ENTRY_NODE: dict[Entry, str] = {"story": "requirement", "execution": "approve_scripts"}
 
 
 class Node(Protocol):
@@ -50,6 +59,13 @@ class AgentNodes:
     failure_analysis: Node
     self_healing: Node
     evaluation: Node
+    # Automation repo analysis (--automation-repo). Default: skip = off; the router then goes
+    # straight from test_design to automation, never reaching approve_change_plan.
+    repo_analysis: Node | AsyncNode = field(default_factory=lambda: skip)
+    # After a green run: the change plan's files in the repo's style (repo_write), and after
+    # approval written to the clone's working tree (apply_repo_changes). Never committed.
+    repo_write: Node | AsyncNode = field(default_factory=lambda: skip)
+    apply_repo_changes: Node = field(default_factory=lambda: skip)
     # Step 9: writes the approved patches (code). Default: keeps the state as it is (stubs).
     apply_heal: Node = field(default_factory=lambda: keep_pages)
     # Step 11 (code only, agents/integrations.py). Default: skip = the integration is off;
@@ -105,6 +121,25 @@ def clarify_requirement(state: WorkflowState) -> Update:
     }
 
 
+def approve_change_plan(state: WorkflowState) -> Update:
+    # interrupt() FIRST (see approve_scripts): nothing above it may have side effects
+    plan = state.change_plan
+    decision = interrupt(
+        {
+            "kind": "approve_change_plan",
+            "run_id": state.run_id,
+            "repo": f"{plan.repo_url} @ {plan.repo_commit[:12]} ({plan.repo_kind})" if plan else "",
+            "items": [i.model_dump() for i in plan.items] if plan else [],
+            "conventions": plan.conventions if plan else "",
+        },
+        response_schema=ApprovalDecision,
+    )
+    return {
+        "change_plan_approval": decision,
+        "events": [NodeEvent(node="approve_change_plan", detail=f"approved={decision.approved}")],
+    }
+
+
 def approve_scripts(state: WorkflowState) -> Update:
     # interrupt() FIRST: on resume LangGraph re-runs this node from the top, so any side
     # effect above this line would happen twice.
@@ -155,6 +190,29 @@ def approve_defects(state: WorkflowState) -> Update:
     }
 
 
+def approve_repo_changes(state: WorkflowState) -> Update:
+    # interrupt() FIRST: the diff and every file's sha256; apply_repo_changes re-checks them
+    changes = state.repo_changes
+    decision = interrupt(
+        {
+            "kind": "approve_repo_changes",
+            "run_id": state.run_id,
+            "branch": changes.branch if changes else "",
+            "files": [
+                {"path": f.path, "action": f.action, "added": f.added, "removed": f.removed}
+                for f in (changes.files if changes else ())
+            ],
+            "notes": changes.notes if changes else "",
+            "diff": changes.diff if changes else "",
+        },
+        response_schema=ApprovalDecision,
+    )
+    return {
+        "repo_changes_approval": decision,
+        "events": [NodeEvent(node="approve_repo_changes", detail=f"approved={decision.approved}")],
+    }
+
+
 def approve_commit(state: WorkflowState) -> Update:
     # Step 11b: branch, message and every file's sha256; commit_tests re-checks the bytes.
     draft = state.commit_draft
@@ -188,6 +246,15 @@ def make_after_requirement(max_rounds: int) -> Callable[[WorkflowState], AfterRe
     return route
 
 
+def after_repo_analysis(state: WorkflowState) -> Literal["approve_change_plan", "automation"]:
+    return "approve_change_plan" if state.change_plan is not None else "automation"
+
+
+def after_change_plan_approval(state: WorkflowState) -> Literal["automation", "rejected"]:
+    approved = state.change_plan_approval is not None and state.change_plan_approval.approved
+    return "automation" if approved else "rejected"
+
+
 def after_script_approval(state: WorkflowState) -> Literal["execution", "rejected"]:
     approved = state.script_approval is not None and state.script_approval.approved
     return "execution" if approved else "rejected"
@@ -217,6 +284,17 @@ def after_self_healing(state: WorkflowState) -> Literal["approve_heal", "evaluat
 def after_heal_approval(state: WorkflowState) -> Literal["execution", "evaluation"]:
     approved = state.heal_approval is not None and state.heal_approval.approved
     return "execution" if approved else "evaluation"
+
+
+def after_repo_write(state: WorkflowState) -> Literal["approve_repo_changes", "draft_defects"]:
+    return "approve_repo_changes" if state.repo_changes is not None else "draft_defects"
+
+
+def after_repo_changes_approval(
+    state: WorkflowState,
+) -> Literal["apply_repo_changes", "draft_defects"]:
+    approved = state.repo_changes_approval is not None and state.repo_changes_approval.approved
+    return "apply_repo_changes" if approved else "draft_defects"  # rejected: nothing written
 
 
 def after_draft_defects(state: WorkflowState) -> Literal["approve_defects", "draft_commit"]:
@@ -252,11 +330,14 @@ def build_graph(
     max_heal_rounds: int,
     max_clarification_rounds: int,
     heal_min_confidence: float = 0.7,
+    entry: Entry = "story",
 ) -> Workflow:
     b = StateGraph(WorkflowState)
     b.add_node("requirement", nodes.requirement)
     b.add_node("clarify_requirement", clarify_requirement)
     b.add_node("test_design", nodes.test_design)
+    b.add_node("repo_analysis", nodes.repo_analysis)
+    b.add_node("approve_change_plan", approve_change_plan)
     b.add_node("automation", nodes.automation)
     b.add_node("approve_scripts", approve_scripts)
     b.add_node("execution", nodes.execution)
@@ -266,6 +347,9 @@ def build_graph(
     b.add_node("apply_heal", nodes.apply_heal)
     b.add_node("evaluation", nodes.evaluation)
     b.add_node("seed_facts", nodes.seed_facts)
+    b.add_node("repo_write", nodes.repo_write)
+    b.add_node("approve_repo_changes", approve_repo_changes)
+    b.add_node("apply_repo_changes", nodes.apply_repo_changes)
     b.add_node("draft_defects", nodes.draft_defects)
     b.add_node("approve_defects", approve_defects)
     b.add_node("file_defects", nodes.file_defects)
@@ -273,7 +357,8 @@ def build_graph(
     b.add_node("approve_commit", approve_commit)
     b.add_node("commit_tests", nodes.commit_tests)
 
-    b.add_edge(START, "requirement")
+    # "execution": requirement..automation stay in the graph but are never reached
+    b.add_edge(START, ENTRY_NODE[entry])
     b.add_conditional_edges(
         "requirement",
         make_after_requirement(max_clarification_rounds),
@@ -284,7 +369,17 @@ def build_graph(
         },
     )
     b.add_edge("clarify_requirement", "requirement")
-    b.add_edge("test_design", "automation")
+    b.add_edge("test_design", "repo_analysis")
+    b.add_conditional_edges(
+        "repo_analysis",
+        after_repo_analysis,
+        {"approve_change_plan": "approve_change_plan", "automation": "automation"},
+    )
+    b.add_conditional_edges(
+        "approve_change_plan",
+        after_change_plan_approval,
+        {"automation": "automation", "rejected": END},
+    )
     b.add_edge("automation", "approve_scripts")
     # path map: the router returns a label, the map turns it into a node (or END).
     b.add_conditional_edges(
@@ -308,7 +403,10 @@ def build_graph(
     )
     b.add_edge("apply_heal", "execution")
     # Step 11: after the quality report, the outward writes, each behind its own approval
-    b.add_edge("evaluation", "draft_defects")
+    b.add_edge("evaluation", "repo_write")  # skip (off) → the router goes to draft_defects
+    b.add_conditional_edges("repo_write", after_repo_write)
+    b.add_conditional_edges("approve_repo_changes", after_repo_changes_approval)
+    b.add_edge("apply_repo_changes", "draft_defects")
     b.add_conditional_edges("draft_defects", after_draft_defects)
     b.add_conditional_edges("approve_defects", after_defect_approval)
     b.add_edge("file_defects", "draft_commit")
