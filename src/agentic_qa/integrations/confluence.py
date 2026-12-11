@@ -11,6 +11,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from agentic_qa.integrations.sources import SourceText, make_source
 from agentic_qa.tools.mcp_client import ToolCaller, loads
 
 PAGE_ID = re.compile(r"^[0-9]{1,20}$")
@@ -59,14 +60,27 @@ def page_from_answer(pid: str, answer: str, spaces: Collection[str]) -> tuple[st
     return str(meta.get("title", "")).strip(), text.strip()
 
 
+def page_dates(answer: str) -> tuple[str, str]:
+    """(created, updated) from the page metadata ("2026-12-09 18:50:12 IST"); "" if absent.
+    `updated` falls back to `version_date`, the time of the page's latest version."""
+    data = loads(answer)
+    meta: Any = data.get("metadata", data) if isinstance(data, Mapping) else None
+    if not isinstance(meta, Mapping):
+        return "", ""
+    created = str(meta.get("created") or "")
+    updated = str(meta.get("updated") or meta.get("version_date") or "")
+    return created, updated
+
+
 async def fetch_page(
     reader: ToolCaller, ref: str, *, base_url: str, spaces: Collection[str] = ()
-) -> tuple[str, str, str]:
-    """(page id, title, markdown)."""
+) -> SourceText:
+    """The page as a story source: ref = page id, its title, markdown and created/updated."""
     pid = page_id(ref, base_url)
     answer = await reader.call(
         "confluence_get_page",
         {"page_id": pid, "include_metadata": True, "convert_to_markdown": True},
     )
     title, text = page_from_answer(pid, answer, spaces)
-    return pid, title, text
+    created, updated = page_dates(answer)
+    return make_source("confluence", pid, text, title, created=created, updated=updated)

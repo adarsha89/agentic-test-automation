@@ -22,13 +22,32 @@ READER_ANSWER = {"key": "KAN-7", "summary": "Login", "description": "As a user I
 
 async def test_the_story_is_read_with_a_read_tool_only() -> None:
     reader = FakeCaller(JIRA_READ_TOOLS, jira_get_issue=[READER_ANSWER])
-    assert await fetch_story(reader, "KAN-7") == "Login\n\nAs a user I can log in"
+    story = await fetch_story(reader, "KAN-7")
+    assert story.text == "Login\n\nAs a user I can log in"
+    assert (story.source.kind, story.source.ref) == ("jira", "KAN-7")
+    assert (story.source.created, story.source.updated) == ("", "")  # the answer had none
     assert reader.calls == [
         (
             "jira_get_issue",
-            {"issue_key": "KAN-7", "fields": "summary,description", "comment_limit": 0},
+            {
+                "issue_key": "KAN-7",
+                "fields": "summary,description,created,updated",
+                "comment_limit": 0,
+            },
         )
     ]
+
+
+async def test_the_issue_dates_are_kept() -> None:
+    # mcp-atlassian 0.24.8 answer shape (SHOP-6, 2026-12-10)
+    dated = {
+        **READER_ANSWER,
+        "created": "2026-12-09 18:49:54 IST",
+        "updated": "2026-12-10 08:00:00 IST",
+    }
+    reader = FakeCaller(JIRA_READ_TOOLS, jira_get_issue=[dated])
+    story = await fetch_story(reader, "KAN-7")
+    assert (story.source.created, story.source.updated) == ("2026-12-09", "2026-12-10")
 
 
 def test_raw_jira_shape_and_adf_are_understood() -> None:

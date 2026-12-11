@@ -22,6 +22,8 @@ playwright-report/
 blob-report/
 node_modules/
 sandbox/**
+# the team's automation repo, cloned by --automation-repo (data, never committed here)
+/automation_repo/
 !sandbox/generated_tests/
 !sandbox/generated_tests/.gitkeep
 

@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Literal, Self
 
 from ai_qe_core.models import Provider
 from pydantic import (
@@ -22,10 +22,18 @@ SANDBOX_ROOT = PROJECT_ROOT / "sandbox"
 # value never overrides (env_ignore_empty); real environment variables beat both files.
 ENV_FILES = (PROJECT_ROOT / ".env", PROJECT_ROOT / ".env.local")
 
-DEFAULT_CHAT_MODELS: dict[str, str] = {  # used when APP_CHAT_MODEL is empty
-    "ollama": "qwen2.5:14b-instruct",
-    "anthropic": "claude-opus-5-5",
-}
+# The agents that call a model. With USE_OLLAMA_MODEL=true every one of them except the
+# Automation Agent (explore + write) runs on Ollama; the Automation Agent always uses
+# APP_LLM_PROVIDER + APP_CHAT_MODEL.
+MODEL_AGENTS = (
+    "requirement",
+    "test_design",
+    "repo_analysis",
+    "repo_write",
+    "automation",
+    "failure_analysis",
+    "self_healing",
+)
 
 
 class Settings(BaseSettings):
@@ -37,13 +45,22 @@ class Settings(BaseSettings):
         frozen=True,  # settings can't be changed after start-up
     )
 
-    # Model (used from Step 3)
-    llm_provider: Provider = "ollama"
-    chat_model: str = ""
+    # Model (used from Step 3). Both required, never empty: no fallback model.
+    llm_provider: Provider
+    chat_model: str = Field(min_length=1)
+    # true = every agent except the Automation Agent uses Ollama with the model below.
+    use_ollama_model: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "APP_USE_OLLAMA_MODEL", "USE_OLLAMA_MODEL", "use_ollama_model"
+        ),
+    )
+    ollama_chat_model_when_mostly_ollama_is_used: str = ""
     ollama_base_url: str = "http://localhost:11434"
     ollama_num_ctx: int = Field(default=16_384, ge=2048, le=131_072)
     temperature: float = Field(default=0.0, ge=0.0, le=1.0)
-    # 120 s: a local qwen2.5:14b-instruct Requirement Agent call took 32-45 s (2026-12-08)
+    # Ollama only (hosted models keep the client default, 60 s). 120 s: a local
+    # qwen2.5:14b-instruct Requirement Agent call took 32-45 s (2026-12-08)
     request_timeout_s: float = Field(default=120.0, gt=0)
     openai_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("APP_OPENAI_API_KEY", "OPENAI_API_KEY")
@@ -106,6 +123,50 @@ class Settings(BaseSettings):
     # Comma-separated space keys a page must belong to; empty = any space the token can read.
     confluence_spaces: str = Field(default="", pattern=r"^([A-Za-z0-9~_]+(,[A-Za-z0-9~_]+)*)?$")
 
+    # RAG retrieval (plug and play, off by default): background about the application and
+    # each scenario for the Test Design and Automation (write) agents. `chroma` = Chroma,
+    # opened read-only; the query embedding model MUST be the one that built the index
+    # (checked against the collection metadata at start-up). `chroma` needs an index:
+    # knowledge_chroma_dir (one local index) or knowledge_sources_file (several). No default.
+    knowledge_backend: Literal["none", "chroma"] = "none"
+    knowledge_chroma_dir: Path | None = None
+    knowledge_collection: str = Field(
+        default="shopflow", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,510}[a-zA-Z0-9]$"
+    )
+    knowledge_embedding_model: str = "nomic-embed-text"  # Ollama, at APP_OLLAMA_BASE_URL
+    # Several Chroma indexes (local folders and/or Chroma servers), one entry each in a YAML
+    # file (knowledge_sources.example.yaml). Set = it replaces knowledge_chroma_dir/_collection.
+    knowledge_sources_file: Path | None = None
+    # Comma-separated `access` values a chunk may have; `restricted` is never a good idea here.
+    knowledge_access: str = Field(default="public,internal", pattern=r"^[a-z]+(,[a-z]+)*$")
+    knowledge_top_k: int = Field(default=4, ge=1, le=10)  # chunks per query
+    knowledge_max_chunks: int = Field(default=6, ge=1, le=20)  # per message, after merging
+
+    # Automation repo analysis (off unless a URL is set AND the CLI gets --automation-repo):
+    # the team's Playwright repo is cloned at a pinned commit, ingested into its OWN Chroma
+    # collection (never mixed with APP_KNOWLEDGE_*), and the repo_analysis node plans what to
+    # reuse, extend or create. Nothing from the clone is ever executed.
+    automation_repo_url: str | None = None
+    automation_repo_commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    automation_repo_dir: Path = PROJECT_ROOT / "automation_repo"
+    automation_index_dir: Path = SANDBOX_ROOT / "automation_index"
+    automation_repo_collection: str = Field(
+        default="automation_repo", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,510}[a-zA-Z0-9]$"
+    )
+    # comma-separated git pathspec-like globs (PurePosixPath.full_match)
+    automation_repo_include: str = (
+        "tests/**,specs/**,e2e/**,pages/**,fixtures/**,utils/**,helpers/**,api/**,data/**,"
+        "config/**,*.config.ts,*.config.mjs,*.config.js,tsconfig.json,package.json,README.md"
+    )
+    automation_repo_exclude: str = (
+        "node_modules/**,**/*.lock,package-lock.json,**/*.png,**/*.svg,**/*.jpg,**/.env*"
+    )
+    automation_top_k: int = Field(default=4, ge=1, le=10)  # chunks per scenario query
+    automation_max_chunks: int = Field(default=10, ge=1, le=30)  # per analysis message
+    # Characters allowed in one change-plan item's `details` (1200 was too short for an
+    # extend that lists seven tests, SHOP-7). At most state.DETAILS_CEILING (10,000).
+    automation_max_details: int = Field(default=2000, ge=200, le=10_000)
+
     # Step 12: Langfuse tracing, off by default (no client, no network). On needs both keys.
     tracing_enabled: bool = False
     tracing_environment: str = Field(default="development", pattern=r"^[a-z0-9_-]{1,40}$")
@@ -136,16 +197,66 @@ class Settings(BaseSettings):
             raise ValueError(f"APP_{str(info.field_name).upper()} must be inside {SANDBOX_ROOT}")
         return resolved
 
-    @model_validator(mode="before")
+    @field_validator("automation_index_dir")
     @classmethod
-    def _default_model(cls, data: Any) -> Any:
-        if isinstance(data, dict) and not data.get("chat_model"):
-            provider = str(data.get("llm_provider", "ollama"))
-            if provider == "openai":
-                raise ValueError("APP_LLM_PROVIDER=openai requires APP_CHAT_MODEL")
-            if provider in DEFAULT_CHAT_MODELS:
-                data = {**data, "chat_model": DEFAULT_CHAT_MODELS[provider]}
-        return data
+    def _index_inside_sandbox(cls, path: Path) -> Path:
+        resolved = (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+        if not resolved.is_relative_to(SANDBOX_ROOT.resolve()):
+            raise ValueError(f"APP_AUTOMATION_INDEX_DIR must be inside {SANDBOX_ROOT}")
+        return resolved
+
+    @field_validator("automation_repo_dir")
+    @classmethod
+    def _repo_inside_project(cls, path: Path) -> Path:
+        # the clone is data: inside this project (git-ignored), never next to other projects
+        resolved = (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+        if not resolved.is_relative_to(PROJECT_ROOT) or resolved == PROJECT_ROOT:
+            raise ValueError(f"APP_AUTOMATION_REPO_DIR must be a folder inside {PROJECT_ROOT}")
+        return resolved
+
+    @model_validator(mode="after")
+    def _automation_repo_is_pinned(self) -> Self:
+        if self.automation_repo_url and not self.automation_repo_commit:
+            raise ValueError(
+                "APP_AUTOMATION_REPO_URL needs APP_AUTOMATION_REPO_COMMIT (a full 40-character "
+                "commit SHA: a branch can move, a pinned commit makes runs repeatable)"
+            )
+        return self
+
+    @property
+    def automation_repo_configured(self) -> bool:
+        return bool(self.automation_repo_url and self.automation_repo_commit)
+
+    @field_validator("knowledge_chroma_dir", "knowledge_sources_file")
+    @classmethod
+    def _from_project_root(cls, path: Path | None) -> Path | None:
+        # a relative path means the same file or folder from any working directory
+        if path is None:
+            return None
+        return (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+
+    @model_validator(mode="after")
+    def _mostly_ollama_needs_its_model(self) -> Self:
+        if self.use_ollama_model and not self.ollama_chat_model_when_mostly_ollama_is_used:
+            raise ValueError(
+                "USE_OLLAMA_MODEL=true needs APP_OLLAMA_CHAT_MODEL_WHEN_MOSTLY_OLLAMA_IS_USED "
+                "(the Ollama model for every agent except the Automation Agent)"
+            )
+        return self
+
+    def model_for(self, agent: str) -> tuple[Provider, str]:
+        """(provider, model) the agent calls. USE_OLLAMA_MODEL=true: Ollama for every agent
+        except the Automation Agent, which always uses APP_LLM_PROVIDER + APP_CHAT_MODEL."""
+        if agent not in MODEL_AGENTS:
+            raise ValueError(f"unknown agent {agent!r}; one of {', '.join(MODEL_AGENTS)}")
+        if self.use_ollama_model and agent != "automation":
+            return "ollama", self.ollama_chat_model_when_mostly_ollama_is_used
+        return self.llm_provider, self.chat_model
+
+    def uses_ollama(self, agent: str) -> bool:
+        """True = the agent's model is Ollama, so the Ollama-only workarounds apply to it
+        (docs/agentic-test-automation/ollama-fixes.md). Never true for a hosted model."""
+        return self.model_for(agent)[0] == "ollama"
 
     @field_validator("jira_url", "confluence_url")
     @classmethod
@@ -165,6 +276,15 @@ class Settings(BaseSettings):
         if self.confluence_url is None or not email or token is None:
             return None
         return email, token
+
+    @property
+    def knowledge_embedding_id(self) -> str:
+        """`<provider>:<model>`, as Project 2 stores it on the collection."""
+        return f"ollama:{self.knowledge_embedding_model}"
+
+    @property
+    def knowledge_access_levels(self) -> tuple[str, ...]:
+        return tuple(a for a in self.knowledge_access.split(",") if a)
 
     @property
     def allowed_spaces(self) -> frozenset[str]:

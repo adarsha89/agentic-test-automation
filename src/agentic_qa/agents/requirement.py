@@ -67,7 +67,11 @@ def to_spec(story_id: str, draft: RequirementDraft) -> RequirementSpec:
     )
 
 
-def make_requirement_node(model: BaseChatModel, prompt: RenderedPrompt) -> Node:
+def make_requirement_node(
+    model: BaseChatModel, prompt: RenderedPrompt, *, ollama: bool = False
+) -> Node:
+    """ollama=True: the model is Ollama, so the Ollama-only re-ask count (ollama-fixes 1.11)
+    goes into the event trail. Never for a hosted model."""
     # Built once per run: the same SystemMessage for every story -> stable, cacheable prefix.
     structured = model.with_structured_output(RequirementDraft, include_raw=True)
     system = SystemMessage(prompt.text)
@@ -86,7 +90,7 @@ def make_requirement_node(model: BaseChatModel, prompt: RenderedPrompt) -> Node:
             usage.append(usage_from(raw, node="requirement", prompt_version=prompt.version_id))
             draft = out["parsed"]
             if isinstance(draft, RequirementDraft):
-                again = reasked(draft, [c.question for c in state.clarifications])
+                again = reasked(draft, [c.question for c in state.clarifications]) if ollama else 0
                 detail = f"attempt={attempt}" + (f" reasked={again}" if again else "")
                 return {
                     "requirement": to_spec(state.story_id, draft),

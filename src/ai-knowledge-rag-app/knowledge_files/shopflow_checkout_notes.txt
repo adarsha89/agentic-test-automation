@@ -1,0 +1,42 @@
+ShopFlow checkout notes
+=======================
+
+Scope: the three checkout pages of the ShopFlow web shop, from the "Checkout" link on the
+cart page to the order confirmation.
+
+1. Checkout: your information (/checkout)
+-----------------------------------------
+- Reached from the "Checkout" link on the cart page (heading "Your cart").
+- The page heading is "Checkout: your information".
+- Fields: "First Name", "Last Name" and "Postal Code", a "Continue" button and a "Cancel"
+  link back to the cart.
+- First Name and Last Name are required. Postal Code is optional: a buyer may leave it
+  empty and still continue to the overview.
+- Spaces only count as empty. When a required field is missing, the page shows the first
+  missing one, in this order:
+    "Error: First Name is required"
+    "Error: Last Name is required"
+- After an error, the page keeps the values already typed.
+- With the required fields filled, "Continue" goes to /checkout/overview.
+- With an empty cart, "Continue" shows "Error: Your cart is empty".
+
+2. Checkout: overview (/checkout/overview)
+------------------------------------------
+- Lists each product as "<quantity> x <name> ($<price>)", for example
+  "1 x Coffee Mug ($9.99)".
+- Item total = the sum of the products.
+- Tax = 8 % of the item total, rounded half up to the cent.
+- Total = item total + tax.
+- Example: Coffee Mug only -> Item total $9.99, Tax $0.80, Total $10.79.
+- Example: Coffee Mug and Sticker Pack -> Item total $19.98, Tax $1.60, Total $21.58.
+- Buttons: "Finish" places the order; "Cancel" goes back to the products page.
+- Opening the overview without entering checkout information first goes to /checkout.
+
+3. Checkout: complete (/checkout/complete)
+------------------------------------------
+- Heading "Checkout: complete", the message "Thank you for your order!" and the order
+  number, shown as "Order #<number>".
+- The cart is empty afterwards: the header badge is gone and the cart page shows
+  "Your cart is empty."
+- "Back Home" goes to the products page.
+- The new order appears first on the "Your orders" page.

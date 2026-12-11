@@ -1,0 +1,32 @@
+# Knowledge sources for RAG: every Chroma index the agents may search.
+# Use it: copy to knowledge_sources.yaml, then in .env.local
+#   APP_KNOWLEDGE_BACKEND=chroma
+#   APP_KNOWLEDGE_SOURCES_FILE=knowledge_sources.yaml
+#
+# Each entry is a local index folder (path) OR a Chroma server (host + port), never both.
+# A relative path is relative to THIS file. Results from all sources are merged by rank.
+# `name` becomes the chunks' `source` ("from <name>" in the prompt); `source_type` labels
+# them (leave it out to use each document's file type: markdown, json, pdf, ...).
+# Every source must be reachable at start-up, or the run stops before any model call.
+
+sources:
+  # Files ingested by src/ai-knowledge-rag-app/ingest.py
+  - name: shopflow_files
+    path: src/ai-knowledge-rag-app/chroma_db
+    collection: shopflow_app_knowledge
+
+  # The AI Knowledge Assistant's index (Project 2): requirements, Jira, Confluence, OpenAPI ...
+  - name: knowledge_assistant
+    path: ../ai-knowledge-assistant/.chroma
+    collection: shopflow
+
+  # A Chroma server, e.g. started with `uv run chroma run --path <dir> --port 8001`
+  # - name: team_server
+  #   host: localhost
+  #   port: 8001
+  #   ssl: false
+  #   collection: shopflow_app_knowledge
+  #   headers:
+  #     Authorization: "Bearer ${CHROMA_TOKEN}"   # read from the environment
+  #   embedding_model: nomic-embed-text          # default: APP_KNOWLEDGE_EMBEDDING_MODEL
+  #   source_type: team_docs

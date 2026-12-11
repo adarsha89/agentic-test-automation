@@ -13,6 +13,7 @@ Spec: `requirements.md` §3. Step guidance: `docs/agentic-test-automation/guidan
 | `target_app/` | **ShopFlow target**: separate uv project, the system under test |
 | `e2e/` | hand-written Playwright Test smoke (`smoke` project) + shared fixtures |
 | `sandbox/generated_tests/` | the ONLY place generated `*.spec.ts` go (`generated` project) |
+| `src/agentic_qa/knowledge/` | RAG seam: `Retriever` protocol, Chroma backend (off by default) |
 | `tests/` | pytest tests of the Python agent code (network off, env isolated) |
 | `evaluation/` | DeepEval suites (Step 10, `uv run --group eval`) |
 | `stories/` | story files for `--story-file` (CI uses `KAN-1.md`) |
@@ -71,6 +72,13 @@ holds a Jira, Git or DB tool: code calls them (`agents/integrations.py`).
 Each run writes `report.md` + `report.html` into its run folder and appends a line to
 `sandbox/reports/history.jsonl` (the prompt-version comparison). With
 `APP_TRACING_ENABLED=true` + Langfuse keys, every run is one Langfuse trace.
+
+Knowledge base (RAG, off by default): `APP_KNOWLEDGE_BACKEND=chroma` gives the Test Design
+and Automation (write) agents background from a vector DB, searched by code per requirement
+and per scenario. For now it reads the AI Knowledge Assistant's Chroma index
+(`../ai-knowledge-assistant/.chroma`, collection `shopflow`, `nomic-embed-text`) read-only,
+without `restricted` chunks. Other backends plug in behind `knowledge.Retriever`
+(`src/agentic_qa/knowledge/`). Settings: `APP_KNOWLEDGE_*` in `.env.example`.
 
 Live integration checks (you run these: real servers, your token):
 `uv run pytest -m integration tests/integrations tests/tools/test_shopflow_db_server.py -s`.

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ShopFlow UI messages and headings</title>
+</head>
+<body>
+  <h1>ShopFlow UI messages and headings</h1>
+  <p>The exact texts the ShopFlow web shop shows. Tests and support answers should quote
+  these texts character for character.</p>
+
+  <h2>Page headings</h2>
+  <table>
+    <thead><tr><th>URL</th><th>Page title</th><th>Heading</th></tr></thead>
+    <tbody>
+      <tr><td>/login</td><td>Login | ShopFlow</td><td>Login</td></tr>
+      <tr><td>/inventory</td><td>Products | ShopFlow</td><td>Products</td></tr>
+      <tr><td>/cart</td><td>Cart | ShopFlow</td><td>Your cart</td></tr>
+      <tr><td>/checkout</td><td>Checkout: your information | ShopFlow</td><td>Checkout: your information</td></tr>
+      <tr><td>/checkout/overview</td><td>Checkout: overview | ShopFlow</td><td>Checkout: overview</td></tr>
+      <tr><td>/checkout/complete</td><td>Checkout: complete | ShopFlow</td><td>Checkout: complete</td></tr>
+      <tr><td>/orders</td><td>Orders | ShopFlow</td><td>Your orders</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Errors (shown as alerts)</h2>
+  <table>
+    <thead><tr><th>Where</th><th>When</th><th>Text</th></tr></thead>
+    <tbody>
+      <tr><td>Login</td><td>Unknown username, or wrong password</td><td>Epic sadface: Username and password do not match any user in this service</td></tr>
+      <tr><td>Login</td><td>locked_out_user with the correct password</td><td>Epic sadface: Sorry, this user has been locked out.</td></tr>
+      <tr><td>Checkout</td><td>First Name missing</td><td>Error: First Name is required</td></tr>
+      <tr><td>Checkout</td><td>Last Name missing</td><td>Error: Last Name is required</td></tr>
+      <tr><td>Checkout</td><td>Postal Code missing</td><td>Error: Postal Code is required</td></tr>
+      <tr><td>Checkout</td><td>Continue or Finish with an empty cart</td><td>Error: Your cart is empty</td></tr>
+    </tbody>
+  </table>
+  <p>Only the first missing checkout field is reported, in the order First Name, Last Name,
+  Postal Code.</p>
+
+  <h2>One-time confirmations (shown as status messages)</h2>
+  <table>
+    <thead><tr><th>After</th><th>Shown on</th><th>Text</th></tr></thead>
+    <tbody>
+      <tr><td>Successful login</td><td>Products</td><td>Welcome, standard_user! You are logged in.</td></tr>
+      <tr><td>Log out</td><td>Login</td><td>You have been logged out.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Other texts</h2>
+  <table>
+    <thead><tr><th>Where</th><th>Text</th></tr></thead>
+    <tbody>
+      <tr><td>Login button</td><td>Login</td></tr>
+      <tr><td>Products, per product</td><td>Add &lt;name&gt; to cart / Remove &lt;name&gt; from cart</td></tr>
+      <tr><td>Products, sort control</td><td>Sort by; Apply sort</td></tr>
+      <tr><td>Cart, empty</td><td>Your cart is empty.</td></tr>
+      <tr><td>Cart, links</td><td>Checkout; Continue shopping</td></tr>
+      <tr><td>Overview, totals</td><td>Item total; Tax; Total</td></tr>
+      <tr><td>Overview, buttons</td><td>Finish; Cancel</td></tr>
+      <tr><td>Complete</td><td>Thank you for your order!; Order #&lt;number&gt;; Back Home</td></tr>
+      <tr><td>Orders, empty</td><td>You have no orders yet.</td></tr>
+      <tr><td>Header</td><td>Products; Cart; Orders; Log out</td></tr>
+    </tbody>
+  </table>
+</body>
+</html>

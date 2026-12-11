@@ -100,7 +100,8 @@ async def test_jira_story_is_read_read_only() -> None:
     ) as reader:
         print("offered beyond the allow-list:", sorted(reader.extra_offered))
         story = await fetch_story(reader, key)
-        assert story.strip()
+        assert story.text.strip()
+        assert story.source.created and story.source.updated  # Jira always has both
         # the server's own read-only mode is the second layer: ask it directly to write
         reader.allowed = reader.allowed | {"jira_create_issue"}  # bypass OUR layer on purpose
         if "jira_create_issue" in reader.extra_offered:
@@ -155,7 +156,8 @@ async def test_confluence_page_is_read_read_only() -> None:
     ) as reader:
         print("offered beyond the allow-list:", sorted(reader.extra_offered))
         assert not reader.extra_offered  # ENABLED_TOOLS: the server lists one tool
-        pid, title, text = await fetch_page(
+        got = await fetch_page(
             reader, page, base_url=str(s.confluence_url), spaces=s.allowed_spaces
         )
-    assert pid and title and text.strip()
+    assert got.source.ref and got.source.title and got.text.strip()
+    assert got.source.created and got.source.updated  # every page has both

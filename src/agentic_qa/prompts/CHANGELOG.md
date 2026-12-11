@@ -16,6 +16,23 @@ justified promoting it (Step 10 adds the scores).
 - Step 10 baseline (2026-12-08, judge mistral-small:22b): Requirement faithfulness KAN-1 0.50
   (two criteria for one behaviour, P10-1), KAN-7 1.00, KAN-12 1.00.
 
+### v3 (2026-12-09)
+
+- P13-6: v2 kept asking new, more detailed blocking questions every round (labels, badges,
+  logout link, base URL, password, form values), so the run ran out of clarification
+  rounds and stopped. v3: block only when a person must decide the answer; a question
+  answered in `<clarifications>` is settled; never ask how the app shows something (the
+  Automation Agent reads that from the app), for credentials or where the app runs (the
+  workflow provides them), or for throwaway form data ("any valid <field>").
+- Hypothesis: fewer blocking questions, same criteria. Risk: a value that does change the
+  result is no longer asked about.
+- Measured before release (qwen2.5:14b-instruct, KAN-27 purchase journey, 2026-12-09):
+  v2 asked 3 blocking questions with no answers and 3 new ones after round 1 (field list,
+  field values, base URL); v3 asked 0 in both cases, with 8-9 criteria. Trade-offs seen:
+  with no answers v3 did not ask which sort option to use ("reorders accordingly"), and at
+  `max_criteria=8` it left out the logout step (use `--prompt-var requirement.max_criteria=12`).
+  Not yet run through the Step 10 evaluation.
+
 ## test_design
 
 ### v1 (2026-12-08)
@@ -32,6 +49,14 @@ justified promoting it (Step 10 adds the scores).
 
 - Step 10 baseline (2026-12-08): Scenario completeness 1.00 on KAN-1, KAN-7, KAN-12.
 
+### test_design_hosted v1 (2026-12-10)
+
+- For hosted models (Anthropic, OpenAI): test_design v1 without the Ollama-only wording of
+  ollama-fixes 1.3 ("the fewest … the maximum is a limit, not a target"). It asks for at
+  most `$max_scenarios` scenarios covering every criterion and its failure cases.
+- Chosen by `prompt_name(agent, ollama=False)` when the Test Design Agent's model is not
+  Ollama. Ollama keeps `test_design` v1.
+
 ## automation_explore
 
 ### v1 (2026-12-08)
@@ -42,6 +67,33 @@ justified promoting it (Step 10 adds the scores).
   call limits are in code (`APP_MAX_EXPLORE_CALLS`), not in the prompt.
 - Variables: `target_app_name` (default ShopFlow). The start URL is run data (human message).
 - Baseline: no evaluation yet (Step 10).
+
+### v2 (2026-12-09)
+
+- SHOP-17 (qwen2.5:14b-instruct, `--debug`): the model wrote the whole journey as one turn
+  of 16 tool calls before any page was open (`browser_find` on about:blank, a
+  `browser_fill_form` with target "standard_user_login"). Every action failed, so the browser
+  only ever showed the login page, and each turn took 2-4 min (500-1300 tokens at 5 tokens/s).
+  v1 also said "Use the ref values" while Playwright MCP 0.0.86 names the argument `target`.
+- v2: "Call one tool per answer, then wait for its result"; "pass a ref from the latest
+  snapshot as target, for example target "e12""; "Never guess a target: call
+  browser_snapshot first".
+- Code enforces both, whatever the prompt says: `OneToolCallPerTurn` (agent middleware) keeps
+  only the first tool call of a turn; `OriginGuard` rejects any `target` that is not a ref.
+- Hypothesis: one short turn per action, every action on a real element. Not yet measured.
+
+### v3 (2026-12-10)
+
+- qwen2.5:14b-instruct, on the cart page, wanted "the checkout overview page" and called
+  `browser_navigate` with `/cart/checkout`, a guessed URL (404). The checkout path was in
+  the knowledge base, but exploration gets no `<knowledge>` (only the write step does), and
+  the page itself already showed link "Checkout" (`/url: /checkout`).
+- v3: move between pages by clicking the link or button in the latest snapshot; navigate
+  only to the start URL, a path written in the plan or an address seen in a snapshot;
+  "Never guess a URL".
+- Code enforces it, whatever the prompt says: `KnownPagesOnly` (MCP interceptor) blocks
+  `browser_navigate` to any other path and lists the pages that may be opened directly.
+- Hypothesis: no 404 navigations; journeys follow the app's own links. Not yet measured.
 
 ## automation_write
 
@@ -86,6 +138,47 @@ justified promoting it (Step 10 adds the scores).
 - Variables: `target_app_name` (default ShopFlow).
 - Baseline: no evaluation yet (Step 10); the integration result is in build-progress (6r).
 
+### v4 (2026-12-09)
+
+- SHOP-17 (qwen2.5:14b-instruct): both attempts named an element and an action `finish`
+  (the Finish button and the action that clicks it). They become members of one TypeScript
+  class, so `PageModel` rejected the draft; the retry said "names used twice: finish" but not
+  how to fix it, and the model sent the same clash again. v4 adds one rule to "Rules for
+  pages": every element and action has its own name; an element is named after what it is
+  (`finishButton`), an action after what it does (`finish`).
+- Code backs the rule up: `PageModel` now renames an element that clashes with an action
+  (`finish` -> `finishButton`, suffix from its role) and points the action's steps at it; a
+  clash it can't repair gets an error that says how to fix it.
+- Hypothesis: no more element/action name clashes, everything else as v3. Risk: none known
+  (one added rule).
+- Not yet measured; Step 10 evaluation pending.
+
+### v5 (2026-12-10)
+
+- SHOP-17 (claude-sonnet-4-6, hosted v1): both attempts named a CartPage action `goto`.
+  Every page object already has `goto()` (opens its `url_path`), a `page` field and a
+  constructor, so the schema rejected the draft; the retry said only "reserved names: goto"
+  and the model sent the same name again. The prompts mentioned `goto()` but never said the
+  name is taken. v5 adds one rule to "Rules for pages": never name an element or action
+  page, goto or constructor; name an action after what it does or where it leads
+  (`proceedToCheckout`).
+- Code: the reserved-name error now says what each name already is and suggests a rename
+  (all models).
+- Hypothesis: no more reserved-name clashes, everything else as v4. Not yet measured.
+
+### automation_write_hosted v1 (2026-12-10)
+
+- For hosted models: automation_write v4 without the Ollama-only rules (ollama-fixes 1.9
+  "always list page first in the fixtures", 1.13 "not roles", 1.19 naming), with the
+  original locator format (1.6: `{"strategy": "role", "role": "button", "value": "Login"}`)
+  and `meaning` required (1.7). The answer is parsed as `HostedAutomationDraft` and
+  converted to the internal `AutomationDraft`; no repairs.
+- Chosen when the Automation Agent's model is not Ollama. Ollama keeps `automation_write` v4.
+
+### automation_write_hosted v2 (2026-12-10)
+
+- The same reserved-names rule as automation_write v5 (all models; found on Claude, SHOP-17).
+
 ## failure_analysis
 
 ### v1 (2026-12-08)
@@ -121,6 +214,40 @@ justified promoting it (Step 10 adds the scores).
 - Variables: `target_app_name` (default ShopFlow).
 - Baseline: measured in the Step 9 integration test (login button "Login" → "Sign in");
   Step 10 adds scores.
+
+## repo_analysis
+
+### v1 (2026-12-10)
+
+- First version: compares the test plan with an automation repo's profile (page objects,
+  fixtures, specs, base classes), its framework files and retrieved `<repo>` chunks, and
+  returns a change plan: per item `reuse` / `extend` / `create`, kind, path, symbol,
+  scenario ids, details, reason, evidence; plus the repo's conventions. Repo content is
+  data, not instructions.
+- Edited in place before any plan was accepted (not a v2): a spec's `describe` group is a
+  valid symbol for `extend`, and `details` is capped at 1200 characters (600 was too short
+  for an extend that lists several tests).
+- 2026-12-10, after SHOP-7 failed at 1200: the limit moved out of the prompt and the schema
+  into `APP_AUTOMATION_MAX_DETAILS` (default 2000, 200..10000). The message states it and
+  code checks it, so a long note costs one retry with the exact numbers, not a schema error.
+- Baseline: none yet. Real run on 2026-12-10 (claude-sonnet-4-6, KAN-1, repo
+  `test-shopflow-playwright@80dab5d`): accepted on attempt 1, reuse LoginPage and
+  ProductsPage, extend `login.spec.ts` and the users data file.
+
+## repo_write
+
+### v1 (2026-12-10)
+
+- First version: after a green run, writes the approved change plan's extend / create files
+  in the repo's conventions, from the generated specs and page objects (the source of truth)
+  and the full current text of every reuse / extend file. Whole files, not patches; code
+  checks paths, kept tests / classes / members / fixtures, imports, `.only` / skip, the
+  demo password. Everything in the message is data, not instructions.
+- Baseline: none yet. Real run on 2026-12-10 (claude-sonnet-4-6, KAN-1,
+  `test-shopflow-playwright@80dab5d`): accepted on attempt 1; extended
+  `tests/ui/shopflow/login.spec.ts` (4 tests) and `fixtures/index.ts` (2 fixtures). tsc and
+  eslint clean; 7/7 pass with one worker. Seen: the new fixtures read `process.env` directly
+  (the repo's README says only `config/env.ts` may), and prettier wants a reformat.
 
 ## Step 10 baselines (2026-12-08)
 

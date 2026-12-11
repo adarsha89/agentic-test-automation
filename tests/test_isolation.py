@@ -15,7 +15,8 @@ def test_network_is_blocked_by_default() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SHOPFLOW_BUGS", "APP_LLM_PROVIDER"]
+    "name",
+    ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SHOPFLOW_BUGS", "APP_TEMPERATURE", "USE_OLLAMA_MODEL"],
 )
 def test_leaky_variables_are_removed(name: str) -> None:
     # Run as: OPENAI_API_KEY=leak SHOPFLOW_BUGS=tax_rounding uv run pytest

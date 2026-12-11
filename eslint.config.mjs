@@ -5,7 +5,8 @@ import tseslint from 'typescript-eslint';
 export default defineConfig(
   {
     ignores: ['node_modules/', 'test-results/', 'playwright-report/', 'blob-report/', '.venv/',
-              'target_app/', 'src/', 'tests/', 'evaluation/', 'eslint.config.mjs'],
+              'target_app/', 'src/', 'tests/', 'evaluation/', 'eslint.config.mjs',
+              'automation_repo/'],  // the team's cloned repo: its own lint rules, read as data
   },
   {
     files: ['**/*.ts'],

@@ -1,5 +1,7 @@
 """Settings → ai-qe-core ModelConfig → chat model. Nothing calls the model until Step 3."""
 
+import dataclasses
+
 from ai_qe_core.models import ModelConfig, make_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
@@ -9,28 +11,35 @@ from agentic_qa.config import Settings, get_settings
 from agentic_qa.state import ModelUsage
 
 
-def chat_config(settings: Settings) -> ModelConfig:
+def chat_config(settings: Settings, agent: str = "automation") -> ModelConfig:
+    """The model `agent` calls (Settings.model_for). Default: the Automation Agent's, which is
+    always APP_LLM_PROVIDER + APP_CHAT_MODEL."""
+    provider, model = settings.model_for(agent)
     secret = {"openai": settings.openai_api_key, "anthropic": settings.anthropic_api_key}.get(
-        settings.llm_provider
+        provider
     )
-    return ModelConfig(
-        model=settings.chat_model,
-        provider=settings.llm_provider,
-        base_url=settings.ollama_base_url if settings.llm_provider == "ollama" else None,
+    ollama = provider == "ollama"
+    # Ollama only (ollama-fixes 1.2): a slow local call gets APP_REQUEST_TIMEOUT_S; hosted
+    # models keep the client's default.
+    config = ModelConfig(
+        model=model,
+        provider=provider,
+        base_url=(settings.ollama_base_url or None) if ollama else None,
         api_key=secret.get_secret_value() if secret else None,  # the only unwrap
         temperature=settings.temperature,
-        timeout_s=settings.request_timeout_s,
     )
+    return dataclasses.replace(config, timeout_s=settings.request_timeout_s) if ollama else config
 
 
-def get_chat_model(settings: Settings | None = None) -> BaseChatModel:
+def get_chat_model(settings: Settings | None = None, agent: str = "automation") -> BaseChatModel:
     s = settings or get_settings()
-    model = make_chat_model(chat_config(s))
+    provider, _ = s.model_for(agent)
+    model = make_chat_model(chat_config(s, agent))
     if isinstance(model, ChatOllama):
-        # Ollama's default context is small and it truncates silently: a long DOM snapshot
-        # (Step 6) would push the instructions out of the window.
+        # Ollama only (ollama-fixes 1.1): its default context is small and it truncates
+        # silently: a long DOM snapshot (Step 6) would push the instructions out.
         model = model.model_copy(update={"num_ctx": s.ollama_num_ctx})
-    elif s.llm_provider == "anthropic":
+    elif provider == "anthropic":
         # The shared factory always passes `temperature`, but current Claude models reject
         # sampling parameters with a 400 (and every model does from API version 2026-10-21).
         # None = not sent; the model's default sampling applies.
@@ -38,9 +47,10 @@ def get_chat_model(settings: Settings | None = None) -> BaseChatModel:
     return model
 
 
-# Qwen's tool-call token. In a tool-free structured call, qwen2.5 on Ollama sometimes emits
-# it after a COMPLETE JSON answer and repeats it until Ollama aborts ("token repeat limit
-# reached"): seen on automation_write v2, 2026-12-08. Stopping there keeps the valid JSON.
+# Ollama only (ollama-fixes 1.8). Qwen's tool-call token. In a tool-free structured call,
+# qwen2.5 on Ollama sometimes emits it after a COMPLETE JSON answer and repeats it until
+# Ollama aborts ("token repeat limit reached"): seen on automation_write v2, 2026-12-08.
+# Stopping there keeps the valid JSON.
 OLLAMA_STRUCTURED_STOP = ("<tool_call>",)
 
 

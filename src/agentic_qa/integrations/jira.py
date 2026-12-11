@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from agentic_qa.integrations.sources import SourceText, make_source
 from agentic_qa.state import (
     DefectDraft,
     ExecutionResult,
@@ -56,13 +57,24 @@ def story_from_issue(key: str, answer: str) -> str:
     return f"{summary}\n\n{description}".strip()[:MAX_STORY_CHARS]
 
 
-async def fetch_story(reader: ToolCaller, key: str) -> str:
+def issue_dates(answer: str) -> tuple[str, str]:
+    """(created, updated) as the server gives them ("2026-12-09 18:49:54 IST"); "" if absent."""
+    issue = loads(answer)
+    if not isinstance(issue, Mapping):
+        return "", ""
+    return _field(issue, "created"), _field(issue, "updated")
+
+
+async def fetch_story(reader: ToolCaller, key: str) -> SourceText:
+    """The issue as a story source: summary + description, with its created/updated dates."""
     if not ISSUE_KEY.fullmatch(key):
         raise JiraError(f"{key!r} is not an issue key like KAN-7")
     answer = await reader.call(
-        "jira_get_issue", {"issue_key": key, "fields": "summary,description", "comment_limit": 0}
+        "jira_get_issue",
+        {"issue_key": key, "fields": "summary,description,created,updated", "comment_limit": 0},
     )
-    return story_from_issue(key, answer)
+    created, updated = issue_dates(answer)
+    return make_source("jira", key, story_from_issue(key, answer), created=created, updated=updated)
 
 
 # ---- draft (pure) -----------------------------------------------------------------------

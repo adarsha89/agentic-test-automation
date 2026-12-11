@@ -56,7 +56,7 @@ async def test_automation_agent_writes_gated_specs(
         get_prompt("automation_explore").render(),
         get_prompt("automation_write").render(),
         settings=settings,
-        tools_factory=lambda: playwright_tools(settings),
+        tools_factory=lambda plan_text: playwright_tools(settings, plan_text),
         gate=run_gate,
     )
     state = WorkflowState(run_id="integration", story_id="KAN-1", story="login", plan=PLAN)

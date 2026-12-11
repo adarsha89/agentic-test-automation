@@ -201,3 +201,26 @@ export class BadPage {
   }
 }
 """
+
+
+def _hosted_locator(loc: dict[str, Any]) -> dict[str, Any]:
+    exact = {"exact": loc["exact"]} if "exact" in loc else {}
+    if "role" in loc:
+        named = {"value": loc["name"]} if "name" in loc else {}
+        return {"strategy": "role", "role": loc["role"], **named, **exact}
+    ((strategy, value),) = [(k, v) for k, v in loc.items() if k != "exact"]
+    return {"strategy": strategy, "value": value, **exact}
+
+
+def hosted_draft(draft: dict[str, Any]) -> dict[str, Any]:
+    """DRAFT in the hosted answer format: {"strategy", "role", "value"} locators."""
+    spec_keys = ("target", "within", "within_has")
+
+    def spec(s: dict[str, Any]) -> dict[str, Any]:
+        return {k: _hosted_locator(v) if k in spec_keys else v for k, v in s.items()}
+
+    pages = [
+        {**p, "elements": [{**e, "locator": spec(e["locator"])} for e in p["elements"]]}
+        for p in draft["pages"]
+    ]
+    return {**draft, "pages": pages}

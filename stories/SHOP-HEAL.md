@@ -1,0 +1,1 @@
+As a standard user (standard_user) I can log in on the login page (/login) with my username and password by pressing the login button, and I land on the products page (/inventory) with the heading "Products".

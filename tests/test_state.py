@@ -38,6 +38,7 @@ def test_every_model_is_allow_listed_for_checkpoints() -> None:
         if issubclass(obj, BaseModel)
         and obj.__module__ == state_module.__name__
         and obj is not state_module.Artifact  # abstract base: never stored itself
+        and obj not in state_module.ANSWER_FORMATS  # converted by to_draft(), never stored
     }
     assert defined == set(STATE_TYPES)
 
