@@ -63,7 +63,8 @@ class AgentNodes:
     # straight from test_design to automation, never reaching approve_change_plan.
     repo_analysis: Node | AsyncNode = field(default_factory=lambda: skip)
     # After a green run: the change plan's files in the repo's style (repo_write), and after
-    # approval written to the clone's working tree (apply_repo_changes). Never committed.
+    # approval written to the clone's working tree (apply_repo_changes). Committed only by
+    # --commit, after its own approval (D93).
     repo_write: Node | AsyncNode = field(default_factory=lambda: skip)
     apply_repo_changes: Node = field(default_factory=lambda: skip)
     # Step 9: writes the approved patches (code). Default: keeps the state as it is (stubs).
@@ -143,14 +144,22 @@ def approve_change_plan(state: WorkflowState) -> Update:
 def approve_scripts(state: WorkflowState) -> Update:
     # interrupt() FIRST: on resume LangGraph re-runs this node from the top, so any side
     # effect above this line would happen twice.
+    suite = state.repo_suite
+    payload: dict[str, Any] = {
+        "kind": "approve_scripts",
+        "run_id": state.run_id,
+        "scripts": [s.path for s in state.scripts],
+        # the human approves the page objects too: they are code that runs (D48)
+        "pages": [p.path for p in state.pages],
+    }
+    if suite is not None:  # --repo-tests (D89): the team repo's code runs in a sandbox copy
+        payload |= {
+            "repo": f"{suite.repo_url} @ {suite.repo_commit[:12]} (project {suite.project})",
+            "repo_tests": [f"{t.file} > {t.title}" for t in suite.tests],
+            "repo_files": len(suite.manifest),
+        }
     decision = interrupt(
-        {
-            "kind": "approve_scripts",
-            "run_id": state.run_id,
-            "scripts": [s.path for s in state.scripts],
-            # the human approves the page objects too: they are code that runs (D48)
-            "pages": [p.path for p in state.pages],
-        },
+        payload,
         response_schema=ApprovalDecision,  # resume value is validated; returns the model
     )
     return {

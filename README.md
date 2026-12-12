@@ -65,8 +65,10 @@ uv run agentic-qa ... --no-input --approve-policy scripts                # CI: n
 ```
 
 Every write is a separate human approval: `approve_scripts`, `approve_heal`,
-`approve_defects` (Jira Bugs for `product_bug` diagnoses), `approve_commit` (a branch
-`agentic-qa/<run_id>` in `sandbox/test-repo`, never this repo; nothing is pushed). No model
+`approve_defects` (Jira Bugs for `product_bug` diagnoses), `approve_commit` (with
+`--automation-repo` / `--repo-tests`: the written changes, committed in `automation_repo/` on
+their `agentic-qa/<story>-<run8>` branch; otherwise a branch `agentic-qa/<run_id>` in
+`sandbox/test-repo`; never this repo, nothing is pushed). No model
 holds a Jira, Git or DB tool: code calls them (`agents/integrations.py`).
 
 Each run writes `report.md` + `report.html` into its run folder and appends a line to

@@ -111,6 +111,8 @@ def _ready_target(
     health check answers 200 (respx), the browser is FakeBrowser, the gate passes."""
     monkeypatch.setenv("APP_DEMO_PASSWORD", "s3cret-demo")
     monkeypatch.setenv("APP_SANDBOX_DIR", str(sandbox_settings.sandbox_dir))
+    monkeypatch.setenv("APP_SNAPSHOTS_DIR", str(sandbox_settings.snapshots_dir))
+    monkeypatch.setenv("APP_REPO_RUNS_DIR", str(sandbox_settings.repo_runs_dir))
     monkeypatch.setattr("agentic_qa.cli.playwright_tools", FakeBrowser())
     monkeypatch.setattr("agentic_qa.cli.run_gate", lambda *_: PASSED)
     monkeypatch.setattr("agentic_qa.cli.run_playwright", _passing_run)  # real node, fake run
@@ -146,8 +148,9 @@ def _use_model(monkeypatch: pytest.MonkeyPatch, model: ToolCallingFake) -> list[
     """Every agent gets `model`; returns the agents a model was built for."""
     seen: list[str] = []
 
-    def build(settings: Settings, agent: str) -> ToolCallingFake:
-        seen.append(agent)
+    def build(settings: Settings, agent: str, *, tools: bool = False) -> ToolCallingFake:
+        if not tools:  # the explore step's own model (tools=True) is the same agent's
+            seen.append(agent)
         return model
 
     # patched where it is LOOKED UP (agentic_qa.cli), not where it is defined (agentic_qa.llm)
@@ -819,7 +822,7 @@ def test_the_repo_changes_gate_prints_the_diff_as_a_diff(
 
 def test_the_repo_write_line_says_what_happened() -> None:
     from agentic_qa.cli import repo_write_line
-    from agentic_qa.state import NodeEvent, RepoWriteResult, WorkflowState
+    from agentic_qa.state import CommitResult, NodeEvent, RepoWriteResult, WorkflowState
 
     base = WorkflowState(run_id="r", story_id="KAN-1", story="s")
     assert repo_write_line(base) == ""
@@ -834,6 +837,38 @@ def test_the_repo_write_line_says_what_happened() -> None:
         update={"events": [NodeEvent(node="repo_write", detail="error=no acceptable files")]}
     )
     assert repo_write_line(failed) == "automation repo: no changes written (no acceptable files)"
+    committed = written.model_copy(
+        update={
+            "commit": CommitResult(
+                target="automation_repo", branch="agentic-qa/kan-1-0123abcd", files=("a.ts",),
+                detail="ok",
+            )
+        }
+    )  # fmt: skip
+    assert repo_write_line(committed) == (
+        "automation repo: 1 files committed on branch agentic-qa/kan-1-0123abcd (a.ts). "
+        "Review with `git -C automation_repo show`, then push yourself"
+    )
+
+
+def test_the_commit_line_names_the_repo_it_committed_to() -> None:
+    from agentic_qa.cli import commit_line
+    from agentic_qa.config import Settings
+    from agentic_qa.state import CommitResult, WorkflowState
+
+    settings = Settings()
+    base = WorkflowState(run_id="r", story_id="KAN-1", story="s")
+    assert commit_line(base, settings) == ""
+    repo = CommitResult(
+        target="automation_repo", branch="agentic-qa/kan-1-0123abcd", files=("a.ts",), detail=""
+    )
+    assert commit_line(base.model_copy(update={"commit": repo}), settings) == (
+        f"commit: agentic-qa/kan-1-0123abcd in {settings.automation_repo_dir} (1 files, not pushed)"
+    )
+    sandbox = repo.model_copy(update={"target": "test_repo", "branch": "agentic-qa/" + "0" * 32})
+    assert str(settings.test_repo_dir) in commit_line(
+        base.model_copy(update={"commit": sandbox}), settings
+    )
 
 
 # ---- --execute <run-id>: start at the execution node with an earlier run's tests ----------
@@ -875,7 +910,7 @@ def test_execute_with_real_agents_builds_only_the_models_it_can_reach(
     _ready_target: respx.Router,
 ) -> None:
     _source_run(sandbox_settings)
-    seen = _use_model(monkeypatch, fake_model([]))
+    seen = _use_model(monkeypatch, fake_model())
     monkeypatch.setattr("builtins.input", _answers("y"))
     assert main([*EXECUTE, "--test", "SC-1"]) == 0
     assert sorted(set(seen)) == ["failure_analysis", "self_healing"]
@@ -912,8 +947,135 @@ def test_execute_reruns_the_gate_before_anyone_approves(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sandbox_settings: Settings
 ) -> None:
     _source_run(sandbox_settings)
-    _use_model(monkeypatch, fake_model([]))
+    _use_model(monkeypatch, fake_model())
     failed = GateResult(ok=False, stage="eslint", errors="no-restricted-syntax")
     monkeypatch.setattr("agentic_qa.cli.run_gate", lambda *_: failed)
     assert main(EXECUTE) == EXIT_NO_SCRIPTS
     assert "no longer passes the gate: eslint" in capsys.readouterr().err
+
+
+# ---- --repo-tests: the team repo's own tests, from the execution node (D87-D91) -----------
+
+REPO_DATA = Path(__file__).parent / "data" / "repo_runs"
+REPO = ["--repo-tests", "--reviewer", "qa", "--no-report"]
+
+
+def _fake_prepare(calls: list[list[str]]) -> Callable[..., tuple[Any, Path]]:
+    """What prepare_repo_suite does, without git or Node: the recorded files as the copy."""
+    import json
+
+    from agentic_qa.automation_repo.suite import listed_tests, manifest, repo_run_dir
+    from agentic_qa.state import RepoSuite
+
+    def prepare(settings: Settings, run_id: str, patterns: list[str]) -> tuple[Any, Path]:
+        calls.append(list(patterns))
+        folder = repo_run_dir(settings, run_id)
+        shutil.copytree(REPO_DATA / "files", folder)
+        listed = listed_tests(json.loads((REPO_DATA / "list.json").read_text()), "chromium")
+        suite = RepoSuite(
+            repo_url="https://example.test/repo.git",
+            repo_commit="a" * 40,
+            project="chromium",
+            tests=tuple(listed),
+            manifest=manifest(folder),
+        )
+        return suite, folder.parent / "clone"
+
+    return prepare
+
+
+def _repo_run(folder: Path, settings: Settings, suite: Any) -> RunOutput:
+    import json
+
+    text = (REPO_DATA / "passed.json").read_text().replace("<run>", str(folder))
+    return RunOutput(exit_code=0, report=json.loads(text), stderr_tail="", duration_ms=10)
+
+
+def test_repo_tests_start_at_the_approval_and_run_the_repo_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    _ready_target: respx.Router,
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr("agentic_qa.cli.prepare_repo_suite", _fake_prepare(calls))
+    monkeypatch.setattr("agentic_qa.cli.run_repo_playwright", _repo_run)
+    seen = _use_model(monkeypatch, fake_model())
+    monkeypatch.setattr("builtins.input", _answers("y"))
+    assert main([*REPO, "--test", "@smoke"]) == 0
+    assert calls == [["@smoke"]]
+    assert sorted(set(seen)) == ["failure_analysis", "self_healing"]
+    assert not _ready_target.calls  # the runner starts its own ShopFlow
+    out = capsys.readouterr().out
+    assert "repo tests: 1 selected at aaaaaaaaaaaa" in out
+    assert '"repo_tests": [' in out and "ShopFlow login > logs in" in out  # the approval
+    assert "approve_scripts → execution → evaluation" in out.splitlines()
+    assert "login-spec-shopflow-login-logs-in-with-valid-credential-9b5d8680 passed" in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [*REPO, "--execute", "e" * 32],  # two workflows
+        [*REPO, "--story", "x"],  # no story sources
+        [*REPO, "--automation-repo"],
+        [*REPO, "--stub"],  # the repo's real tests only
+        ["--test", "@smoke", *STORY],  # --test needs a workflow that runs existing tests
+    ],
+)
+def test_repo_tests_usage_errors(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+
+
+def test_repo_tests_preparation_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agentic_qa.automation_repo import RepoError
+    from agentic_qa.automation_repo.suite import SuiteError
+
+    def not_configured(*_: Any) -> Any:
+        raise RepoError("--repo-tests needs APP_AUTOMATION_REPO_URL")
+
+    def no_match(*_: Any) -> Any:
+        raise SuiteError("no repo test matches '@nightly'")
+
+    monkeypatch.setattr("agentic_qa.cli.prepare_repo_suite", not_configured)
+    assert main(REPO) == EXIT_INTEGRATION
+    monkeypatch.setattr("agentic_qa.cli.prepare_repo_suite", no_match)
+    assert main([*REPO, "--test", "@nightly"]) == EXIT_NO_SCRIPTS
+    err = capsys.readouterr().err
+    assert "APP_AUTOMATION_REPO_URL" in err and "no repo test matches '@nightly'" in err
+
+
+# ---- D94: the app's kind comes from Settings -----------------------------------------------
+
+
+def test_render_for_takes_the_app_description_from_settings() -> None:
+    from agentic_qa.cli import render_for
+
+    shop = render_for("requirement", {}, interactive=False, app_description="a web shop")
+    assert "ShopFlow, a web shop." in " ".join(shop.text.split())
+    override = render_for(
+        "requirement",
+        {"target_app_description": "a CRM"},
+        interactive=False,
+        app_description="a web shop",
+    )
+    assert "ShopFlow, a CRM." in " ".join(override.text.split())  # --prompt-var wins
+    default = render_for("requirement", {}, interactive=False)
+    assert "a web application" in " ".join(default.text.split())
+    # a prompt that does not declare it is rendered without it (no "unknown variable")
+    render_for("repo_write", {}, interactive=False, app_description="a web shop")
+
+
+def test_the_app_description_setting_is_one_short_line() -> None:
+    from pydantic import ValidationError
+
+    from agentic_qa.config import Settings
+
+    assert Settings().target_app_description == "a web application"
+    assert Settings(target_app_description="a web shop").target_app_description == "a web shop"
+    for bad in ("", "a\nb", "x" * 41):
+        with pytest.raises(ValidationError):
+            Settings(target_app_description=bad)

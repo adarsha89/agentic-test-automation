@@ -4,6 +4,9 @@
     evaluation -> draft_defects -> [approve_defects] -> file_defects       (11a, Jira writer)
                -> draft_commit  -> [approve_commit]  -> commit_tests          (11b, Git)
 
+11b commits into the automation repo clone when the run wrote approved changes there (D93),
+else into sandbox/test-repo (D62).
+
 The `open_*` parameters start one MCP server for the node's work and stop it after; tests
 inject fakes. The Jira WRITER is opened only inside file_defects, after approval (D61).
 """
@@ -12,12 +15,13 @@ import asyncio
 import subprocess
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from pathlib import Path
 
 from agentic_qa.config import PROJECT_ROOT, Settings
 from agentic_qa.execution.runner import E2E_DEMO_PASSWORD
 from agentic_qa.graph import AsyncNode, Node, Update
 from agentic_qa.integrations import db, git, jira
-from agentic_qa.state import FiledDefect, NodeEvent, WorkflowState
+from agentic_qa.state import CommitTarget, FiledDefect, NodeEvent, WorkflowState
 from agentic_qa.tools.mcp_client import ToolCaller, ToolCallError
 
 Opener = Callable[[], AbstractAsyncContextManager[ToolCaller]]
@@ -106,27 +110,52 @@ def make_file_defects_node(settings: Settings, open_writer: Opener) -> AsyncNode
 # ---- 11b: Git commit ----------------------------------------------------------------------
 
 
-def draft_commit(state: WorkflowState) -> Update:
-    draft = git.commit_draft(state)
-    detail = f"files={len(draft.files)}" if draft else "skipped (not approved or not green)"
-    return {"commit_draft": draft, "events": [NodeEvent(node="draft_commit", detail=detail)]}
+def make_draft_commit_node(target: CommitTarget) -> Node:
+    """D93: target is fixed at wiring time. automation_repo when the run has an automation
+    repo clone (--automation-repo / --repo-tests), else the sandbox test repo (D62)."""
+
+    def draft_commit(state: WorkflowState) -> Update:
+        if target == "automation_repo":
+            draft = git.repo_commit_draft(state)
+            why = "nothing approved was written to the automation repo, or not green"
+        else:
+            draft = git.commit_draft(state)
+            why = "not approved or not green"
+        detail = f"target={target} files={len(draft.files)}" if draft else f"skipped ({why})"
+        return {"commit_draft": draft, "events": [NodeEvent(node="draft_commit", detail=detail)]}
+
+    return draft_commit
 
 
-def make_commit_tests_node(settings: Settings, open_git: Opener) -> AsyncNode:
+draft_commit = make_draft_commit_node("test_repo")
+
+
+def make_commit_tests_node(
+    settings: Settings, open_git: Opener, clone: Path | None = None
+) -> AsyncNode:
+    """clone: the automation repo; open_git must start mcp-server-git on the same repo the
+    drafts target (cli.integration_nodes)."""
+
     async def commit_tests(state: WorkflowState) -> Update:
         draft = state.commit_draft
         if draft is None or not _approved(state.commit_approval):
             raise IntegrationError("commit_tests ran without an approved commit")
+        if draft.target == "automation_repo" and clone is None:
+            raise IntegrationError("an automation repo commit without an automation repo")
         try:
-            # before the server starts: --repository must exist
-            await asyncio.to_thread(git.ensure_repo, settings.test_repo_dir)
-            async with open_git() as caller:
-                result = await git.commit_tests(
-                    caller, settings.test_repo_dir, draft, git.approved_files(state)
-                )
+            if draft.target == "automation_repo" and clone is not None:
+                async with open_git() as caller:
+                    result = await git.commit_written(caller, clone, draft)
+            else:
+                # before the server starts: --repository must exist
+                await asyncio.to_thread(git.ensure_repo, settings.test_repo_dir)
+                async with open_git() as caller:
+                    result = await git.commit_tests(
+                        caller, settings.test_repo_dir, draft, git.approved_files(state)
+                    )
         except WRITE_ERRORS as exc:
             return {"events": [NodeEvent(node="commit_tests", detail=f"error={str(exc)[:200]}")]}
-        detail = f"branch={result.branch} files={len(result.files)}"
+        detail = f"target={result.target} branch={result.branch} files={len(result.files)}"
         return {"commit": result, "events": [NodeEvent(node="commit_tests", detail=detail)]}
 
     return commit_tests

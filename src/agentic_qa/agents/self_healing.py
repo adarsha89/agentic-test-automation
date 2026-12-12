@@ -16,10 +16,13 @@ Per healable diagnosis (D40 predicate, at most APP_MAX_HEALS, D46):
 The model returns data (ElementChoice), never code; every locator is rendered by code.
 """
 
+import difflib
+import hashlib
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from ai_qe_core.prompts import RenderedPrompt
 from langchain_core.language_models import BaseChatModel
@@ -27,17 +30,33 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.runnables import Runnable
 
 from agentic_qa.agents.automation import scenario_lines
+from agentic_qa.agents.execution import RepoRunner
 from agentic_qa.agents.messages import block
 from agentic_qa.analysis.facts import (
     find_scenario,
     printed_locator,
-    read_old_pages,
     read_page_at_failure,
 )
 from agentic_qa.automation.gate import GateResult, run_gate
 from agentic_qa.automation.pages import render_locator
 from agentic_qa.automation.writer import run_dir, write_scripts
+from agentic_qa.automation_repo.locators import (
+    RepoElement,
+    RepoPatchError,
+    check_repo_patch,
+    elements_of,
+    parse_page_file,
+    patch_source,
+)
+from agentic_qa.automation_repo.suite import (
+    copy_run,
+    importers,
+    page_files,
+    repo_run_dir,
+    spec_path,
+)
 from agentic_qa.config import Settings
+from agentic_qa.execution.repo_runner import run_repo_playwright
 from agentic_qa.execution.report import parse_report
 from agentic_qa.execution.runner import RunOutput, run_playwright
 from agentic_qa.graph import Node, Update
@@ -53,7 +72,9 @@ from agentic_qa.healing.patch import (
     diff,
     patched_page,
 )
+from agentic_qa.healing.repo import locate_repo, repo_gate
 from agentic_qa.llm import for_structured_output, usage_from
+from agentic_qa.snapshots.store import old_pages_for
 from agentic_qa.state import (
     ElementChoice,
     FailureDiagnosis,
@@ -62,8 +83,11 @@ from agentic_qa.state import (
     HealFailure,
     HealingPatch,
     HealStage,
+    LocatorSpec,
     ModelUsage,
     NodeEvent,
+    RepoSuite,
+    RepoTest,
     TestOutcome,
     WorkflowState,
 )
@@ -77,6 +101,7 @@ _NOT_FOUND = re.compile(r"element\(s\) not found|waiting for (getBy|locator)", r
 MAX_ERROR_CHARS = 1000
 Runner = Callable[[Path, Settings], RunOutput]
 Gate = Callable[[Path, Sequence[GeneratedScript], Settings], GateResult]
+RepoGate = Callable[[Path, Sequence[str], Settings], GateResult]
 Structured = Runnable[Any, Any]
 
 
@@ -172,29 +197,209 @@ def rerun_check(
     return problems, shown
 
 
+@dataclass(frozen=True)
+class Patched:
+    """A patched COPY that passed its gate, and its re-run (§4.4)."""
+
+    page_path: str
+    diff: str
+    page_code: str
+    affected: tuple[str, ...]  # spec files that use the patched page object
+    expected: int  # how many tests the re-run must report
+    results: tuple[TestOutcome, ...]
+
+
+class HealSuite(Protocol):
+    """Where the tests live: generated run folders, or a team-repo copy (D90)."""
+
+    folder: Path
+
+    def locate(self, outcome: TestOutcome) -> OldElement: ...
+
+    def ready(self, outcome: TestOutcome) -> None: ...
+
+    def probe(
+        self, outcome: TestOutcome, stage: str, rendered: Sequence[str]
+    ) -> tuple[TestOutcome | None, RunOutput]: ...
+
+    def patch(self, outcome: TestOutcome, old: OldElement, spec: LocatorSpec) -> Patched: ...
+
+
+class GeneratedSuite:
+    """The agent's own run folder: page objects are PageModel data, rendered by code."""
+
+    def __init__(self, settings: Settings, state: WorkflowState, run: Runner, gate: Gate) -> None:
+        self.settings, self.state, self.run, self.gate = settings, state, run, gate
+        self.folder = run_dir(settings, state.run_id)
+
+    def locate(self, outcome: TestOutcome) -> OldElement:
+        return locate(outcome, self.state.scripts, self.state.pages)
+
+    def _script(self, outcome: TestOutcome) -> GeneratedScript:
+        script = next((s for s in self.state.scripts if outcome.test_id in s.scenario_ids), None)
+        if script is None:
+            raise _Stop("locate", "no approved spec for this test")
+        return script
+
+    def ready(self, outcome: TestOutcome) -> None:
+        self._script(outcome)
+
+    def probe(
+        self, outcome: TestOutcome, stage: str, rendered: Sequence[str]
+    ) -> tuple[TestOutcome | None, RunOutput]:
+        folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, stage)
+        fixtures = probe.probe_fixtures(rendered, discover=stage == "discover")
+        probe.write_copy(folder, [self._script(outcome)], self.state.pages, fixtures)
+        out = self.run(folder, self.settings)
+        return probe.outcome_of(out, folder), out
+
+    def patch(self, outcome: TestOutcome, old: OldElement, spec: LocatorSpec) -> Patched:
+        if old.page is None:
+            raise _Stop("locate", "not a generated page object")
+        new_page = patched_page(old.page, old.element.name, spec)
+        try:
+            check_scope(old.page, new_page, old.element.name)
+        except PatchError as exc:
+            raise _Stop("candidates", str(exc)) from exc
+        script = self._script(outcome)
+        affected = affected_specs(self.state.scripts, old.page, script.path)
+        pages = [new_page if p.path == new_page.path else p for p in self.state.pages]
+        folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, "patched")
+        probe.write_copy(folder, affected, pages)
+        gated = self.gate(folder, affected, self.settings)
+        if not gated.ok:
+            raise _Stop("gate", f"{gated.stage}: {gated.errors}"[:MAX_ERROR_CHARS])
+        out = self.run(folder, self.settings)
+        try:
+            results = parse_report(out.report or {}, folder)
+        except ValueError as exc:
+            raise _Stop("rerun", str(exc)) from exc
+        return Patched(
+            page_path=old.page.path,
+            diff=diff(old.page, new_page),
+            page_code=new_page.code,
+            affected=tuple(s.path for s in affected),
+            expected=len(affected),
+            results=results,
+        )
+
+
+class TeamRepoSuite:
+    """The team repo's copy (--repo-tests): page objects parsed from their constructors."""
+
+    def __init__(
+        self, settings: Settings, state: WorkflowState, run: RepoRunner, gate: RepoGate
+    ) -> None:
+        if state.repo_suite is None:
+            raise SelfHealingError("TeamRepoSuite without a repo suite")
+        self.settings, self.state, self.run, self.gate = settings, state, run, gate
+        self.suite = state.repo_suite
+        self.folder = repo_run_dir(settings, state.run_id)
+        self.elements = elements_of(page_files(self.folder))
+        self.found: dict[str, RepoElement] = {}
+
+    def _read(self, path: str) -> str:
+        target = (self.folder / path).resolve()
+        if not target.is_relative_to(self.folder) or not target.is_file():
+            raise NotFound(f"{path} is not a file of the repo copy")
+        return target.read_text(encoding="utf-8")
+
+    def _test(self, outcome: TestOutcome) -> RepoTest:
+        test = next((t for t in self.suite.tests if t.test_id == outcome.test_id), None)
+        if test is None:
+            raise _Stop("locate", "not a selected repo test")
+        return test
+
+    def locate(self, outcome: TestOutcome) -> OldElement:
+        old, element = locate_repo(outcome, self.elements, self._read)
+        self.found[outcome.test_id] = element
+        return old
+
+    def ready(self, outcome: TestOutcome) -> None:
+        self._test(outcome)
+
+    def _run(self, folder: Path, tests: Sequence[RepoTest]) -> tuple[RunOutput, RepoSuite]:
+        subset = self.suite.model_copy(update={"tests": tuple(tests)})
+        return self.run(folder, self.settings, subset), subset
+
+    def probe(
+        self, outcome: TestOutcome, stage: str, rendered: Sequence[str]
+    ) -> tuple[TestOutcome | None, RunOutput]:
+        folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, stage)
+        copy_run(self.folder, folder, probe.probe_body(rendered, discover=stage == "discover"))
+        out, subset = self._run(folder, [self._test(outcome)])
+        try:
+            again = parse_report(out.report or {}, folder, repo=subset)
+        except ValueError:
+            return None, out
+        return (again[0] if len(again) == 1 else None), out
+
+    def patch(self, outcome: TestOutcome, old: OldElement, spec: LocatorSpec) -> Patched:
+        element = self.found[outcome.test_id]
+        source = self._read(element.page_path)
+        new_source = patch_source(source, element, spec)
+        try:
+            check_repo_patch(element.page_path, source, new_source, element, spec)
+        except RepoPatchError as exc:
+            raise _Stop("candidates", str(exc)) from exc
+        folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, "patched")
+        copy_run(self.folder, folder)
+        (folder / element.page_path).write_text(new_source, encoding="utf-8")
+        gated = self.gate(folder, [element.page_path], self.settings)
+        if not gated.ok:
+            raise _Stop("gate", f"{gated.stage}: {gated.errors}"[:MAX_ERROR_CHARS])
+        test = self._test(outcome)
+        users = importers(self.folder, self.suite, element.page_path)
+        affected = [test, *(t for t in users if t != test)]
+        out, subset = self._run(folder, affected)
+        try:
+            results = parse_report(out.report or {}, folder, repo=subset)
+        except ValueError as exc:
+            raise _Stop("rerun", str(exc)) from exc
+        text = "".join(
+            difflib.unified_diff(
+                source.splitlines(keepends=True),
+                new_source.splitlines(keepends=True),
+                fromfile=f"a/{element.page_path}",
+                tofile=f"b/{element.page_path}",
+                n=0,
+            )
+        )
+        return Patched(
+            page_path=element.page_path,
+            diff=text,
+            page_code=new_source,
+            affected=tuple(dict.fromkeys(spec_path(self.folder, t) for t in affected)),
+            expected=len(affected),
+            results=results,
+        )
+
+
 class Healer:
-    """One round of healing for one run. Holds the seams (runner, gate, model)."""
+    """One round of healing for one run. Holds the seams (suite, model)."""
 
     def __init__(
         self,
         settings: Settings,
         state: WorkflowState,
-        run: Runner,
-        gate: Gate,
+        suite: HealSuite,
         structured: Structured | None,
         system: SystemMessage | None,
         prompt: RenderedPrompt | None,
     ) -> None:
         self.settings = settings
         self.state = state
-        self.run = run
-        self.gate = gate
+        self.suite = suite
         self.structured = structured
         self.system = system
         self.prompt = prompt
-        self.folder = run_dir(settings, state.run_id)
+        self.folder = suite.folder
         self.usage: list[ModelUsage] = []
-        self.old_pages = read_old_pages(self.folder)  # D45: what the specs were written from
+
+    def _old_pages(self, outcome: TestOutcome) -> tuple[str, ...]:
+        """D45: the pages the test passed on. --execute runs: the newest stored snapshots of
+        the failing URL (D85), else the run's exploration snapshots."""
+        return old_pages_for(self.settings.snapshots_dir, self.state, outcome, self.folder)
 
     def _before(self) -> dict[str, str]:
         outcomes = self.state.execution.outcomes if self.state.execution else ()
@@ -202,18 +407,9 @@ class Healer:
 
     # -- the probe runs ------------------------------------------------------------------
     def _probe(
-        self,
-        outcome: TestOutcome,
-        old: OldElement,
-        script: GeneratedScript,
-        stage: str,
-        rendered: Sequence[str],
+        self, outcome: TestOutcome, old: OldElement, stage: str, rendered: Sequence[str]
     ) -> dict[str, Any]:
-        folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, stage)
-        fixtures = probe.probe_fixtures(rendered, discover=stage == "discover")
-        probe.write_copy(folder, [script], self.state.pages, fixtures)
-        out = self.run(folder, self.settings)
-        again = probe.outcome_of(out, folder)
+        again, out = self.suite.probe(outcome, stage, rendered)
         same = (
             again is not None
             and again.status in {"failed", "timedOut"}
@@ -238,7 +434,7 @@ class Healer:
 
     def element_of(self, outcome: TestOutcome) -> str | None:
         try:
-            return locate(outcome, self.state.scripts, self.state.pages).qualified
+            return self.suite.locate(outcome).qualified
         except NotFound:
             return None
 
@@ -247,66 +443,51 @@ class Healer:
         if d.signal != "element_missing":
             raise _Stop("predicate", f"signal {d.signal}: only a missing element is healed")
         try:
-            old = locate(outcome, self.state.scripts, self.state.pages)
+            old = self.suite.locate(outcome)
         except NotFound as exc:
             raise _Stop("locate", str(exc)) from exc
         page_now = read_page_at_failure(outcome, self.folder)
         if not page_now or not is_full_page(page_now):
             raise _Stop("locate", "no page snapshot at the failure (D42)")
-        script = next((s for s in self.state.scripts if outcome.test_id in s.scenario_ids), None)
-        if script is None:
-            raise _Stop("locate", "no approved spec for this test")
+        self.suite.ready(outcome)
 
-        data = self._probe(outcome, old, script, "discover", [])
+        data = self._probe(outcome, old, "discover", [])
         found: list[Discovered] = probe.discovered(data)
 
-        ranked = rank(old, page_now, found, self.old_pages)
-        target, picked_by_model, reason = self._pick(old, ranked, page_now, outcome)
+        old_pages = self._old_pages(outcome)
+        ranked = rank(old, page_now, found, old_pages)
+        target, picked_by_model, reason = self._pick(old, ranked, page_now, outcome, old_pages)
 
         offered: list[Candidate] = candidates(target, found)
         if not offered:
             raise _Stop("candidates", f"no locator can be built for {target.describe()}")
         rendered = [c.rendered for c in offered]
-        counts = probe.counts(self._probe(outcome, old, script, "count", rendered), rendered)
+        counts = probe.counts(self._probe(outcome, old, "count", rendered), rendered)
         chosen = choose(offered, counts, old.element.locator.target.strategy)
         if chosen is None:
             raise _Stop("count", f"no candidate is unique: {counts}")
 
-        new_page = patched_page(old.page, old.element.name, chosen.spec)
-        try:
-            check_scope(old.page, new_page, old.element.name)
-        except PatchError as exc:
-            raise _Stop("candidates", str(exc)) from exc
-        affected = affected_specs(self.state.scripts, old.page, script.path)
-        pages = [new_page if p.path == new_page.path else p for p in self.state.pages]
-
-        folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, "patched")
-        probe.write_copy(folder, affected, pages)
-        gated = self.gate(folder, affected, self.settings)
-        if not gated.ok:
-            raise _Stop("gate", f"{gated.stage}: {gated.errors}"[:MAX_ERROR_CHARS])
-        out = self.run(folder, self.settings)
-        try:
-            results = parse_report(out.report or {}, folder)
-        except ValueError as exc:
-            raise _Stop("rerun", str(exc)) from exc
+        patched = self.suite.patch(outcome, old, chosen.spec)
         problems, rerun = rerun_check(
-            results,
+            patched.results,
             outcome.test_id,
             self._before(),
             old.error_locator,
             render_locator(chosen.spec, ""),
         )
-        if problems or len(results) < len(affected):
+        if problems or len(patched.results) < patched.expected:
             raise _Stop("rerun", f"the patched copy: {problems or 'missing tests'}")
 
         confidence = d.confidence * (MODEL_PICK_FACTOR if picked_by_model else 1.0)
         if chosen.refined or rerun.get(outcome.test_id) != "passed":
             confidence = min(confidence, REFINED_MAX_CONFIDENCE)
+        if not old_pages and self.state.entry == "execution":  # D92: no page before
+            confidence = min(confidence, REFINED_MAX_CONFIDENCE)
+            reason += f" (no previous snapshot of {outcome.failure_url or 'the failing page'})"
         scenario = find_scenario(outcome, self.state.plan)
         return HealingPatch(
             test_id=outcome.test_id,
-            page_path=old.page.path,
+            page_path=patched.page_path,
             element=old.qualified,
             old_spec=old.element.locator,
             new_spec=chosen.spec,
@@ -314,10 +495,10 @@ class Healer:
             new_locator=chosen.rendered,
             strategy=chosen.strategy,
             probe_counts=counts,
-            affected_specs=tuple(s.path for s in affected),
+            affected_specs=patched.affected,
             rerun=rerun,
-            diff=diff(old.page, new_page),
-            page_code=new_page.code,
+            diff=patched.diff,
+            page_code=patched.page_code,
             model_picked=picked_by_model,
             criterion_ids=scenario.criterion_ids if scenario else (),
             confidence=round(confidence, 3),
@@ -325,7 +506,12 @@ class Healer:
         )
 
     def _pick(
-        self, old: OldElement, ranked: Sequence[Scored], page_now: str, outcome: TestOutcome
+        self,
+        old: OldElement,
+        ranked: Sequence[Scored],
+        page_now: str,
+        outcome: TestOutcome,
+        old_pages: Sequence[str],
     ) -> tuple[Target, bool, str]:
         if not ranked:
             raise _Stop("match", "no element on the page can take the test's action")
@@ -334,7 +520,7 @@ class Healer:
         if self.structured is None or self.system is None or self.prompt is None:
             raise _Stop("match", "no clear winner and no model to ask")
         top = list(ranked[:5])
-        before = next((f'{n.role} "{n.label}"' for n in old_nodes(old, self.old_pages)), "")
+        before = next((f'{n.role} "{n.label}"' for n in old_nodes(old, old_pages)), "")
         scenario = find_scenario(outcome, self.state.plan)
         message = choice_message(
             old, top, before, "\n".join(scenario_lines(scenario)) if scenario else "", page_now
@@ -356,8 +542,11 @@ def make_self_healing_node(
     *,
     run: Runner = run_playwright,
     gate: Gate = run_gate,
+    run_repo: RepoRunner = run_repo_playwright,
+    gate_repo: RepoGate = repo_gate,
 ) -> Node:
-    """model=None: heal only clear winners (no model call ever)."""
+    """model=None: heal only clear winners (no model call ever). run_repo / gate_repo:
+    the seams for --repo-tests runs (D90)."""
     structured = (
         for_structured_output(model).with_structured_output(ElementChoice, include_raw=True)
         if model is not None
@@ -368,7 +557,12 @@ def make_self_healing_node(
     def self_healing(state: WorkflowState) -> Update:  # parameter MUST be named `state`
         if state.execution is None:
             raise SelfHealingError("self_healing ran without an execution result")
-        healer = Healer(settings, state, run, gate, structured, system, prompt)
+        suite: HealSuite = (
+            TeamRepoSuite(settings, state, run_repo, gate_repo)
+            if state.repo_suite is not None
+            else GeneratedSuite(settings, state, run, gate)
+        )
+        healer = Healer(settings, state, suite, structured, system, prompt)
         failed = {o.test_id: o for o in state.execution.failed}
         todo = [
             d
@@ -435,6 +629,37 @@ def apply_patches(
     return out
 
 
+def apply_repo_patches(
+    folder: Path, suite: RepoSuite, patches: Sequence[HealingPatch]
+) -> RepoSuite:
+    """Each approved patch rewrites ONE expression of the CURRENT page file in the copy (two
+    patches on one file both apply); the manifest takes the new bytes, so run N+1 runs
+    exactly what was approved (D30), and `healed` lists the files for the clone (D91)."""
+    manifest = dict(suite.manifest)
+    healed = list(suite.healed)
+    for patch in patches:
+        target = (folder / patch.page_path).resolve()
+        if not target.is_relative_to(folder.resolve()) or patch.page_path not in manifest:
+            raise SelfHealingError(f"{patch.page_path} is not a file of the approved copy")
+        source = target.read_text(encoding="utf-8")
+        element = next(
+            (e for e in parse_page_file(patch.page_path, source) if e.qualified == patch.element),
+            None,
+        )
+        if element is None or element.spec != patch.old_spec:
+            raise SelfHealingError(f"{patch.element} changed since the patch was made")
+        new_source = patch_source(source, element, patch.new_spec)
+        try:
+            check_repo_patch(patch.page_path, source, new_source, element, patch.new_spec)
+        except RepoPatchError as exc:
+            raise SelfHealingError(str(exc)) from exc
+        target.write_text(new_source, encoding="utf-8")
+        manifest[patch.page_path] = hashlib.sha256(new_source.encode("utf-8")).hexdigest()
+        if patch.page_path not in healed:
+            healed.append(patch.page_path)
+    return suite.model_copy(update={"manifest": manifest, "healed": tuple(healed)})
+
+
 def make_apply_heal_node(settings: Settings) -> Node:
     """After a human approved: write the healed page objects + pages.json into the run
     folder; state.pages = the new approved bytes (Step 7's sha256 check runs exactly them)."""
@@ -442,12 +667,15 @@ def make_apply_heal_node(settings: Settings) -> Node:
     def apply_heal(state: WorkflowState) -> Update:
         if not (state.heal_approval and state.heal_approval.approved):
             raise SelfHealingError("apply_heal ran without an approval")
+        detail = f"applied={len(state.patches)} " + " ".join(p.element for p in state.patches)
+        event = [NodeEvent(node="apply_heal", detail=detail.strip())]
+        if state.repo_suite is not None:  # D91: the copy only; the clone after its own gate
+            suite = apply_repo_patches(
+                repo_run_dir(settings, state.run_id), state.repo_suite, state.patches
+            )
+            return {"repo_suite": suite, "events": event}
         pages = apply_patches(state.pages, state.patches)
         write_scripts(run_dir(settings, state.run_id), state.scripts, pages)
-        detail = f"applied={len(state.patches)} " + " ".join(p.element for p in state.patches)
-        return {
-            "pages": tuple(pages),
-            "events": [NodeEvent(node="apply_heal", detail=detail.strip())],
-        }
+        return {"pages": tuple(pages), "events": event}
 
     return apply_heal

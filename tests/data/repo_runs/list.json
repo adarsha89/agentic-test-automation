@@ -1,0 +1,328 @@
+{
+ "config": {
+  "argv": [
+   "/opt/homebrew/Cellar/node/26.10.0_1/bin/node",
+   "<run>/node_modules/.bin/playwright",
+   "test",
+   "--list",
+   "--project=chromium",
+   "--reporter=json"
+  ],
+  "configFile": "<run>/playwright.config.ts",
+  "rootDir": "<run>/tests",
+  "failOnFlakyTests": false,
+  "forbidOnly": false,
+  "fullyParallel": true,
+  "globalSetup": null,
+  "globalTeardown": null,
+  "globalTimeout": 0,
+  "grep": {},
+  "grepInvert": null,
+  "maxFailures": 0,
+  "metadata": {},
+  "preserveOutput": "always",
+  "projects": [
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "setup_chromium",
+    "name": "setup_chromium",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "setup/shared-browser.setup.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "teardown_chromium",
+    "name": "teardown_chromium",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "setup/shared-browser.teardown.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "setup_firefox",
+    "name": "setup_firefox",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "setup/shared-browser.setup.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "teardown_firefox",
+    "name": "teardown_firefox",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "setup/shared-browser.teardown.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "setup_webkit",
+    "name": "setup_webkit",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "setup/shared-browser.setup.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "teardown_webkit",
+    "name": "teardown_webkit",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "setup/shared-browser.teardown.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "chromium",
+    "name": "chromium",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "ui/**/*.spec.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "firefox",
+    "name": "firefox",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "ui/**/*.spec.ts"
+    ],
+    "timeout": 30000
+   },
+   {
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "id": "webkit",
+    "name": "webkit",
+    "testDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": [
+     "ui/**/*.spec.ts"
+    ],
+    "timeout": 30000
+   }
+  ],
+  "filteredProjects": [
+   {
+    "grep": {},
+    "grepInvert": null,
+    "outputDir": "<run>/test-results",
+    "repeatEach": 1,
+    "retries": 0,
+    "metadata": {},
+    "name": "chromium",
+    "testDir": "<run>/tests",
+    "snapshotDir": "<run>/tests",
+    "testIgnore": [],
+    "testMatch": "ui/**/*.spec.ts",
+    "timeout": 30000,
+    "use": {
+     "baseURL": "http://127.0.0.1:9",
+     "trace": "retain-on-failure",
+     "video": "retain-on-failure",
+     "screenshot": "only-on-failure",
+     "headless": true,
+     "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.6 Safari/537.36",
+     "viewport": {
+      "width": 1280,
+      "height": 720
+     },
+     "screen": {
+      "width": 1920,
+      "height": 1080
+     },
+     "deviceScaleFactor": 1,
+     "isMobile": false,
+     "hasTouch": false,
+     "defaultBrowserType": "chromium"
+    },
+    "dependencies": [
+     "setup_chromium"
+    ],
+    "ignoreSnapshots": false,
+    "__projectId": "chromium"
+   }
+  ],
+  "quiet": false,
+  "reporter": [
+   [
+    "json"
+   ]
+  ],
+  "reportSlowTests": {
+   "max": 5,
+   "threshold": 300000
+  },
+  "shard": null,
+  "tags": [],
+  "updateSnapshots": "default",
+  "updateSourceMethod": "patch",
+  "version": "1.65.2",
+  "workers": 5,
+  "webServer": null
+ },
+ "suites": [
+  {
+   "title": "setup/shared-browser.setup.ts",
+   "file": "setup/shared-browser.setup.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "starts the shared browser for every UI project on this engine",
+     "ok": true,
+     "tags": [
+      "p3",
+      "framework",
+      "setup-shared-browser"
+     ],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "setup_chromium",
+       "projectName": "setup_chromium",
+       "results": [],
+       "status": "skipped"
+      }
+     ],
+     "id": "d25629418bdafe411146-3e5637e35ed9a71e8e28",
+     "file": "setup/shared-browser.setup.ts",
+     "line": 21,
+     "column": 1
+    }
+   ]
+  },
+  {
+   "title": "setup/shared-browser.teardown.ts",
+   "file": "setup/shared-browser.teardown.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "stops the shared browser after every UI project on this engine",
+     "ok": true,
+     "tags": [
+      "p3",
+      "framework",
+      "teardown-shared-browser"
+     ],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "teardown_chromium",
+       "projectName": "teardown_chromium",
+       "results": [],
+       "status": "skipped"
+      }
+     ],
+     "id": "32bb30e9a199ac26c833-cbf37e18bfb1b1f007f2",
+     "file": "setup/shared-browser.teardown.ts",
+     "line": 17,
+     "column": 1
+    }
+   ]
+  },
+  {
+   "title": "ui/shopflow/login.spec.ts",
+   "file": "ui/shopflow/login.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [],
+   "suites": [
+    {
+     "title": "ShopFlow login",
+     "file": "ui/shopflow/login.spec.ts",
+     "line": 7,
+     "column": 6,
+     "specs": [
+      {
+       "title": "logs in with valid credentials and lands on the products page",
+       "ok": true,
+       "tags": [
+        "p0",
+        "smoke",
+        "mutation-target",
+        "login-valid-credentials"
+       ],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "chromium",
+         "projectName": "chromium",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "5f653fa19928acd020c8-a816a0b9dd87555ea1a7",
+       "file": "ui/shopflow/login.spec.ts",
+       "line": 8,
+       "column": 3
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "stats": {
+  "startTime": "2026-12-11T07:21:20.995Z",
+  "duration": 18.436000000000035,
+  "expected": 0,
+  "skipped": 3,
+  "unexpected": 0,
+  "flaky": 0
+ }
+}

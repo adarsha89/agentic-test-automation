@@ -407,6 +407,7 @@ def make_automation_node(
     gate: Gate,
     retriever: Retriever = NO_RETRIEVER,
     ollama: bool = False,
+    explore_model: BaseChatModel | None = None,
 ) -> AsyncNode:
     """tools_factory and gate are parameters, so tests inject fakes (no browser, no Node).
 
@@ -414,7 +415,10 @@ def make_automation_node(
     the Ollama answer format with its repairs (1.6, 1.7, 1.13, 1.15, 1.19), short named schema
     errors (1.14, 1.24), keeping the snapshots when a
     model call fails (1.23) and keeping failed drafts (1.25). False (a hosted model): none of
-    them; the answer format is the original strategy + value one, `meaning` required."""
+    them; the answer format is the original strategy + value one, `meaning` required.
+
+    explore_model: the tool-calling model of the explore step, when it differs from the
+    writing model (USE_CLAUDE_CLI_MODEL: the CLI can't call our tools). None = `model`."""
     schema: type[OllamaAutomationDraft | HostedAutomationDraft] = (
         OllamaAutomationDraft if ollama else HostedAutomationDraft
     )
@@ -432,7 +436,7 @@ def make_automation_node(
         # task group in an ExceptionGroup, which the CLI can't turn into exit 5.
         async with tools_factory(plan_message(plan)) as tools:
             pages, calls, usage, failed = await explore(
-                model, tools, explore_prompt, plan, settings
+                explore_model or model, tools, explore_prompt, plan, settings
             )
         stopped = ""
         if failed is not None and not ollama:  # hosted: a failed call ends the run, as before

@@ -19,6 +19,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.runnables import Runnable
 
 from agentic_qa.agents.automation import scenario_lines
+from agentic_qa.agents.execution import run_folder
 from agentic_qa.agents.messages import block
 from agentic_qa.analysis.facts import FailureFacts, build_facts
 from agentic_qa.analysis.guard import (
@@ -29,11 +30,12 @@ from agentic_qa.analysis.guard import (
     role_guard,
     ungrounded,
 )
-from agentic_qa.automation.writer import run_dir
+from agentic_qa.automation_repo.suite import suite_files
 from agentic_qa.config import Settings
 from agentic_qa.graph import Node, Update
 from agentic_qa.integrations.db import users_of
 from agentic_qa.llm import usage_from
+from agentic_qa.snapshots.store import old_pages_for
 from agentic_qa.state import (
     DiagnosisDraft,
     FailureDiagnosis,
@@ -131,14 +133,21 @@ def make_failure_analysis_node(
     def failure_analysis(state: WorkflowState) -> Update:  # parameter MUST be named `state`
         if state.execution is None:  # the router guarantees it; fail loudly if wiring breaks
             raise FailureAnalysisError("failure_analysis ran without an execution result")
-        folder = run_dir(settings, state.run_id)
+        folder = run_folder(settings, state)
+        repo_tests = {t.test_id: t for t in state.repo_suite.tests} if state.repo_suite else {}
         failed = state.execution.failed
         diagnoses: list[FailureDiagnosis] = []
         usage: list[ModelUsage] = []
         invalid = 0
         kinds = {sc.id: sc.kind for sc in state.plan.scenarios} if state.plan else {}
         for outcome in failed[: settings.max_diagnoses]:  # D35: bounded, one test at a time
-            facts = build_facts(outcome, folder, state.scripts, state.plan, state.pages)
+            old_pages = old_pages_for(settings.snapshots_dir, state, outcome, folder)
+            code = None
+            if state.repo_suite is not None and outcome.test_id in repo_tests:  # D87
+                code = suite_files(folder, repo_tests[outcome.test_id])
+            facts = build_facts(
+                outcome, folder, state.scripts, state.plan, state.pages, old_pages, code=code
+            )
             diagnosis, calls = diagnose(structured, system, facts, prompt)
             usage += calls
             if diagnosis is None:

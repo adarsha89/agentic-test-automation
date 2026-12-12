@@ -13,6 +13,7 @@ Your values come from .env and .env.local (the local file wins):
   project (labelled agentic-qa + a fingerprint; a second run finds it instead of creating).
 """
 
+import hashlib
 import os
 import shutil
 import uuid
@@ -24,9 +25,16 @@ from dotenv import dotenv_values
 
 from agentic_qa.config import ENV_FILES, SANDBOX_ROOT, Settings
 from agentic_qa.integrations.confluence import fetch_page
-from agentic_qa.integrations.git import approved_files, commit_draft, commit_tests, ensure_repo
+from agentic_qa.integrations.git import (
+    _git,
+    approved_files,
+    commit_draft,
+    commit_tests,
+    commit_written,
+    ensure_repo,
+)
 from agentic_qa.integrations.jira import fetch_story, file_defect
-from agentic_qa.state import DefectDraft
+from agentic_qa.state import CommitDraft, CommitFile, DefectDraft
 from agentic_qa.tools import mcp_servers
 from agentic_qa.tools.mcp_client import ToolBoundaryError, ToolCallError, open_tools
 from tests.integrations.data import GREEN, state
@@ -87,6 +95,37 @@ async def test_git_server_commits_on_a_branch_and_offers_no_push(repo: Path) -> 
         log = await git.call("git_log", {"repo_path": str(repo), "max_count": 2})
     assert result.files == tuple(f.path for f in draft.files)
     assert "agentic-qa" in log
+
+
+@pytest.mark.skipif(shutil.which("uvx") is None, reason="uvx not installed")
+async def test_git_server_commits_written_files_on_the_clones_branch(repo: Path) -> None:
+    """D93: the files apply_repo_changes left on a branch of the clone are committed there."""
+    ensure_repo(repo)  # stands in for the clone: a repo with a base commit
+    branch = "agentic-qa/kan-7-00000000"
+    _git(repo, "checkout", "-q", "-b", branch)
+    text = "test('a', () => {});\n"
+    (repo / "tests").mkdir()
+    (repo / "tests" / "a.spec.ts").write_text(text, encoding="utf-8")
+    draft = CommitDraft(
+        target="automation_repo",
+        branch=branch,
+        message="agentic-qa: KAN-7 tests (1 files)",
+        files=(
+            CommitFile(path="tests/a.spec.ts", sha256=hashlib.sha256(text.encode()).hexdigest()),
+        ),
+    )
+    async with open_tools(
+        mcp_servers.git_server(Settings(), repo),
+        allowed=mcp_servers.GIT_TOOLS,
+        required=mcp_servers.GIT_REQUIRED,
+        timeout_s=120,
+    ) as git:
+        result = await commit_written(git, repo, draft)
+        log = await git.call("git_log", {"repo_path": str(repo), "max_count": 1})
+        status = await git.call("git_status", {"repo_path": str(repo)})
+    assert result.files == ("tests/a.spec.ts",)
+    assert "agentic-qa: KAN-7 tests" in log
+    assert branch in status and "a.spec.ts" not in status
 
 
 async def test_jira_story_is_read_read_only() -> None:

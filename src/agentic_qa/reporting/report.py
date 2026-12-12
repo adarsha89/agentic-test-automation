@@ -240,8 +240,10 @@ def build_sections(
     if state.repo_changes:
         rc = state.repo_changes
         written = state.repo_write
+        committed = state.commit is not None and state.commit.target == "automation_repo"
         status = (
-            f"written to the working tree on `{written.branch}`, not committed"
+            f"written to the working tree on `{written.branch}`, "
+            + ("committed (not pushed)" if committed else "not committed")
             if written
             else "not written"
         )

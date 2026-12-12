@@ -16,9 +16,9 @@ sources:
     collection: shopflow_app_knowledge
 
   # The AI Knowledge Assistant's index (Project 2): requirements, Jira, Confluence, OpenAPI ...
-  - name: knowledge_assistant
-    path: ../ai-knowledge-assistant/.chroma
-    collection: shopflow
+#  - name: knowledge_assistant
+#    path: ../ai-knowledge-assistant/.chroma
+#    collection: shopflow
 
   # A Chroma server, e.g. started with `uv run chroma run --path <dir> --port 8001`
   # - name: team_server

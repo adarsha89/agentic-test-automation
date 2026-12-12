@@ -130,3 +130,92 @@ def test_only_error_without_errors_list_still_works() -> None:
     result = _result("failed", error={"message": "Error: boom"})
     (outcome,) = parse_report(_report(_spec("SC-1: a", result)), RUN)
     assert outcome.error == "Error: boom"
+
+
+# ---- D85/D86: captured pages and the failure URL (recorded 2026-12-11, Playwright 1.65.2) --
+
+
+def test_captured_pages_of_passing_tests() -> None:
+    from agentic_qa.execution.report import captured_pages
+
+    pages = captured_pages(recorded_report("captured-two-pass", Path("/r")))
+    by_test = {(p.test.split(":")[0], p.url.rsplit("/", 1)[1]) for p in pages}
+    assert by_test == {("SC-1", "login"), ("SC-1", "inventory"), ("SC-2", "login")}
+    assert all(p.aria.startswith("- ") and "[ref=" in p.aria for p in pages)  # mode "ai"
+    assert {p.title for p in pages} == {"Login | ShopFlow", "Products | ShopFlow"}
+
+
+def test_a_failing_test_has_its_failure_url_and_no_captured_pages() -> None:
+    from agentic_qa.execution.report import captured_pages
+
+    report = recorded_report("failure-url", Path("/r"))
+    (outcome,) = parse_report(report, Path("/r"))
+    assert outcome.status == "timedOut"
+    assert outcome.failure_url is not None and outcome.failure_url.endswith("/login")
+    assert captured_pages(report) == []
+
+
+@pytest.mark.parametrize("body", ["not base64!", "bm90IGpzb24=", "W3sidXJsIjogMX1d"])
+def test_a_broken_attachment_is_ignored(body: str) -> None:
+    from agentic_qa.execution.report import captured_pages
+
+    result = {
+        "status": "passed",
+        "attachments": [
+            {"name": "aria-snapshots", "contentType": "application/json", "body": body}
+        ],
+    }
+    report = {"suites": [{"specs": [{"title": "SC-1: t", "tests": [{"results": [result]}]}]}]}
+    assert captured_pages(report) == []
+
+
+# ---- --repo-tests (D88): the team repo's report (recorded 2026-12-11) ------------------
+
+
+def _repo_suite() -> Any:
+    import json
+
+    from agentic_qa.automation_repo.suite import listed_tests
+    from agentic_qa.state import RepoSuite
+
+    listed = json.loads((Path(__file__).parents[1] / "data/repo_runs/list.json").read_text())
+    return RepoSuite(
+        repo_url="u",
+        repo_commit="a" * 40,
+        project="chromium",
+        tests=tuple(listed_tests(listed, "chromium")),
+        manifest={},
+    )
+
+
+def _repo_report(name: str, folder: Path) -> dict[str, Any]:
+    import json
+
+    text = (Path(__file__).parents[1] / f"data/repo_runs/{name}.json").read_text()
+    report: dict[str, Any] = json.loads(text.replace("<run>", str(folder)))
+    return report
+
+
+def test_a_repo_run_reports_the_selected_test_of_the_project_only() -> None:
+    folder = Path("/copy")
+    (outcome,) = parse_report(_repo_report("passed", folder), folder, repo=_repo_suite())
+    assert outcome.test_id == "login-spec-shopflow-login-logs-in-with-valid-credential-9b5d8680"
+    assert outcome.title.startswith("ShopFlow login > logs in")  # describe > title
+    assert outcome.status == "passed"
+
+
+def test_a_repo_failure_has_its_page_object_location_and_url() -> None:
+    folder = Path("/copy")
+    (outcome,) = parse_report(_repo_report("probe-discover", folder), folder, repo=_repo_suite())
+    assert outcome.status == "failed"
+    assert outcome.error_location == "pages/shopflow/login.page.ts:30"
+    assert outcome.failure_url is not None and outcome.failure_url.endswith("/login")
+    assert "getByRole('button', { name: 'Login' })" in (outcome.error or "")
+
+
+def test_an_unselected_test_is_not_a_result() -> None:
+    suite = _repo_suite()
+    other = suite.tests[0].model_copy(update={"test_id": "other-test-00000000"})
+    report = _repo_report("passed", Path("/copy"))
+    with pytest.raises(ReportError):
+        parse_report(report, Path("/copy"), repo=suite.model_copy(update={"tests": (other,)}))

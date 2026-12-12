@@ -245,15 +245,21 @@ def build_facts(
     plan: TestPlan | None,
     pages: Sequence[GeneratedPage] = (),
     old_pages: Sequence[str] | None = None,
+    *,
+    code: tuple[str, str] | None = None,
 ) -> FailureFacts:
-    """old_pages: the snapshots the test was written from; None = read <run>/snapshots/."""
-    spec_code = find_script(outcome, scripts)
+    """old_pages: the snapshots the test was written from; None = read <run>/snapshots/.
+    code: (spec, page objects) of a team-repo test (D87), read from its copy."""
+    spec_code = code[0][:MAX_SPEC_CHARS] if code else find_script(outcome, scripts)
+    page_objects = (
+        code[1][:MAX_SPEC_CHARS] if code else find_page_objects(outcome, spec_code, pages)
+    )
     return FailureFacts(
         outcome=outcome,
         scenario=find_scenario(outcome, plan),
         spec_code=spec_code,
         page_at_failure=read_page_at_failure(outcome, run_folder),
         signal=signal(outcome),
-        page_objects=find_page_objects(outcome, spec_code, pages),
+        page_objects=page_objects,
         old_pages=tuple(old_pages) if old_pages is not None else read_old_pages(run_folder),
     )

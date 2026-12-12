@@ -364,6 +364,126 @@ def test_page_model_rejects(data: dict[str, Any], message: str) -> None:
         PageModel.model_validate(data)
 
 
+# SHOP-20, 2026-12-11: an action meant to pick a fixed option used an arg it never listed in
+# params, on both attempts; the bare "is not a parameter" didn't say how to fix it
+def _sort_action(op: str, arg: str | None, params: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    step = {"element": "username", "op": op, **({"arg": arg} if arg else {})}
+    return [{"name": "sortByPriceLowToHigh", "params": list(params), "steps": [step]}]
+
+
+def test_an_arg_that_is_no_parameter_says_how_to_fix_it() -> None:
+    with pytest.raises(ValidationError) as exc:
+        PageModel.model_validate(_login(actions=_sort_action("select_option", "sortOption")))
+    assert (
+        "LoginPage.sortByPriceLowToHigh: 'sortOption' is not a parameter. An arg must be one "
+        "of the action's params, and the spec passes the value. To pick a fixed option "
+        "instead, replace arg with option and the label exactly as the snapshot lists it. "
+        "Add 'sortOption' to params, for example sortByPriceLowToHigh(sortOption), and "
+        "call loginPage.sortByPriceLowToHigh('<option label>') in the spec, with the value the "
+        "scenario needs"
+    ) in str(exc.value)
+
+
+def test_the_fix_keeps_the_params_the_action_has() -> None:
+    data = _login(actions=_sort_action("fill", "query", params=("label",)))
+    with pytest.raises(
+        ValidationError,
+        match=r"sortByPriceLowToHigh\(label, query\), and call "
+        r"loginPage.sortByPriceLowToHigh\(label, '<text>'\)",
+    ):
+        PageModel.model_validate(data)
+
+
+def test_a_missing_arg_says_how_to_fix_it() -> None:
+    with pytest.raises(
+        ValidationError,
+        match=r"select_option needs an option, the label exactly as the snapshot lists it, or "
+        r"an arg, the name of one of the action's params. Add 'value' to params",
+    ):
+        PageModel.model_validate(_login(actions=_sort_action("select_option", None)))
+    with pytest.raises(ValidationError, match=r"fill needs an arg, the name of one of the"):
+        PageModel.model_validate(_login(actions=_sort_action("fill", None)))
+
+
+# ---- D96: select_option may pick a fixed option, checked against the page ----------------
+
+_SORT_SELECT = {
+    "name": "sortSelect",
+    "meaning": "the sort dropdown",
+    "locator": {"target": {"role": "combobox", "name": "Sort by"}},
+}
+_APPLY = {
+    "name": "applySort",
+    "meaning": "applies the sort",
+    "locator": {"target": {"role": "button", "name": "Apply sort"}},
+}
+
+
+def _sorting_data(option: str, **step: Any) -> dict[str, Any]:
+    return {
+        **PRODUCTS_PAGE_DATA,
+        "elements": [*PRODUCTS_PAGE_DATA["elements"], _SORT_SELECT, _APPLY],
+        "actions": [
+            {
+                "name": "sortByPriceLowToHigh",
+                "steps": [
+                    {"element": "sortSelect", "op": "select_option", "option": option, **step},
+                    {"element": "applySort", "op": "click"},
+                ],
+            }
+        ],
+    }
+
+
+def _products_sorting(option: str, **step: Any) -> PageModel:
+    return PageModel.model_validate(_sorting_data(option, **step))
+
+
+def test_a_fixed_option_is_rendered_as_a_string() -> None:
+    code = render_page(_products_sorting("Price (low to high)"))
+    assert (
+        "  async sortByPriceLowToHigh(): Promise<void> {\n"
+        "    await this.sortSelect.selectOption('Price (low to high)');\n"
+        "    await this.applySort.click();\n"
+    ) in code
+    quoted = render_page(_products_sorting("Kid's 'pick'"))
+    assert "selectOption('Kid\\'s \\'pick\\'')" in quoted  # escaped like any name
+
+
+def test_a_fixed_option_the_page_lists_has_no_problem() -> None:
+    assert page_problems([_products_sorting("Price (low to high)")], [PRODUCTS_PAGE]) == []
+
+
+def test_an_option_the_page_does_not_list_names_the_options_it_does() -> None:
+    page = _products_sorting("Price: low to high")
+    assert page_problems([page], [PRODUCTS_PAGE]) == [
+        "ProductsPage.sortByPriceLowToHigh: option 'Price: low to high' is not on any page you "
+        "saw; copy the label exactly from the snapshot; on /inventory the page lists: option "
+        "'Name (A to Z)', option 'Name (Z to A)', option 'Price (low to high)', option "
+        "'Price (high to low)'"
+    ]
+    problems = page_problems([page], [LOGIN_PAGE])  # no snapshot of /inventory at all
+    assert problems[-1].endswith("; no snapshot of /inventory lists any option")
+
+
+def test_an_option_and_an_arg_are_exclusive() -> None:
+    with pytest.raises(ValidationError, match="select_option takes an arg or an option, not"):
+        _products_sorting("Price (low to high)", arg="x")
+
+
+def test_only_select_option_takes_an_option() -> None:
+    step = {"element": "username", "op": "click", "option": "x"}
+    with pytest.raises(ValidationError, match="click takes no option; only select_option"):
+        PageModel.model_validate(_login(actions=[{"name": "act", "steps": [step]}]))
+
+
+def test_the_hosted_answer_format_keeps_the_option() -> None:
+    page = hosted_draft({"pages": [_sorting_data("Price (low to high)")], "scripts": []})
+    hosted = HostedPageModel.model_validate(page["pages"][0])
+    (action,) = hosted.to_page().actions
+    assert action.steps[0].option == "Price (low to high)"
+
+
 # SHOP-17, 2026-12-10: Claude named a CartPage action `goto` on both attempts
 _GOTO_ACTION = {"name": "goto", "steps": [{"element": "signIn", "op": "click"}]}
 

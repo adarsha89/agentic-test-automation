@@ -55,6 +55,15 @@ class Settings(BaseSettings):
             "APP_USE_OLLAMA_MODEL", "USE_OLLAMA_MODEL", "use_ollama_model"
         ),
     )
+    # true = every agent answers through the local `claude` CLI (llm_cli), with APP_CHAT_MODEL
+    # when APP_LLM_PROVIDER=anthropic; except the explore step, which calls tools (API model)
+    use_claude_cli_model: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "APP_USE_CLAUDE_CLI_MODEL", "USE_CLAUDE_CLI_MODEL", "use_claude_cli_model"
+        ),
+    )
+    claude_cli_timeout_s: float = Field(default=300.0, gt=0, le=1800)
     ollama_chat_model_when_mostly_ollama_is_used: str = ""
     ollama_base_url: str = "http://localhost:11434"
     ollama_num_ctx: int = Field(default=16_384, ge=2048, le=131_072)
@@ -72,7 +81,19 @@ class Settings(BaseSettings):
     # Controlled environment
     # dev server the agents explore (Step 5); validators below keep it on loopback
     target_base_url: HttpUrl = HttpUrl("http://127.0.0.1:8000")
+    # D94: what kind of app the agents' prompts say it is ("a web shop" for ShopFlow). One
+    # short printable line: it goes into every system prompt (PromptVariable checks it too).
+    target_app_description: str = Field(
+        default="a web application", min_length=1, max_length=40, pattern=r"^[^\x00-\x1f\x7f]+$"
+    )
     sandbox_dir: Path = SANDBOX_ROOT / "generated_tests"
+    # --capture-snapshots (D85/D86): an ARIA snapshot of every page a passing test loads,
+    # kept by URL and execution; self-healing of --execute runs reads the newest one
+    capture_snapshots: bool = False
+    snapshots_dir: Path = SANDBOX_ROOT / "snapshots"
+    # --repo-tests (D87): the team repo's tests run in a copy here, never in the clone
+    repo_runs_dir: Path = SANDBOX_ROOT / "repo_runs"
+    repo_project: str = Field(default="chromium", pattern=r"^[A-Za-z0-9_-]{1,40}$")
     # The ShopFlow you explore was seeded with this password (SHOPFLOW_DEMO_PASSWORD there).
     # The model never sees it: it types {{DEMO_PASSWORD}} and SecretFiller swaps it (D24).
     demo_password: SecretStr = SecretStr("")
@@ -189,7 +210,9 @@ class Settings(BaseSettings):
             raise ValueError("APP_TARGET_BASE_URL must be http://127.0.0.1:<port> (controlled env)")
         return url
 
-    @field_validator("sandbox_dir", "test_repo_dir", "reports_dir")
+    @field_validator(
+        "sandbox_dir", "test_repo_dir", "reports_dir", "snapshots_dir", "repo_runs_dir"
+    )
     @classmethod
     def _inside_sandbox(cls, path: Path, info: ValidationInfo) -> Path:
         resolved = path.resolve()  # resolves "..", symlinks
@@ -295,6 +318,15 @@ class Settings(BaseSettings):
         if self.tracing_enabled and not (self.langfuse_public_key and self.langfuse_secret_key):
             raise ValueError(
                 "APP_TRACING_ENABLED=true requires LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _one_model_switch(self) -> Self:
+        if self.use_claude_cli_model and self.use_ollama_model:
+            raise ValueError(
+                "USE_CLAUDE_CLI_MODEL and USE_OLLAMA_MODEL can't both be true: each one picks "
+                "the model of every agent but the Automation Agent's explore step"
             )
         return self
 

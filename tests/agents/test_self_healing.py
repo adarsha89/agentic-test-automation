@@ -297,3 +297,200 @@ def test_apply_heal_writes_the_approved_page_and_updates_state(settings: Setting
         apply_patches(update["pages"], patches)  # applying twice is refused
     with pytest.raises(SelfHealingError, match="without an approval"):
         make_apply_heal_node(settings)(state.model_copy(update={"patches": patches}))
+
+
+# ---- D85/D92: --execute runs read the page before from the snapshot store ----------------
+
+
+def _execute_state(settings: Settings, page_now: str) -> WorkflowState:
+    failing = LOGIN_CLICK.model_copy(update={"failure_url": "http://127.0.0.1:1/login"})
+    state = _state(settings, failing, page_now)
+    return state.model_copy(
+        update={"entry": "execution", "execution": ExecutionResult(outcomes=(failing, PASS_SC1))}
+    )
+
+
+def _model() -> Any:
+    return fake_model(
+        structured_call("ElementChoice", {"ref": "n9", "reason": "the form's only button"})
+    )
+
+
+def test_execute_runs_show_the_stored_page_before_to_the_model(settings: Settings) -> None:
+    from agentic_qa.execution.report import CapturedPage
+    from agentic_qa.snapshots.store import execution_id, save
+
+    old = (Path(__file__).parents[1] / "data" / "snapshots" / "login.md").read_text()
+    aria = old.split("```yaml\n", 1)[1].rsplit("```", 1)[0]
+    save(
+        settings.snapshots_dir,
+        execution_id("earlier"),
+        [CapturedPage(test="SC-1: t", url="http://127.0.0.1:9/login", title="Login", aria=aria)],
+    )
+    model = _model()
+    runner = FakeRunner(
+        LOGIN_CLICK, counts={"page.getByRole('button', { name: 'Sign in', exact: true })": 1}
+    )
+    node = make_self_healing_node(
+        settings, model, get_prompt("self_healing").render(), run=runner, gate=passing_gate
+    )
+    (patch,) = node(_execute_state(settings, LOGIN_V2))["patches"]
+    shown = model.calls[0][1].content
+    assert 'On the page the test was written from: button "Login"' in shown
+    assert patch.confidence == pytest.approx(0.72)  # not capped: a page before was found
+
+
+def test_execute_runs_without_a_stored_page_cap_the_confidence(settings: Settings) -> None:
+    runner = FakeRunner(
+        LOGIN_CLICK, counts={"page.getByRole('button', { name: 'Sign in', exact: true })": 1}
+    )
+    node = make_self_healing_node(
+        settings, _model(), get_prompt("self_healing").render(), run=runner, gate=passing_gate
+    )
+    (patch,) = node(_execute_state(settings, LOGIN_V2))["patches"]
+    assert patch.confidence == 0.6  # D92
+    assert "no previous snapshot of http://127.0.0.1:1/login" in patch.rationale
+
+
+# ---- --repo-tests (D90/D91): heal the team repo's page object in a sandbox copy ------------
+
+REPO_DATA = Path(__file__).parents[1] / "data" / "repo_runs"
+REPO_TEST = "login-spec-shopflow-login-logs-in-with-valid-credential-9b5d8680"
+
+
+class FakeRepoRunner:
+    """Like FakeRunner, for a repo copy: the probe fails at the page object's click; the
+    patched copy passes. Report shape as recorded (file suite > describe > spec)."""
+
+    def __init__(self, counts: dict[str, int]) -> None:
+        self.counts = counts
+        self.stages: list[str] = []
+
+    def __call__(self, folder: Path, settings: Settings, suite: Any) -> RunOutput:
+        stage = folder.name
+        self.stages.append(stage)
+        result: dict[str, Any] = {"status": "passed", "duration": 10, "attachments": []}
+        if stage in {"discover", "count"}:
+            wrapper = (folder / "fixtures" / "index.ts").read_text()
+            rendered = [
+                line.split("await ", 1)[1].rsplit(".count()", 1)[0]
+                for line in wrapper.splitlines()
+                if ".count()," in line
+            ]
+            counts = {f"c{i}": self.counts.get(r, 0) for i, r in enumerate(rendered)}
+            result = {
+                "status": "failed",
+                "duration": 10,
+                "attachments": [],
+                "error": {
+                    "message": "TimeoutError: locator.click: Timeout 5000ms exceeded.\n"
+                    "  - waiting for getByRole('button', { name: 'Login' })"
+                },
+                "errorLocation": {"file": str(folder / "pages/shopflow/login.page.ts"), "line": 30},
+                "annotations": [
+                    {"type": ANNOTATION, "description": json.dumps({"found": [], "counts": counts})}
+                ],
+            }
+        title = "logs in with valid credentials and lands on the products page"
+        report = {
+            "suites": [
+                {
+                    "file": "ui/shopflow/login.spec.ts",
+                    "title": "ui/shopflow/login.spec.ts",
+                    "suites": [
+                        {
+                            "title": "ShopFlow login",
+                            "specs": [
+                                {
+                                    "title": title,
+                                    "tests": [{"projectName": "chromium", "results": [result]}],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+        return RunOutput(exit_code=1, report=report, stderr_tail="", duration_ms=10)
+
+
+def _repo_state(settings: Settings) -> WorkflowState:
+    from agentic_qa.automation_repo.suite import listed_tests, manifest, repo_run_dir, wrapper
+    from agentic_qa.state import RepoSuite
+
+    folder = repo_run_dir(settings, "run1")
+    shutil.copytree(REPO_DATA / "files", folder)
+    (folder / "node_modules").mkdir()
+    (folder / "fixtures").mkdir()
+    (folder / "fixtures" / "index.orig.ts").write_text("export { test } from '@playwright/test';\n")
+    (folder / "fixtures" / "index.ts").write_text(wrapper("index.orig"))  # as make_copy does
+    (folder / "error-context.md").write_text(LOGIN_V2)
+    (test,) = listed_tests(json.loads((REPO_DATA / "list.json").read_text()), "chromium")
+    suite = RepoSuite(
+        repo_url="u", repo_commit="a" * 40, project="chromium", tests=(test,),
+        manifest=manifest(folder),
+    )  # fmt: skip
+    failing = TestOutcome(
+        test_id=REPO_TEST,
+        status="failed",
+        duration_ms=5400,
+        error="TimeoutError: locator.click: Timeout 5000ms exceeded.\n"
+        "  - waiting for getByRole('button', { name: 'Login' })",
+        error_location="pages/shopflow/login.page.ts:30",
+        error_context="error-context.md",
+        failure_url="http://127.0.0.1:1/login",
+    )
+    diagnosis = FailureDiagnosis(
+        test_id=REPO_TEST, category="ui_drift", root_cause="r", confidence=0.9,
+        signal="element_missing",
+    )  # fmt: skip
+    return WorkflowState(
+        run_id="run1",
+        story_id="repo-tests",
+        story="s",
+        entry="execution",
+        repo_suite=suite,
+        execution=ExecutionResult(outcomes=(failing,)),
+        diagnoses=(diagnosis,),
+    )
+
+
+def test_a_repo_page_object_is_healed_in_the_copy_and_applied(settings: Settings) -> None:
+    from agentic_qa.agents.self_healing import apply_repo_patches
+    from agentic_qa.automation_repo.suite import manifest, repo_run_dir
+
+    state = _repo_state(settings)
+    sign_in = "page.getByRole('button', { name: 'Sign in', exact: true })"
+    runner = FakeRepoRunner({sign_in: 1})
+    gated: list[list[str]] = []
+
+    def gate(folder: Path, files: Sequence[str], s: Settings) -> GateResult:
+        gated.append(list(files))
+        return PASSED
+
+    node = make_self_healing_node(
+        settings, _model(), get_prompt("self_healing").render(), run_repo=runner, gate_repo=gate
+    )
+    update = node(state)
+    assert update["heal_failures"] == ()
+    (patch,) = update["patches"]
+    assert patch.element == "LoginPage.loginButton"
+    assert patch.page_path == "pages/shopflow/login.page.ts"
+    assert patch.diff.splitlines()[2:] == [
+        "@@ -19 +19 @@",
+        "-    this.loginButton = page.getByRole('button', { name: 'Login' });",
+        "+    this.loginButton = page.getByRole('button', { name: 'Sign in', exact: true });",
+    ]
+    assert patch.affected_specs == ("tests/ui/shopflow/login.spec.ts",)
+    assert patch.rerun == {REPO_TEST: "passed"}
+    assert runner.stages == ["discover", "count", "patched"]
+    assert gated == [["pages/shopflow/login.page.ts"]]
+    folder = repo_run_dir(settings, "run1")
+    assert "'Login'" in (folder / patch.page_path).read_text()  # the copy waits for approval
+
+    suite = apply_repo_patches(folder, state.repo_suite, update["patches"])  # type: ignore[arg-type]
+    assert (folder / patch.page_path).read_text() == patch.page_code
+    assert suite.healed == ("pages/shopflow/login.page.ts",)
+    assert suite.manifest == manifest(folder)  # run N+1 runs exactly the approved bytes
+    with pytest.raises(SelfHealingError, match="changed since"):
+        apply_repo_patches(folder, suite, update["patches"])  # applied twice: refused
