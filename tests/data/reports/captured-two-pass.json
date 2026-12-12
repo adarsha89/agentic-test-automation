@@ -1,0 +1,239 @@
+{
+  "config": {
+    "argv": [
+      "/opt/homebrew/Cellar/node/26.10.0_1/bin/node",
+      "<project>/node_modules/.bin/playwright",
+      "test",
+      "--project=generated",
+      "--reporter=json",
+      "--output=<run>/test-results"
+    ],
+    "configFile": "<project>/playwright.config.ts",
+    "rootDir": "<project>",
+    "failOnFlakyTests": false,
+    "forbidOnly": true,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "smoke",
+        "name": "smoke",
+        "testDir": "<project>/e2e",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "generated",
+        "name": "generated",
+        "testDir": "<run>",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 30000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "generated",
+        "testDir": "<run>",
+        "snapshotDir": "<run>",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 30000,
+        "use": {
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.6 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 720
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "baseURL": "http://127.0.0.1:51446",
+          "trace": "retain-on-failure",
+          "screenshot": "only-on-failure"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "generated"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "json"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.2",
+    "workers": 1,
+    "webServer": {
+      "command": "uv run --project target_app --locked uvicorn shopflow_target.main:create_app --factory --host 127.0.0.1 --port 51446",
+      "url": "http://127.0.0.1:51446/health",
+      "reuseExistingServer": false,
+      "timeout": 30000,
+      "gracefulShutdown": {
+        "signal": "SIGTERM",
+        "timeout": 5000
+      },
+      "env": {
+        "SHOPFLOW_DB_PATH": "/tmp/shopflow-e2e/502ac73e-4026-422c-bd23-6420215fc21a.db",
+        "SHOPFLOW_DEMO_PASSWORD": "e2e-demo-password",
+        "SHOPFLOW_BUGS": "",
+        "SHOPFLOW_UI_VARIANT": "v1"
+      }
+    }
+  },
+  "suites": [
+    {
+      "title": "sandbox/generated_tests/73fd970a311945e281ba583fd516ce6b/sc-1.spec.ts",
+      "file": "sandbox/generated_tests/73fd970a311945e281ba583fd516ce6b/sc-1.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "SC-1: valid login shows the Products page",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "generated",
+              "projectName": "generated",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 610,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T07:11:53.554Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "aria-snapshots",
+                      "contentType": "application/json",
+                      "body": "W3sidXJsIjoiaHR0cDovLzEyNy4wLjAuMTo1MTQ0Ni9sb2dpbiIsInRpdGxlIjoiTG9naW4gfCBTaG9wRmxvdyIsImFyaWEiOiItIGdlbmVyaWMgW2FjdGl2ZV0gW3JlZj1lMV06XG4gIC0gYmFubmVyIFtyZWY9ZTJdOlxuICAgIC0gcGFyYWdyYXBoIFtyZWY9ZTNdOlxuICAgICAgLSBzdHJvbmcgW3JlZj1lNF06IFNob3BGbG93XG4gIC0gbWFpbiBbcmVmPWU1XTpcbiAgICAtIGhlYWRpbmcgXCJMb2dpblwiIFtsZXZlbD0xXSBbcmVmPWU2XVxuICAgIC0gZ2VuZXJpYyBbcmVmPWU3XTpcbiAgICAgIC0gZ2VuZXJpYyBbcmVmPWU4XTogVXNlcm5hbWVcbiAgICAgIC0gdGV4dGJveCBcIlVzZXJuYW1lXCIgW3JlZj1lOV1cbiAgICAgIC0gZ2VuZXJpYyBbcmVmPWUxMF06IFBhc3N3b3JkXG4gICAgICAtIHRleHRib3ggXCJQYXNzd29yZFwiIFtyZWY9ZTExXVxuICAgICAgLSBidXR0b24gXCJMb2dpblwiIFtyZWY9ZTEyXSBbY3Vyc29yPXBvaW50ZXJdIn0seyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjUxNDQ2L2ludmVudG9yeSIsInRpdGxlIjoiUHJvZHVjdHMgfCBTaG9wRmxvdyIsImFyaWEiOiItIGdlbmVyaWMgW2FjdGl2ZV0gW3JlZj1mMWUxXTpcbiAgLSBiYW5uZXIgW3JlZj1mMWUyXTpcbiAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTNdOlxuICAgICAgLSBzdHJvbmcgW3JlZj1mMWU0XTogU2hvcEZsb3dcbiAgICAtIG5hdmlnYXRpb24gXCJNYWluXCIgW3JlZj1mMWU1XTpcbiAgICAgIC0gbGluayBcIlByb2R1Y3RzXCIgW3JlZj1mMWU2XSBbY3Vyc29yPXBvaW50ZXJdOlxuICAgICAgICAtIC91cmw6IC9pbnZlbnRvcnlcbiAgICAgIC0gbGluayBcIkNhcnRcIiBbcmVmPWYxZTddIFtjdXJzb3I9cG9pbnRlcl06XG4gICAgICAgIC0gL3VybDogL2NhcnRcbiAgICAgIC0gbGluayBcIk9yZGVyc1wiIFtyZWY9ZjFlOF0gW2N1cnNvcj1wb2ludGVyXTpcbiAgICAgICAgLSAvdXJsOiAvb3JkZXJzXG4gICAgICAtIGJ1dHRvbiBcIkxvZyBvdXRcIiBbcmVmPWYxZTEwXSBbY3Vyc29yPXBvaW50ZXJdXG4gIC0gbWFpbiBbcmVmPWYxZTExXTpcbiAgICAtIHN0YXR1cyBbcmVmPWYxZTEyXTogV2VsY29tZSwgc3RhbmRhcmRfdXNlciEgWW91IGFyZSBsb2dnZWQgaW4uXG4gICAgLSBoZWFkaW5nIFwiUHJvZHVjdHNcIiBbbGV2ZWw9MV0gW3JlZj1mMWUxM11cbiAgICAtIGdlbmVyaWMgW3JlZj1mMWUxNF06XG4gICAgICAtIGdlbmVyaWMgW3JlZj1mMWUxNV06IFNvcnQgYnlcbiAgICAgIC0gY29tYm9ib3ggXCJTb3J0IGJ5XCIgW3JlZj1mMWUxNl06XG4gICAgICAgIC0gb3B0aW9uIFwiTmFtZSAoQSB0byBaKVwiIFtzZWxlY3RlZF1cbiAgICAgICAgLSBvcHRpb24gXCJOYW1lIChaIHRvIEEpXCJcbiAgICAgICAgLSBvcHRpb24gXCJQcmljZSAobG93IHRvIGhpZ2gpXCJcbiAgICAgICAgLSBvcHRpb24gXCJQcmljZSAoaGlnaCB0byBsb3cpXCJcbiAgICAgIC0gYnV0dG9uIFwiQXBwbHkgc29ydFwiIFtyZWY9ZjFlMTddIFtjdXJzb3I9cG9pbnRlcl1cbiAgICAtIHJlZ2lvbiBcIlByb2R1Y3QgbGlzdFwiIFtyZWY9ZjFlMThdOlxuICAgICAgLSBhcnRpY2xlIFtyZWY9ZjFlMTldOlxuICAgICAgICAtIGhlYWRpbmcgXCJCYXNlYmFsbCBDYXBcIiBbbGV2ZWw9Ml0gW3JlZj1mMWUyMF1cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWUyMV06IEFkanVzdGFibGUgY290dG9uIGNhcC5cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWUyMl06ICQxMi41MFxuICAgICAgICAtIGJ1dHRvbiBcIkFkZCBCYXNlYmFsbCBDYXAgdG8gY2FydFwiIFtyZWY9ZjFlMjRdIFtjdXJzb3I9cG9pbnRlcl1cbiAgICAgIC0gYXJ0aWNsZSBbcmVmPWYxZTI1XTpcbiAgICAgICAgLSBoZWFkaW5nIFwiQ2xhc3NpYyBULVNoaXJ0XCIgW2xldmVsPTJdIFtyZWY9ZjFlMjZdXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlMjddOiBPcmdhbmljIGNvdHRvbiwgdW5pc2V4IGZpdC5cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWUyOF06ICQxNS45OVxuICAgICAgICAtIGJ1dHRvbiBcIkFkZCBDbGFzc2ljIFQtU2hpcnQgdG8gY2FydFwiIFtyZWY9ZjFlMzBdIFtjdXJzb3I9cG9pbnRlcl1cbiAgICAgIC0gYXJ0aWNsZSBbcmVmPWYxZTMxXTpcbiAgICAgICAgLSBoZWFkaW5nIFwiQ29mZmVlIE11Z1wiIFtsZXZlbD0yXSBbcmVmPWYxZTMyXVxuICAgICAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTMzXTogQSAzNTAgbWwgc3RvbmV3YXJlIG11Zy5cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWUzNF06ICQ5Ljk5XG4gICAgICAgIC0gYnV0dG9uIFwiQWRkIENvZmZlZSBNdWcgdG8gY2FydFwiIFtyZWY9ZjFlMzZdIFtjdXJzb3I9cG9pbnRlcl1cbiAgICAgIC0gYXJ0aWNsZSBbcmVmPWYxZTM3XTpcbiAgICAgICAgLSBoZWFkaW5nIFwiU3RpY2tlciBQYWNrXCIgW2xldmVsPTJdIFtyZWY9ZjFlMzhdXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlMzldOiBUZW4gdmlueWwgbGFwdG9wIHN0aWNrZXJzLlxuICAgICAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTQwXTogJDkuOTlcbiAgICAgICAgLSBidXR0b24gXCJBZGQgU3RpY2tlciBQYWNrIHRvIGNhcnRcIiBbcmVmPWYxZTQyXSBbY3Vyc29yPXBvaW50ZXJdXG4gICAgICAtIGFydGljbGUgW3JlZj1mMWU0M106XG4gICAgICAgIC0gaGVhZGluZyBcIldhdGVyIEJvdHRsZVwiIFtsZXZlbD0yXSBbcmVmPWYxZTQ0XVxuICAgICAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTQ1XTogSW5zdWxhdGVkIHN0ZWVsLCA3NTAgbWwuXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlNDZdOiAkMjQuMDBcbiAgICAgICAgLSBidXR0b24gXCJBZGQgV2F0ZXIgQm90dGxlIHRvIGNhcnRcIiBbcmVmPWYxZTQ4XSBbY3Vyc29yPXBvaW50ZXJdXG4gICAgICAtIGFydGljbGUgW3JlZj1mMWU0OV06XG4gICAgICAgIC0gaGVhZGluZyBcIlppcCBIb29kaWVcIiBbbGV2ZWw9Ml0gW3JlZj1mMWU1MF1cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWU1MV06IEhlYXZ5d2VpZ2h0IGZsZWVjZSBob29kaWUuXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlNTJdOiAkNDkuOTlcbiAgICAgICAgLSBidXR0b24gXCJBZGQgWmlwIEhvb2RpZSB0byBjYXJ0XCIgW3JlZj1mMWU1NF0gW2N1cnNvcj1wb2ludGVyXSJ9LHsidXJsIjoiaHR0cDovLzEyNy4wLjAuMTo1MTQ0Ni9pbnZlbnRvcnkiLCJ0aXRsZSI6IlByb2R1Y3RzIHwgU2hvcEZsb3ciLCJhcmlhIjoiLSBnZW5lcmljIFthY3RpdmVdIFtyZWY9ZjFlMV06XG4gIC0gYmFubmVyIFtyZWY9ZjFlMl06XG4gICAgLSBwYXJhZ3JhcGggW3JlZj1mMWUzXTpcbiAgICAgIC0gc3Ryb25nIFtyZWY9ZjFlNF06IFNob3BGbG93XG4gICAgLSBuYXZpZ2F0aW9uIFwiTWFpblwiIFtyZWY9ZjFlNV06XG4gICAgICAtIGxpbmsgXCJQcm9kdWN0c1wiIFtyZWY9ZjFlNl0gW2N1cnNvcj1wb2ludGVyXTpcbiAgICAgICAgLSAvdXJsOiAvaW52ZW50b3J5XG4gICAgICAtIGxpbmsgXCJDYXJ0XCIgW3JlZj1mMWU3XSBbY3Vyc29yPXBvaW50ZXJdOlxuICAgICAgICAtIC91cmw6IC9jYXJ0XG4gICAgICAtIGxpbmsgXCJPcmRlcnNcIiBbcmVmPWYxZThdIFtjdXJzb3I9cG9pbnRlcl06XG4gICAgICAgIC0gL3VybDogL29yZGVyc1xuICAgICAgLSBidXR0b24gXCJMb2cgb3V0XCIgW3JlZj1mMWUxMF0gW2N1cnNvcj1wb2ludGVyXVxuICAtIG1haW4gW3JlZj1mMWUxMV06XG4gICAgLSBzdGF0dXMgW3JlZj1mMWUxMl06IFdlbGNvbWUsIHN0YW5kYXJkX3VzZXIhIFlvdSBhcmUgbG9nZ2VkIGluLlxuICAgIC0gaGVhZGluZyBcIlByb2R1Y3RzXCIgW2xldmVsPTFdIFtyZWY9ZjFlMTNdXG4gICAgLSBnZW5lcmljIFtyZWY9ZjFlMTRdOlxuICAgICAgLSBnZW5lcmljIFtyZWY9ZjFlMTVdOiBTb3J0IGJ5XG4gICAgICAtIGNvbWJvYm94IFwiU29ydCBieVwiIFtyZWY9ZjFlMTZdOlxuICAgICAgICAtIG9wdGlvbiBcIk5hbWUgKEEgdG8gWilcIiBbc2VsZWN0ZWRdXG4gICAgICAgIC0gb3B0aW9uIFwiTmFtZSAoWiB0byBBKVwiXG4gICAgICAgIC0gb3B0aW9uIFwiUHJpY2UgKGxvdyB0byBoaWdoKVwiXG4gICAgICAgIC0gb3B0aW9uIFwiUHJpY2UgKGhpZ2ggdG8gbG93KVwiXG4gICAgICAtIGJ1dHRvbiBcIkFwcGx5IHNvcnRcIiBbcmVmPWYxZTE3XSBbY3Vyc29yPXBvaW50ZXJdXG4gICAgLSByZWdpb24gXCJQcm9kdWN0IGxpc3RcIiBbcmVmPWYxZTE4XTpcbiAgICAgIC0gYXJ0aWNsZSBbcmVmPWYxZTE5XTpcbiAgICAgICAgLSBoZWFkaW5nIFwiQmFzZWJhbGwgQ2FwXCIgW2xldmVsPTJdIFtyZWY9ZjFlMjBdXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlMjFdOiBBZGp1c3RhYmxlIGNvdHRvbiBjYXAuXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlMjJdOiAkMTIuNTBcbiAgICAgICAgLSBidXR0b24gXCJBZGQgQmFzZWJhbGwgQ2FwIHRvIGNhcnRcIiBbcmVmPWYxZTI0XSBbY3Vyc29yPXBvaW50ZXJdXG4gICAgICAtIGFydGljbGUgW3JlZj1mMWUyNV06XG4gICAgICAgIC0gaGVhZGluZyBcIkNsYXNzaWMgVC1TaGlydFwiIFtsZXZlbD0yXSBbcmVmPWYxZTI2XVxuICAgICAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTI3XTogT3JnYW5pYyBjb3R0b24sIHVuaXNleCBmaXQuXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlMjhdOiAkMTUuOTlcbiAgICAgICAgLSBidXR0b24gXCJBZGQgQ2xhc3NpYyBULVNoaXJ0IHRvIGNhcnRcIiBbcmVmPWYxZTMwXSBbY3Vyc29yPXBvaW50ZXJdXG4gICAgICAtIGFydGljbGUgW3JlZj1mMWUzMV06XG4gICAgICAgIC0gaGVhZGluZyBcIkNvZmZlZSBNdWdcIiBbbGV2ZWw9Ml0gW3JlZj1mMWUzMl1cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWUzM106IEEgMzUwIG1sIHN0b25ld2FyZSBtdWcuXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlMzRdOiAkOS45OVxuICAgICAgICAtIGJ1dHRvbiBcIkFkZCBDb2ZmZWUgTXVnIHRvIGNhcnRcIiBbcmVmPWYxZTM2XSBbY3Vyc29yPXBvaW50ZXJdXG4gICAgICAtIGFydGljbGUgW3JlZj1mMWUzN106XG4gICAgICAgIC0gaGVhZGluZyBcIlN0aWNrZXIgUGFja1wiIFtsZXZlbD0yXSBbcmVmPWYxZTM4XVxuICAgICAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTM5XTogVGVuIHZpbnlsIGxhcHRvcCBzdGlja2Vycy5cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWU0MF06ICQ5Ljk5XG4gICAgICAgIC0gYnV0dG9uIFwiQWRkIFN0aWNrZXIgUGFjayB0byBjYXJ0XCIgW3JlZj1mMWU0Ml0gW2N1cnNvcj1wb2ludGVyXVxuICAgICAgLSBhcnRpY2xlIFtyZWY9ZjFlNDNdOlxuICAgICAgICAtIGhlYWRpbmcgXCJXYXRlciBCb3R0bGVcIiBbbGV2ZWw9Ml0gW3JlZj1mMWU0NF1cbiAgICAgICAgLSBwYXJhZ3JhcGggW3JlZj1mMWU0NV06IEluc3VsYXRlZCBzdGVlbCwgNzUwIG1sLlxuICAgICAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTQ2XTogJDI0LjAwXG4gICAgICAgIC0gYnV0dG9uIFwiQWRkIFdhdGVyIEJvdHRsZSB0byBjYXJ0XCIgW3JlZj1mMWU0OF0gW2N1cnNvcj1wb2ludGVyXVxuICAgICAgLSBhcnRpY2xlIFtyZWY9ZjFlNDldOlxuICAgICAgICAtIGhlYWRpbmcgXCJaaXAgSG9vZGllXCIgW2xldmVsPTJdIFtyZWY9ZjFlNTBdXG4gICAgICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlNTFdOiBIZWF2eXdlaWdodCBmbGVlY2UgaG9vZGllLlxuICAgICAgICAtIHBhcmFncmFwaCBbcmVmPWYxZTUyXTogJDQ5Ljk5XG4gICAgICAgIC0gYnV0dG9uIFwiQWRkIFppcCBIb29kaWUgdG8gY2FydFwiIFtyZWY9ZjFlNTRdIFtjdXJzb3I9cG9pbnRlcl0ifV0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "af5181a831a9514c61a6-cbeb0e632c4730ad0503",
+          "file": "sandbox/generated_tests/73fd970a311945e281ba583fd516ce6b/sc-1.spec.ts",
+          "line": 3,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "sandbox/generated_tests/73fd970a311945e281ba583fd516ce6b/sc-2.spec.ts",
+      "file": "sandbox/generated_tests/73fd970a311945e281ba583fd516ce6b/sc-2.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "SC-2: wrong password shows an error",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "generated",
+              "projectName": "generated",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 292,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T07:11:54.519Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "aria-snapshots",
+                      "contentType": "application/json",
+                      "body": "W3sidXJsIjoiaHR0cDovLzEyNy4wLjAuMTo1MTQ0Ni9sb2dpbiIsInRpdGxlIjoiTG9naW4gfCBTaG9wRmxvdyIsImFyaWEiOiItIGdlbmVyaWMgW2FjdGl2ZV0gW3JlZj1lMV06XG4gIC0gYmFubmVyIFtyZWY9ZTJdOlxuICAgIC0gcGFyYWdyYXBoIFtyZWY9ZTNdOlxuICAgICAgLSBzdHJvbmcgW3JlZj1lNF06IFNob3BGbG93XG4gIC0gbWFpbiBbcmVmPWU1XTpcbiAgICAtIGhlYWRpbmcgXCJMb2dpblwiIFtsZXZlbD0xXSBbcmVmPWU2XVxuICAgIC0gZ2VuZXJpYyBbcmVmPWU3XTpcbiAgICAgIC0gZ2VuZXJpYyBbcmVmPWU4XTogVXNlcm5hbWVcbiAgICAgIC0gdGV4dGJveCBcIlVzZXJuYW1lXCIgW3JlZj1lOV1cbiAgICAgIC0gZ2VuZXJpYyBbcmVmPWUxMF06IFBhc3N3b3JkXG4gICAgICAtIHRleHRib3ggXCJQYXNzd29yZFwiIFtyZWY9ZTExXVxuICAgICAgLSBidXR0b24gXCJMb2dpblwiIFtyZWY9ZTEyXSBbY3Vyc29yPXBvaW50ZXJdIn0seyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjUxNDQ2L2xvZ2luIiwidGl0bGUiOiJMb2dpbiB8IFNob3BGbG93IiwiYXJpYSI6Ii0gZ2VuZXJpYyBbYWN0aXZlXSBbcmVmPWYxZTFdOlxuICAtIGJhbm5lciBbcmVmPWYxZTJdOlxuICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlM106XG4gICAgICAtIHN0cm9uZyBbcmVmPWYxZTRdOiBTaG9wRmxvd1xuICAtIG1haW4gW3JlZj1mMWU1XTpcbiAgICAtIGhlYWRpbmcgXCJMb2dpblwiIFtsZXZlbD0xXSBbcmVmPWYxZTZdXG4gICAgLSBnZW5lcmljIFtyZWY9ZjFlN106XG4gICAgICAtIGdlbmVyaWMgW3JlZj1mMWU4XTogVXNlcm5hbWVcbiAgICAgIC0gdGV4dGJveCBcIlVzZXJuYW1lXCIgW3JlZj1mMWU5XTogc3RhbmRhcmRfdXNlclxuICAgICAgLSBnZW5lcmljIFtyZWY9ZjFlMTBdOiBQYXNzd29yZFxuICAgICAgLSB0ZXh0Ym94IFwiUGFzc3dvcmRcIiBbcmVmPWYxZTExXVxuICAgICAgLSBidXR0b24gXCJMb2dpblwiIFtyZWY9ZjFlMTJdIFtjdXJzb3I9cG9pbnRlcl1cbiAgICAgIC0gYWxlcnQgW3JlZj1mMWUxM106IFwiRXBpYyBzYWRmYWNlOiBVc2VybmFtZSBhbmQgcGFzc3dvcmQgZG8gbm90IG1hdGNoIGFueSB1c2VyIGluIHRoaXMgc2VydmljZVwiIn0seyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjUxNDQ2L2xvZ2luIiwidGl0bGUiOiJMb2dpbiB8IFNob3BGbG93IiwiYXJpYSI6Ii0gZ2VuZXJpYyBbYWN0aXZlXSBbcmVmPWYxZTFdOlxuICAtIGJhbm5lciBbcmVmPWYxZTJdOlxuICAgIC0gcGFyYWdyYXBoIFtyZWY9ZjFlM106XG4gICAgICAtIHN0cm9uZyBbcmVmPWYxZTRdOiBTaG9wRmxvd1xuICAtIG1haW4gW3JlZj1mMWU1XTpcbiAgICAtIGhlYWRpbmcgXCJMb2dpblwiIFtsZXZlbD0xXSBbcmVmPWYxZTZdXG4gICAgLSBnZW5lcmljIFtyZWY9ZjFlN106XG4gICAgICAtIGdlbmVyaWMgW3JlZj1mMWU4XTogVXNlcm5hbWVcbiAgICAgIC0gdGV4dGJveCBcIlVzZXJuYW1lXCIgW3JlZj1mMWU5XTogc3RhbmRhcmRfdXNlclxuICAgICAgLSBnZW5lcmljIFtyZWY9ZjFlMTBdOiBQYXNzd29yZFxuICAgICAgLSB0ZXh0Ym94IFwiUGFzc3dvcmRcIiBbcmVmPWYxZTExXVxuICAgICAgLSBidXR0b24gXCJMb2dpblwiIFtyZWY9ZjFlMTJdIFtjdXJzb3I9cG9pbnRlcl1cbiAgICAgIC0gYWxlcnQgW3JlZj1mMWUxM106IFwiRXBpYyBzYWRmYWNlOiBVc2VybmFtZSBhbmQgcGFzc3dvcmQgZG8gbm90IG1hdGNoIGFueSB1c2VyIGluIHRoaXMgc2VydmljZVwiIn1d"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "a9b0b59ef8b21b9c6505-144d5481808b527ff948",
+          "file": "sandbox/generated_tests/73fd970a311945e281ba583fd516ce6b/sc-2.spec.ts",
+          "line": 3,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-11T07:11:52.177Z",
+    "duration": 2854.082,
+    "expected": 2,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}
