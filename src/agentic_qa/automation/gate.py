@@ -36,6 +36,21 @@ class GateResult:
 PASSED = GateResult(ok=True, stage="passed")
 
 
+# Every module a spec names: import/export ... from 'x', import 'x', import('x'), require('x').
+# Checked before tsc: tsc only says "Cannot find module", which a model "fixes" by sending the
+# same import again (SHOP-7, 2026-12-11: '../config/env' on both attempts). ESLint has the same
+# rule, but runs after tsc.
+_Q = r"""['"`]([^'"`\s(),;]+)['"`]"""  # a quoted module name
+_MODULE = re.compile(
+    # statements at a line start (an import may wrap: up to its first ";")
+    rf"^[ \t]*(?:import|export)\b[^;'\"`]*?\bfrom\s*{_Q}|^[ \t]*import\s*{_Q}"
+    # calls anywhere
+    rf"|\b(?:require|import)\s*\(\s*{_Q}",
+    re.MULTILINE,
+)
+ALLOWED_MODULE = "./fixtures"
+
+
 def script_problems(script: GeneratedScript, secret: str) -> list[str]:
     """Checks that need no Node toolchain. ESLint does the real AST checks."""
     sid = script.scenario_ids[0]
@@ -47,6 +62,13 @@ def script_problems(script: GeneratedScript, secret: str) -> list[str]:
         problems.append(f"the test title must start with '{sid}: '")
     if re.search(r"\b[a-z][a-z0-9+.-]*://", code, re.IGNORECASE):
         problems.append("use relative URLs, for example page.goto('/login')")
+    modules = (next(g for g in m.groups() if g) for m in _MODULE.finditer(code))
+    for module in dict.fromkeys(modules):
+        if module != ALLOWED_MODULE:
+            problems.append(
+                f"imports '{module}'; import only test and expect from './fixtures' "
+                "(page objects and demoPassword are fixtures; no other file exists for this test)"
+            )
     if PASSWORD_PLACEHOLDER in code or (secret and secret in code):
         problems.append("never write a password: use the demoPassword fixture")
     return [f"{script.path}: {p}" for p in problems]

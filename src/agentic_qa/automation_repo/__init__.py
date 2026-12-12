@@ -38,6 +38,7 @@ __all__ = [
     "CheckoutError",
     "PreparedRepo",
     "RepoError",
+    "checkout",
     "open_retriever",
     "prepare",
 ]
@@ -61,6 +62,21 @@ def _embedder(settings: Settings) -> EmbedDocuments:
         model=settings.knowledge_embedding_model, base_url=settings.ollama_base_url or None
     )
     return client.embed_documents
+
+
+def checkout(
+    settings: Settings, *, allowed_prefixes: tuple[str, ...] = ALLOWED_REPO_PREFIXES
+) -> Path:
+    """--repo-tests: the clone at the pinned commit; no index, no model (D87)."""
+    url, commit = settings.automation_repo_url, settings.automation_repo_commit
+    if not url or not commit:
+        raise RepoError("--repo-tests needs APP_AUTOMATION_REPO_URL and APP_AUTOMATION_REPO_COMMIT")
+    try:
+        return ensure_checkout(
+            url, commit, settings.automation_repo_dir, allowed_prefixes=allowed_prefixes
+        )
+    except CheckoutError as exc:
+        raise RepoError(f"automation repo: {exc}") from exc
 
 
 def prepare(

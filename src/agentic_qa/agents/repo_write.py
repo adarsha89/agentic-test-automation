@@ -13,8 +13,8 @@ scripts whose last run was green. One structured call, one retry, no tools. The 
 It answers with the COMPLETE new content of each extend / create file. Code checks it
 (the right paths, nothing removed from an extended file, imports that resolve, no
 `.only`, no demo password), then builds the diff a human approves. `apply_repo_changes`
-writes the approved files to the clone's working tree on a new local branch. Nothing is
-committed or pushed: the person does that.
+writes the approved files to the clone's working tree on a new local branch. With --commit,
+commit_tests commits them there after its own approval (D93); nothing is ever pushed.
 
 A failure here never fails the run: the sandbox tests are already green.
 """
@@ -40,6 +40,8 @@ from agentic_qa.automation_repo.apply import (
 from agentic_qa.automation_repo.checkout import CheckoutError, tracked_files
 from agentic_qa.automation_repo.chunking import analyze
 from agentic_qa.automation_repo.render import change_plan_block
+from agentic_qa.automation_repo.suite import repo_run_dir
+from agentic_qa.config import Settings
 from agentic_qa.graph import Node, Update
 from agentic_qa.integrations.git import should_commit
 from agentic_qa.llm import usage_from
@@ -301,3 +303,39 @@ def make_apply_repo_changes_node(root: Path) -> Node:
         }
 
     return apply_repo_changes
+
+
+def make_heal_changes_node(settings: Settings, clone: Path) -> Node:
+    """--repo-tests (D91): the page files approved heals rewrote in the copy, as a diff
+    against the clone; the existing approve_repo_changes gate then writes them to a new local
+    branch of the clone (apply_repo_changes). No model, no commit, no push."""
+
+    def repo_write(state: WorkflowState) -> Update:
+        suite = state.repo_suite
+        if suite is None or not suite.healed:
+            return {}
+        folder = repo_run_dir(settings, state.run_id)
+        try:
+            contents = {path: (folder / path).read_text(encoding="utf-8") for path in suite.healed}
+            last = state.execution
+            status = (
+                f"run {last.run_number}: {len(last.outcomes) - len(last.failed)}/"
+                f"{len(last.outcomes)} passed"
+                if last
+                else "not run"
+            )
+            changes = build_changes(
+                clone,
+                commit=suite.repo_commit,
+                branch=branch_name(state.story_id, state.run_id),
+                contents=contents,
+                actions=dict.fromkeys(contents, "extend"),
+                notes=f"Locator heals approved in run {state.run_id[:8]} ({status}).",
+            )
+        except (ApplyError, OSError) as exc:
+            detail = f"error={str(exc)[:300]}"
+            return {"events": [NodeEvent(node="repo_write", detail=detail)]}
+        detail = f"heals={len(contents)} files={','.join(contents)}"
+        return {"repo_changes": changes, "events": [NodeEvent(node="repo_write", detail=detail)]}
+
+    return repo_write

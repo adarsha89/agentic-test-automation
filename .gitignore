@@ -9,6 +9,8 @@ __pycache__/
 *allure-results/
 *eval-results/
 *reports/
+# recorded Playwright reports the tests read: fixtures, not output
+!tests/data/reports/
 .chroma
 .data/
 .deepeval

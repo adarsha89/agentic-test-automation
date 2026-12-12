@@ -15,7 +15,7 @@ import re
 from collections.abc import Iterable, Sequence
 from urllib.parse import urlsplit
 
-from agentic_qa.state import GeneratedPage, Locator, LocatorSpec, PageModel
+from agentic_qa.state import ActionStep, GeneratedPage, Locator, LocatorSpec, PageModel
 
 HEADER = "// Generated from pages.json by agentic_qa.automation.pages. Do not edit by hand.\n"
 _METHOD = {
@@ -79,6 +79,14 @@ def render_locator(spec: LocatorSpec, receiver: str = "page") -> str:
     return "".join(parts)
 
 
+def _step_arg(step: ActionStep) -> str:
+    """What the call gets: the parameter, a fixed option as a string literal (D96), or
+    nothing."""
+    if step.option is not None:
+        return ts_string(step.option)
+    return step.arg or ""
+
+
 def render_page(model: PageModel) -> str:
     fields = "".join(f"  readonly {e.name}: Locator;\n" for e in model.elements)
     assigns = "".join(
@@ -92,7 +100,7 @@ def render_page(model: PageModel) -> str:
     for action in model.actions:
         params = ", ".join(f"{p}: string" for p in action.params)
         body = "".join(
-            f"    await this.{s.element}.{_OP[s.op]}({s.arg or ''});\n" for s in action.steps
+            f"    await this.{s.element}.{_OP[s.op]}({_step_arg(s)});\n" for s in action.steps
         )
         methods.append(f"  async {action.name}({params}): Promise<void> {{\n{body}  }}\n")
     return (
@@ -255,6 +263,39 @@ def page_problems(pages: Sequence[PageModel], snapshots: Sequence[str]) -> list[
             f"{page.name}.{element}: {text!r} is not on any page you saw; copy names exactly "
             f"from the snapshots{_hint(page, text, roles, snaps)}"
         )
+    problems += option_problems(pages, snapshots, snaps)
+    return problems
+
+
+def snapshot_options(snapshot: str) -> list[str]:
+    """Every option label a snapshot lists (`- option "Price (low to high)"`), in order."""
+    return [name for role, name in snapshot_elements(snapshot) if role == "option"]
+
+
+def option_problems(
+    pages: Sequence[PageModel], snapshots: Sequence[str], snaps: dict[str, list[str]]
+) -> list[str]:
+    """D96: a fixed select_option option must be one the page listed, like an element's name.
+    The hint lists the options the page's own snapshots show."""
+    seen = {o for snap in snapshots for o in snapshot_options(snap)}
+    problems: list[str] = []
+    for page in pages:
+        own = snaps.get(page.url_path.rstrip("/") or "/", [])
+        listed = list(dict.fromkeys(o for snap in own for o in snapshot_options(snap)))
+        for action in page.actions:
+            for step in action.steps:
+                if step.option is None or step.option in seen:
+                    continue
+                hint = (
+                    f"; on {page.url_path} the page lists: "
+                    + ", ".join(f"option {o!r}" for o in listed)
+                    if listed
+                    else f"; no snapshot of {page.url_path} lists any option"
+                )
+                problems.append(
+                    f"{page.name}.{action.name}: option {step.option!r} is not on any page you "
+                    f"saw; copy the label exactly from the snapshot{hint}"
+                )
     return problems
 
 

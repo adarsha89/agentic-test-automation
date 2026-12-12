@@ -61,7 +61,7 @@ def test_the_confluence_reader_reads_one_page_only_and_reuses_the_jira_login() -
     )
     params = m.confluence_reader(s)
     env = params.env or {}
-    assert params.args == [m.MCP_ATLASSIAN]
+    assert params.args == ["--with", m.HTTPX2, m.MCP_ATLASSIAN]  # no authlib warning
     assert env["READ_ONLY_MODE"] == "true"
     assert env["ENABLED_TOOLS"] == "confluence_get_page"
     assert env["TOOLSETS"] == "confluence_pages"
@@ -95,6 +95,8 @@ def test_git_is_confined_to_the_test_repo_and_has_no_destructive_tools() -> None
     s = Settings()
     params = m.git_server(s)
     assert params.args == [m.MCP_SERVER_GIT, "--repository", str(s.test_repo_dir)]
+    clone = s.automation_repo_dir  # D93: --commit with an automation repo commits there
+    assert m.git_server(s, clone).args == [m.MCP_SERVER_GIT, "--repository", str(clone)]
     assert not {"git_merge", "git_reset", "git_push", "git_clean"} & m.GIT_TOOLS
     assert m.GIT_REQUIRED <= m.GIT_TOOLS
 

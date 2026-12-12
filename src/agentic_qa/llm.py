@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
 
 from agentic_qa.config import Settings, get_settings
+from agentic_qa.llm_cli import ClaudeCLIChatModel
 from agentic_qa.state import ModelUsage
 
 
@@ -31,9 +32,18 @@ def chat_config(settings: Settings, agent: str = "automation") -> ModelConfig:
     return dataclasses.replace(config, timeout_s=settings.request_timeout_s) if ollama else config
 
 
-def get_chat_model(settings: Settings | None = None, agent: str = "automation") -> BaseChatModel:
+def get_chat_model(
+    settings: Settings | None = None, agent: str = "automation", *, tools: bool = False
+) -> BaseChatModel:
+    """tools=True: the model calls tools (the Automation Agent's explore step), so it is never
+    the claude CLI, which runs its own loop and returns text (llm_cli)."""
     s = settings or get_settings()
-    provider, _ = s.model_for(agent)
+    provider, name = s.model_for(agent)
+    if s.use_claude_cli_model and not tools:
+        # the CLI picks its own default when the configured model is not a Claude model
+        return ClaudeCLIChatModel(
+            model=name if provider == "anthropic" else None, timeout_s=s.claude_cli_timeout_s
+        )
     model = make_chat_model(chat_config(s, agent))
     if isinstance(model, ChatOllama):
         # Ollama only (ollama-fixes 1.1): its default context is small and it truncates

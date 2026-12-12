@@ -42,6 +42,17 @@ def test_a_good_spec_has_no_problems() -> None:
     assert script_problems(_script(GOOD_SC1), "s3cret-demo") == []
 
 
+def test_texts_that_mention_from_or_import_are_no_imports() -> None:
+    code = GOOD_SC1.replace(
+        "await expect(page).toHaveURL(/inventory/);",
+        "await expect(page).toHaveURL(/inventory/);\n"
+        "  await expect(loginPage.errorMessage).toHaveText('Shipped from Berlin');\n"
+        "  await expect(loginPage.errorMessage).toHaveText(\"Import from 'x' failed\");",
+    )
+    assert code != GOOD_SC1
+    assert script_problems(_script(code), "s3cret-demo") == []
+
+
 @pytest.mark.parametrize(
     ("code", "message"),
     [
@@ -52,6 +63,20 @@ def test_a_good_spec_has_no_problems() -> None:
         (GOOD_SC1.replace("loginPage.goto()", "page.goto('file:///etc/passwd')"), "relative URLs"),
         (GOOD_SC1.replace(", demoPassword)", ", 's3cret-demo')"), "never write a password"),
         (GOOD_SC1.replace(", demoPassword)", ", '{{DEMO_PASSWORD}}')"), "never write"),
+        # SHOP-7, 2026-12-11: tsc said only TS2307 and the retry sent the same import again
+        (
+            GOOD_SC1.replace(
+                "import { expect, test } from './fixtures';",
+                "import { expect, test } from './fixtures';\nimport { env } from '../config/env';",
+            ),
+            "imports '../config/env'; import only test and expect from './fixtures'",
+        ),
+        (GOOD_SC1.replace("'./fixtures'", "'@playwright/test'"), "imports '@playwright/test'"),
+        (GOOD_SC1.replace("'./fixtures'", '"./fixtures.ts"'), "imports './fixtures.ts'"),
+        ("import './setup';\n" + GOOD_SC1, "imports './setup'"),
+        ("export * from '../e2e/fixtures';\n" + GOOD_SC1, "imports '../e2e/fixtures'"),
+        (GOOD_SC1 + "\nconst fs = require('fs');\n", "imports 'fs'"),
+        (GOOD_SC1 + "\nconst m = await import(`../pages/x`);\n", "imports '../pages/x'"),
     ],
 )
 def test_python_checks(code: str, message: str) -> None:
@@ -93,6 +118,49 @@ def test_listing_problems() -> None:
 
 def test_good_specs_pass_every_stage(sandbox_settings: Settings) -> None:
     assert _gate(sandbox_settings, [_script(GOOD_SC1), _script(GOOD_SC2, "SC-2")]) == PASSED
+
+
+def test_a_page_object_with_a_fixed_option_passes_every_stage(
+    sandbox_settings: Settings,
+) -> None:
+    # D96: selectOption('<label>') rendered from ActionStep.option compiles and lints
+    from agentic_qa.automation.pages import to_generated
+    from agentic_qa.state import PageModel
+    from tests.data.generated_specs import LOGIN_PAGE_DATA, PRODUCTS_PAGE_DATA
+
+    sort = {
+        "name": "sortSelect",
+        "locator": {"target": {"role": "combobox", "name": "Sort by"}},
+    }
+    products = {
+        **PRODUCTS_PAGE_DATA,
+        "elements": [*PRODUCTS_PAGE_DATA["elements"], sort],
+        "actions": [
+            {
+                "name": "sortByPriceLowToHigh",
+                "steps": [
+                    {
+                        "element": "sortSelect",
+                        "op": "select_option",
+                        "option": "Price (low to high)",
+                    }
+                ],
+            }
+        ],
+    }
+    pages = tuple(to_generated([PageModel.model_validate(d) for d in (LOGIN_PAGE_DATA, products)]))
+    spec = GOOD_SC1.replace(
+        "  await expect(productsPage.heading).toBeVisible();",
+        "  await productsPage.sortByPriceLowToHigh();\n"
+        "  await expect(productsPage.heading).toBeVisible();",
+    )
+    folder = run_dir(sandbox_settings, "gate")
+    scripts = [_script(spec)]
+    write_scripts(folder, scripts, pages)
+    assert (
+        "selectOption('Price (low to high)')" in (folder / "pages" / "products.page.ts").read_text()
+    )
+    assert run_gate(folder, scripts, sandbox_settings) == PASSED
 
 
 def test_the_python_stage_stops_before_any_subprocess(

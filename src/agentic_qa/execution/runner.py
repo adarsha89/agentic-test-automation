@@ -77,6 +77,7 @@ def run_env(folder: Path, report_file: Path, settings: Settings) -> dict[str, st
         "E2E_DEMO_PASSWORD": E2E_DEMO_PASSWORD,
         "E2E_SHOPFLOW_BUGS": settings.target_bugs,
         "E2E_SHOPFLOW_UI_VARIANT": settings.target_ui_variant,
+        "E2E_CAPTURE_SNAPSHOTS": "1" if settings.capture_snapshots else "0",  # D86
         "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_file),
         "NO_COLOR": "1",
         "CI": "1",  # forbidOnly in playwright.config.ts

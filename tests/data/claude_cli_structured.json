@@ -1,0 +1,18 @@
+{
+ "type": "result",
+ "subtype": "success",
+ "is_error": false,
+ "result": "{\"word\":\"ok\"}",
+ "structured_output": {
+  "word": "ok"
+ },
+ "stop_reason": "tool_use",
+ "num_turns": 2,
+ "total_cost_usd": 0.0005214,
+ "usage": {
+  "input_tokens": 2,
+  "output_tokens": 52,
+  "cache_read_input_tokens": 49520,
+  "cache_creation_input_tokens": 0
+ }
+}

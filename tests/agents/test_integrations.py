@@ -2,9 +2,11 @@
 an approved one runs once, and no write node runs without its approval."""
 
 import dataclasses
+import hashlib
 import shutil
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,6 +17,7 @@ from agentic_qa.agents.integrations import (
     IntegrationError,
     draft_commit,
     make_commit_tests_node,
+    make_draft_commit_node,
     make_draft_defects_node,
     make_file_defects_node,
     make_seed_facts_node,
@@ -29,9 +32,9 @@ from agentic_qa.graph import (
     build_graph,
     make_checkpointer,
 )
-from agentic_qa.state import FailureCategory, WorkflowState
+from agentic_qa.state import CommitDraft, CommitFile, FailureCategory, WorkflowState
 from agentic_qa.tools.mcp_servers import DB_TOOLS, GIT_TOOLS, JIRA_WRITE_TOOLS
-from tests.integrations.data import APPROVED, FAILED, SCRIPTS, state
+from tests.integrations.data import APPROVED, FAILED, GREEN, SCRIPTS, state
 from tests.integrations.fakes import FakeCaller, FakeOpener
 
 APPROVE = {"approved": True, "reviewer": "qa"}
@@ -192,6 +195,47 @@ async def test_seed_facts_without_login_users_start_no_server() -> None:
     s = state(execution=FAILED, scripts=(SCRIPTS[0].model_copy(update={"code": "test()"}),))
     out = await make_seed_facts_node(db)(s)
     assert db.opened == 0 and "seed_facts" not in out
+
+
+def test_the_automation_repo_draft_needs_an_approved_write() -> None:
+    node = make_draft_commit_node("automation_repo")
+    out = node(state(execution=GREEN))  # green, approved scripts, but nothing written
+    assert out["commit_draft"] is None
+    assert "nothing approved was written" in out["events"][0].detail
+
+
+async def test_an_automation_repo_commit_without_a_clone_is_refused(settings: Settings) -> None:
+    draft = CommitDraft(
+        target="automation_repo",
+        branch="agentic-qa/kan-7-00000000",
+        message="m",
+        files=(CommitFile(path="tests/a.spec.ts", sha256="0" * 64),),
+    )
+    git = _git()
+    node = make_commit_tests_node(settings, git)  # wired for the sandbox test repo
+    with pytest.raises(IntegrationError, match="without an automation repo"):
+        await node(state(commit_draft=draft, commit_approval=APPROVED))
+    assert git.opened == 0
+
+
+async def test_an_approved_automation_repo_commit_goes_to_the_clone(
+    settings: Settings, tmp_path: Path
+) -> None:
+    text = "test('a', () => {});\n"
+    (tmp_path / "a.spec.ts").write_text(text, encoding="utf-8")
+    draft = CommitDraft(
+        target="automation_repo",
+        branch="agentic-qa/kan-7-00000000",
+        message="m",
+        files=(CommitFile(path="a.spec.ts", sha256=hashlib.sha256(text.encode()).hexdigest()),),
+    )
+    git = _git()
+    out = await make_commit_tests_node(settings, git, tmp_path)(
+        state(commit_draft=draft, commit_approval=APPROVED)
+    )
+    assert out["commit"].target == "automation_repo"
+    assert git.caller.names() == ["git_checkout", "git_add", "git_commit"]
+    assert not settings.test_repo_dir.exists()  # the sandbox test repo was never made
 
 
 def test_routers() -> None:

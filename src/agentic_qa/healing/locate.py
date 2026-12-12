@@ -25,17 +25,19 @@ _SPEC_OP = re.compile(r"\.([a-z][A-Za-z0-9]*Page)\.([a-z][A-Za-z0-9]*)\.([a-zA-Z
 
 @dataclass(frozen=True)
 class OldElement:
-    page: GeneratedPage
+    page: GeneratedPage | None  # None: a team-repo page object (healing.repo, D90)
     element: PageElement
     error_locator: str  # as printed: getByRole('button', { name: 'Login', exact: true })
     location: str  # pages/login.page.ts:22
     op: str | None = None  # click, fill, … (an action on the element)
     matcher: str | None = None  # toHaveText, toBeVisible, … (a spec assertion)
     expected: str | None = None  # the matcher's first string argument: '1'
+    page_name: str = ""  # the class name when page is None
 
     @property
     def qualified(self) -> str:
-        return f"{self.page.model.name}.{self.element.name}"
+        name = self.page.model.name if self.page is not None else self.page_name
+        return f"{name}.{self.element.name}"
 
 
 class NotFound(LookupError):

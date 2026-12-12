@@ -33,6 +33,15 @@ justified promoting it (Step 10 adds the scores).
   `max_criteria=8` it left out the logout step (use `--prompt-var requirement.max_criteria=12`).
   Not yet run through the Step 10 evaluation.
 
+### v4 (2026-12-11)
+
+- D94: "$target_app_name, a web shop" becomes "$target_app_name, $target_app_description".
+  The new variable defaults to "a web application"; Settings.target_app_description
+  (APP_TARGET_APP_DESCRIPTION) fills it. Nothing else changed: with "a web shop" the text
+  is v3's, rewrapped.
+- Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
+  scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
+
 ## test_design
 
 ### v1 (2026-12-08)
@@ -56,6 +65,24 @@ justified promoting it (Step 10 adds the scores).
   most `$max_scenarios` scenarios covering every criterion and its failure cases.
 - Chosen by `prompt_name(agent, ollama=False)` when the Test Design Agent's model is not
   Ollama. Ollama keeps `test_design` v1.
+
+### v2 (2026-12-11)
+
+- D94: "$target_app_name, a web shop" becomes "$target_app_name, $target_app_description".
+  The new variable defaults to "a web application"; Settings.target_app_description
+  (APP_TARGET_APP_DESCRIPTION) fills it. Nothing else changed: with "a web shop" the text
+  is v1's, rewrapped.
+- Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
+  scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
+
+### test_design_hosted v2 (2026-12-11)
+
+- D94: "$target_app_name, a web shop" becomes "$target_app_name, $target_app_description".
+  The new variable defaults to "a web application"; Settings.target_app_description
+  (APP_TARGET_APP_DESCRIPTION) fills it. Nothing else changed: with "a web shop" the text
+  is test_design_hosted v1's, rewrapped.
+- Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
+  scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
 
 ## automation_explore
 
@@ -94,6 +121,15 @@ justified promoting it (Step 10 adds the scores).
 - Code enforces it, whatever the prompt says: `KnownPagesOnly` (MCP interceptor) blocks
   `browser_navigate` to any other path and lists the pages that may be opened directly.
 - Hypothesis: no 404 navigations; journeys follow the app's own links. Not yet measured.
+
+### v4 (2026-12-11)
+
+- D94: "$target_app_name, a web shop" becomes "$target_app_name, $target_app_description".
+  The new variable defaults to "a web application"; Settings.target_app_description
+  (APP_TARGET_APP_DESCRIPTION) fills it. Nothing else changed: with "a web shop" the text
+  is v3's, rewrapped.
+- Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
+  scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
 
 ## automation_write
 
@@ -179,6 +215,53 @@ justified promoting it (Step 10 adds the scores).
 
 - The same reserved-names rule as automation_write v5 (all models; found on Claude, SHOP-17).
 
+### automation_write v6 / automation_write_hosted v3 (2026-12-11)
+
+- SHOP-7 (2026-12-11): sc-2 and sc-6 imported `../config/env` (a module of the team repo,
+  not of the run folder) on both attempts; tsc refused them (TS2307). One rule added to
+  "Rules for scripts", after the import rule, at the user's request: "Never import from
+  any other path: files outside the run folder (such as ../config/env) don't exist for these
+  tests." (first worded "Keep the right path while importing a file from outside the
+  sandbox"; changed the same day, before any run, because it could read as permission).
+- Hypothesis: no imports of paths that don't exist from the run folder. Not yet measured.
+
+### automation_write v7 / automation_write_hosted v4 (2026-12-11)
+
+- D94: "$target_app_name, a web shop" becomes "$target_app_name, $target_app_description".
+  The new variable defaults to "a web application"; Settings.target_app_description
+  (APP_TARGET_APP_DESCRIPTION) fills it. Nothing else changed: with "a web shop" the text
+  is automation_write v6 / automation_write_hosted v3's, rewrapped.
+- Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
+  scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
+
+### automation_write v8 / automation_write_hosted v5 (2026-12-11)
+
+- SHOP-20 (Claude, hosted v3): both attempts wrote a ProductsPage action
+  `sortByPriceLowToHigh` with no params and a select_option step whose arg `sortOption` was
+  not a parameter: the model tried to build the chosen option into the action. The prompts
+  described `arg` ("a parameter name") but never forbade a fixed value. One rule added to
+  "Rules for pages", after the naming rule: "An action never holds a fixed value: every arg
+  is one of its params, and the spec passes the value. Write chooseOption(option) with arg
+  option and pass the option's label from the spec; never an action with the value built
+  into it or into its name." The example is app-neutral on purpose (D94).
+- Code (all models, same day): the "is not a parameter" / "needs an arg" errors now give the
+  corrected signature and spec call (state._param_fix), so a retry can fix it.
+- Hypothesis: no fixed-value actions, everything else as v7 / v4. Not yet measured.
+
+### automation_write v9 / automation_write_hosted v6 (2026-12-11)
+
+- SHOP-20 again, after v8 / v5 and the better error message: Claude wrote
+  `InventoryPage.applyLowToHighSort()` with a select_option step and no arg. A sort
+  dropdown's options are fixed UI texts, like element names, so the user chose to allow
+  them (D96): a select_option step may give `option`, the label exactly as the snapshot
+  lists it; code renders `selectOption('<label>')` and pages.option_problems refuses a
+  label no snapshot lists (the hint lists the page's options).
+- The format line now names `option`; the v8 / v5 rule ("an action never holds a fixed
+  value") becomes "An action holds no fixed value, with one exception: a select_option step
+  may pick a fixed option …". fill keeps its param: typed values are test data. The
+  example stays app-neutral (D94).
+- Hypothesis: select actions pass on the first attempt; nothing else changes. Not measured.
+
 ## failure_analysis
 
 ### v1 (2026-12-08)
@@ -204,6 +287,15 @@ justified promoting it (Step 10 adds the scores).
     role or label = locator_issue. Added `<page_objects>` (Step 6 POM revision).
   - Caveat: tuned on the cases it is scored on. Step 10 measures it on held-out cases.
 
+### v2 (2026-12-11)
+
+- D94: "$target_app_name, a web shop" becomes "$target_app_name, $target_app_description".
+  The new variable defaults to "a web application"; Settings.target_app_description
+  (APP_TARGET_APP_DESCRIPTION) fills it. Nothing else changed: with "a web shop" the text
+  is v1's, rewrapped.
+- Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
+  scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
+
 ## self_healing
 
 ### v1 (2026-12-08)
@@ -214,6 +306,15 @@ justified promoting it (Step 10 adds the scores).
 - Variables: `target_app_name` (default ShopFlow).
 - Baseline: measured in the Step 9 integration test (login button "Login" → "Sign in");
   Step 10 adds scores.
+
+### v2 (2026-12-11)
+
+- D94: "$target_app_name, a web shop" becomes "$target_app_name, $target_app_description".
+  The new variable defaults to "a web application"; Settings.target_app_description
+  (APP_TARGET_APP_DESCRIPTION) fills it. Nothing else changed: with "a web shop" the text
+  is v1's, rewrapped.
+- Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
+  scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
 
 ## repo_analysis
 

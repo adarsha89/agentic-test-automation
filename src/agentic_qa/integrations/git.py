@@ -1,14 +1,18 @@
-"""Git (Step 11b, D62): commit the approved, green tests to a DEDICATED local test repo.
+"""Git (Step 11b, D62, D93): commit the approved, green tests. Two targets, one per run:
 
-- the repo is `sandbox/test-repo/` (Settings.test_repo_dir must be inside sandbox/), never
-  the repo that holds this agent's code and prompts
+- automation_repo (D93): when this run wrote approved changes to the automation repo clone
+  (--automation-repo / --repo-tests, apply_repo_changes), the commit is made THERE, on the
+  local branch they were written to. `repo_commit_draft` / `commit_written`
+- test_repo (D62): otherwise, a DEDICATED local test repo, `sandbox/test-repo/`
+  (Settings.test_repo_dir must be inside sandbox/). `commit_draft` / `commit_tests`
+- never the repo that holds this agent's code and prompts
 - `ensure_repo` (code, fixed argv, no network) creates it once: `git init`, a local identity,
   an empty first commit so branches have a base
-- everything after that goes through mcp-server-git (`--repository` confines it to that
-  repo), limited by GIT_TOOLS: branch, checkout, add, commit. No merge, no reset, and the
+- everything after that goes through mcp-server-git (`--repository` confines it to the
+  target repo), limited by GIT_TOOLS: branch, checkout, add, commit. No merge, no reset, and the
   server has no push: publishing stays a human's job
-- `commit_draft` is pure; `commit_tests` re-checks every file's sha256 against the approved
-  draft before writing it (as Step 7's verify_approved does)
+- the drafts are pure; `commit_tests` re-checks every file's sha256 against the approved
+  draft before writing it, `commit_written` before staging it (as Step 7's verify_approved)
 """
 
 import asyncio
@@ -19,7 +23,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from agentic_qa.automation.pages import pages_json
-from agentic_qa.state import CommitDraft, CommitFile, CommitResult, WorkflowState
+from agentic_qa.state import CommitDraft, CommitFile, CommitResult, ExecutionResult, WorkflowState
 from agentic_qa.tools.mcp_client import ToolCaller
 
 BASE_BRANCH = "main"
@@ -49,11 +53,14 @@ def approved_files(state: WorkflowState) -> dict[str, str]:
     return files
 
 
+def _green(run: ExecutionResult | None) -> bool:
+    return run is not None and bool(run.outcomes) and not run.failed
+
+
 def should_commit(state: WorkflowState) -> bool:
     """Only approved scripts whose LAST run was fully green."""
     approved = state.script_approval is not None and state.script_approval.approved
-    run = state.execution
-    return approved and run is not None and bool(run.outcomes) and not run.failed
+    return approved and _green(state.execution)
 
 
 def commit_draft(state: WorkflowState) -> CommitDraft | None:
@@ -70,6 +77,32 @@ def commit_draft(state: WorkflowState) -> CommitDraft | None:
         branch=f"agentic-qa/{state.run_id}",
         message=message,
         files=tuple(CommitFile(path=p, sha256=_sha(c)) for p, c in sorted(files.items())),
+    )
+
+
+def repo_commit_draft(state: WorkflowState) -> CommitDraft | None:
+    """D93: the files apply_repo_changes wrote to the clone (approved, last run green), on
+    the branch they were written to. Nothing written (rejected, failed, off): no commit."""
+    written, changes, run = state.repo_write, state.repo_changes, state.execution
+    approval = state.repo_changes_approval
+    if written is None or changes is None or approval is None or not approval.approved:
+        return None
+    if run is None or not _green(run):
+        return None
+    files = tuple(
+        CommitFile(path=f.path, sha256=f.sha256)
+        for f in sorted(changes.files, key=lambda f: f.path)
+        if f.path in written.files
+    )
+    if not files:
+        return None
+    message = (
+        f"agentic-qa: {state.story_id} tests ({len(files)} files)\n\n"
+        f"Run {state.run_id}: {len(run.outcomes)} passed in run {run.run_number}.\n"
+        f"Approved by {approval.reviewer}."
+    )
+    return CommitDraft(
+        target="automation_repo", branch=written.branch, message=message, files=files
     )
 
 
@@ -123,3 +156,30 @@ async def commit_tests(
     await git.call("git_add", {"repo_path": repo_path, "files": written})
     answer = await git.call("git_commit", {"repo_path": repo_path, "message": draft.message})
     return CommitResult(branch=draft.branch, files=tuple(written), detail=answer[:500])
+
+
+def check_written(repo: Path, draft: CommitDraft) -> list[str]:
+    """D93: every file on disk is byte for byte the approved one, inside the repo."""
+    root = repo.resolve()
+    for f in draft.files:
+        target = repo / f.path
+        if not target.resolve().is_relative_to(root):
+            raise GitIntegrationError(f"{f.path} is outside the automation repo")
+        if target.is_symlink() or not target.is_file():
+            raise GitIntegrationError(f"{f.path} is not the file that was approved")
+        if _sha(target.read_text(encoding="utf-8")) != f.sha256:
+            raise GitIntegrationError(f"{f.path} changed after approval")
+    return [f.path for f in draft.files]
+
+
+async def commit_written(git: ToolCaller, repo: Path, draft: CommitDraft) -> CommitResult:
+    """D93: the approved files are already on the branch's working tree (apply_repo_changes).
+    Checkout that branch (it exists), re-check the bytes, add, commit. No new branch."""
+    repo_path = await asyncio.to_thread(lambda: str(repo.resolve()))
+    await git.call("git_checkout", {"repo_path": repo_path, "branch_name": draft.branch})
+    paths = await asyncio.to_thread(check_written, repo, draft)
+    await git.call("git_add", {"repo_path": repo_path, "files": paths})
+    answer = await git.call("git_commit", {"repo_path": repo_path, "message": draft.message})
+    return CommitResult(
+        target="automation_repo", branch=draft.branch, files=tuple(paths), detail=answer[:500]
+    )

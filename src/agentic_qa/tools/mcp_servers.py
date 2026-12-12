@@ -15,6 +15,12 @@ from mcp import StdioServerParameters
 from agentic_qa.config import PROJECT_ROOT, Settings
 
 MCP_ATLASSIAN = "mcp-atlassian==0.24.8"
+# Installed next to it (uvx --with): authlib, imported by fastmcp's unused OAuth proxy, falls
+# back to the deprecated httpx without it and prints an AuthlibDeprecationWarning on every
+# start. authlib turns its warnings on itself (simplefilter "always"), so PYTHONWARNINGS
+# can't hide it. Checked 2026-12-11: authlib 1.9.11, httpx2 2.18.1.
+HTTPX2 = "httpx2==2.18.1"
+ATLASSIAN_ARGS = ["--with", HTTPX2, MCP_ATLASSIAN]
 MCP_SERVER_GIT = "mcp-server-git==2026.12.5"
 
 # D61: the reader can only read; the writer can only create (and link) issues.
@@ -56,13 +62,13 @@ def _jira_env(s: Settings) -> dict[str, str]:
 
 def jira_reader(s: Settings) -> StdioServerParameters:
     env = {**_jira_env(s), "READ_ONLY_MODE": "true", "ENABLED_TOOLS": ",".join(JIRA_READ_TOOLS)}
-    return StdioServerParameters(command="uvx", args=[MCP_ATLASSIAN], env=env)
+    return StdioServerParameters(command="uvx", args=list(ATLASSIAN_ARGS), env=env)
 
 
 def jira_writer(s: Settings) -> StdioServerParameters:
     """Started ONLY inside file_defects, after a human approved the drafts."""
     env = {**_jira_env(s), "READ_ONLY_MODE": "false", "ENABLED_TOOLS": ",".join(JIRA_WRITE_TOOLS)}
-    return StdioServerParameters(command="uvx", args=[MCP_ATLASSIAN], env=env)
+    return StdioServerParameters(command="uvx", args=list(ATLASSIAN_ARGS), env=env)
 
 
 def confluence_reader(s: Settings) -> StdioServerParameters:
@@ -87,13 +93,14 @@ def confluence_reader(s: Settings) -> StdioServerParameters:
     }
     if s.confluence_spaces:  # the server's own filter; code checks the page's space too
         env["CONFLUENCE_SPACES_FILTER"] = s.confluence_spaces
-    return StdioServerParameters(command="uvx", args=[MCP_ATLASSIAN], env=env)
+    return StdioServerParameters(command="uvx", args=list(ATLASSIAN_ARGS), env=env)
 
 
-def git_server(s: Settings) -> StdioServerParameters:
+def git_server(s: Settings, repo: Path | None = None) -> StdioServerParameters:
+    """repo: the automation repo clone (D93); default the sandbox test repo (D62)."""
     return StdioServerParameters(
         command="uvx",
-        args=[MCP_SERVER_GIT, "--repository", str(s.test_repo_dir)],
+        args=[MCP_SERVER_GIT, "--repository", str(repo or s.test_repo_dir)],
         env=_base_env(),
     )
 

@@ -232,6 +232,12 @@ class ActionStep(Artifact):
     element: Member  # an element of the same page
     op: Literal["click", "fill", "check", "uncheck", "select_option"]
     arg: Member | None = None  # a parameter of the action; required for fill/select_option
+    # select_option only, instead of arg (D96): a fixed option, the label exactly as the
+    # snapshot lists it (`- option "..."`); pages.page_problems checks it is there.
+    # SHOP-20 (2026-12-11): Claude built a fixed sort option into an action on every try.
+    option: str | None = Field(
+        default=None, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$"
+    )
 
 
 class PageAction(Artifact):
@@ -273,6 +279,20 @@ def _member_for(name: str, role: str | None, taken: set[str]) -> str | None:
     return None
 
 
+def _param_fix(page: str, action: "PageAction", arg: str) -> str:
+    """How to fix an arg that is not a parameter: the action with it as a parameter, and the
+    call a spec makes (SHOP-20). Built from the draft's own names."""
+    params = [*action.params, *([arg] if arg not in action.params else [])]
+    fixture = page[0].lower() + page[1:]
+    selects = any(s.op == "select_option" for s in action.steps)
+    value = "'<option label>'" if selects else "'<text>'"
+    call_args = ", ".join(value if p == arg else p for p in params)
+    return (
+        f"Add {arg!r} to params, for example {action.name}({', '.join(params)}), and call "
+        f"{fixture}.{action.name}({call_args}) in the spec, with the value the scenario needs"
+    )
+
+
 def _check_page(
     page: str, elements: Sequence[str], actions: Sequence["PageAction"], *, clash_hint: bool
 ) -> None:
@@ -305,14 +325,42 @@ def _check_page(
         for step in action.steps:
             if step.element not in elements:
                 raise ValueError(f"{where}: unknown element {step.element!r}")
-            needs_arg = step.op in {"fill", "select_option"}
+            selects = step.op == "select_option"
+            if step.option is not None and not selects:
+                raise ValueError(
+                    f"{where}: {step.op} takes no option; only select_option picks a fixed option"
+                )
+            if selects and step.option is not None and step.arg is not None:
+                raise ValueError(f"{where}: select_option takes an arg or an option, not both")
+            needs_arg = step.op == "fill" or (selects and step.option is None)
             if needs_arg and step.arg is None:
-                raise ValueError(f"{where}: {step.op} needs an arg")
-            if not needs_arg and step.arg is not None:
+                either = (
+                    "an option, the label exactly as the snapshot lists it, or an arg, the name "
+                    "of one of the action's params"
+                    if selects
+                    else "an arg, the name of one of the action's params"
+                )
+                raise ValueError(
+                    f"{where}: {step.op} needs {either}. {_param_fix(page, action, 'value')}"
+                )
+            if not needs_arg and step.arg is not None and not selects:
                 raise ValueError(f"{where}: {step.op} takes no arg")
             if step.arg is not None:
                 if step.arg not in action.params:
-                    raise ValueError(f"{where}: {step.arg!r} is not a parameter")
+                    # SHOP-20 (2026-12-11): an action meant to pick a fixed option used an arg
+                    # it never listed in params, on both attempts; the bare "is not a
+                    # parameter" said what was wrong but not how to fix it
+                    fixed = (
+                        " To pick a fixed option instead, replace arg with option and the "
+                        "label exactly as the snapshot lists it."
+                        if selects
+                        else ""
+                    )
+                    raise ValueError(
+                        f"{where}: {step.arg!r} is not a parameter. An arg must be one of the "
+                        f"action's params, and the spec passes the value.{fixed} "
+                        f"{_param_fix(page, action, step.arg)}"
+                    )
                 used.add(step.arg)
         if unused := [p for p in action.params if p not in used]:
             raise ValueError(f"{where}: unused parameters: {', '.join(unused)}")
@@ -594,6 +642,7 @@ class TestOutcome(Artifact):
     trace: str | None = None
     screenshot: str | None = None
     error_context: str | None = None  # ARIA snapshot at failure: Step 8/9 evidence
+    failure_url: str | None = None  # page.url() at the failure (e2e/fixtures.ts, D86)
 
 
 class ExecutionResult(Artifact):
@@ -751,32 +800,6 @@ class FiledDefect(Artifact):
     linked_to: str | None = None
 
 
-class CommitFile(Artifact):
-    path: str = Field(pattern=r"^[a-z0-9-]+(/[a-z0-9.-]+)+$")  # inside the story folder
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
-class CommitDraft(Artifact):
-    """One commit of the approved specs + page objects into the test repo (D62)."""
-
-    branch: str = Field(pattern=r"^agentic-qa/[0-9a-f]{32}$")
-    message: str = Field(min_length=1, max_length=500)
-    files: tuple[CommitFile, ...] = Field(min_length=1)
-
-
-class CommitResult(Artifact):
-    branch: str
-    files: tuple[str, ...]
-    detail: str = Field(max_length=500)  # the server's answer to git_commit
-
-
-# ---- automation repo analysis (cloned repo -> inventory + RAG -> reviewed change plan) ------
-
-RepoKind = Literal["framework_only", "has_tests"]
-ChangeAction = Literal["reuse", "extend", "create"]
-ChangeKind = Literal["page_object", "fixture", "spec", "helper"]
-
-
 def _inside_repo(path: str) -> str:
     if ".." in path.split("/"):
         raise ValueError(f"{path!r} leaves the repo: use a path inside it, without '..'")
@@ -789,6 +812,40 @@ RepoPath = Annotated[
     StringConstraints(pattern=r"^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]{0,199}$"),
     AfterValidator(_inside_repo),
 ]
+
+# D93: where --commit commits. automation_repo when this run wrote approved changes to the
+# clone (--automation-repo / --repo-tests), else the dedicated sandbox test repo (D62).
+CommitTarget = Literal["automation_repo", "test_repo"]
+
+
+class CommitFile(Artifact):
+    path: RepoPath  # test_repo: inside the story folder; automation_repo: a repo path
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CommitDraft(Artifact):
+    """One commit, after its own approval. test_repo (D62): the approved specs + page objects
+    on a new branch of sandbox/test-repo. automation_repo (D93): the files apply_repo_changes
+    wrote, on the clone's branch they were written to. Never pushed."""
+
+    target: CommitTarget = "test_repo"
+    branch: str = Field(pattern=r"^agentic-qa/(?:[0-9a-f]{32}|[a-z0-9-]{1,40}-[0-9a-f]{8})$")
+    message: str = Field(min_length=1, max_length=500)
+    files: tuple[CommitFile, ...] = Field(min_length=1)
+
+
+class CommitResult(Artifact):
+    target: CommitTarget = "test_repo"
+    branch: str
+    files: tuple[str, ...]
+    detail: str = Field(max_length=500)  # the server's answer to git_commit
+
+
+# ---- automation repo analysis (cloned repo -> inventory + RAG -> reviewed change plan) ------
+
+RepoKind = Literal["framework_only", "has_tests"]
+ChangeAction = Literal["reuse", "extend", "create"]
+ChangeKind = Literal["page_object", "fixture", "spec", "helper"]
 
 
 class RepoPageObject(Artifact):
@@ -876,7 +933,7 @@ class ChangePlan(Artifact):
     conventions: str
 
 
-# ---- writing the approved changes into the clone (repo_write; never committed or pushed) ---
+# ---- writing the approved changes into the clone (repo_write; committed only by --commit) --
 
 RepoWriteAction = Literal["extend", "create"]
 MAX_REPO_FILE_CHARS = 60_000
@@ -917,10 +974,36 @@ class RepoChanges(Artifact):
 
 
 class RepoWriteResult(Artifact):
-    """Written to the clone's working tree on a new local branch. No commit, no push."""
+    """Written to the clone's working tree on a new local branch. Committed only by --commit
+    after its own approval (D93); never pushed."""
 
     branch: str
     files: tuple[str, ...]
+
+
+# ---- the automation repo's own tests, run in a sandbox copy (--repo-tests, D87-D89) -----
+
+
+class RepoTest(Artifact):
+    """One selected test of the team's repo, as `playwright test --list` showed it."""
+
+    __test__ = False
+    file: str  # relative to the repo's testDir: ui/shopflow/login.spec.ts
+    title: str  # describe > … > title
+    tags: tuple[str, ...] = ()
+    test_id: str = Field(pattern=r"^[a-z0-9-]{1,64}$")  # healing folders use it
+
+
+class RepoSuite(Artifact):
+    """What a human approves: the repo commit, the tests, and every copied file's sha256.
+    The copy is sandbox/repo_runs/<run_id>/; execution re-checks the manifest (D30)."""
+
+    repo_url: str
+    repo_commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    project: str  # the repo's Playwright project that runs (chromium)
+    tests: tuple[RepoTest, ...] = Field(min_length=1)
+    manifest: dict[str, str]  # copy-relative path -> sha256
+    healed: tuple[str, ...] = ()  # page files an approved heal rewrote (-> the clone, D91)
 
 
 class ApprovalDecision(Artifact):  # what a human sends to resume
@@ -960,6 +1043,9 @@ class WorkflowState(BaseModel):
     run_id: str
     story_id: str
     story: str
+    # "execution": the run started at the execution node (--execute); the page before a
+    # failure then comes from the snapshot store (D85), not the run's exploration snapshots
+    entry: Literal["story", "execution"] = "story"
     requirement: RequirementSpec | None = None
     clarifications: tuple[Clarification, ...] = ()
     clarification_rounds: int = 0
@@ -975,6 +1061,7 @@ class WorkflowState(BaseModel):
     repo_write: RepoWriteResult | None = None
     scripts: tuple[GeneratedScript, ...] = ()
     pages: tuple[GeneratedPage, ...] = ()  # page objects the scripts use (approved with them)
+    repo_suite: RepoSuite | None = None  # --repo-tests: the team repo's tests instead
     script_approval: ApprovalDecision | None = None
     execution: ExecutionResult | None = None
     diagnoses: tuple[FailureDiagnosis, ...] = ()
@@ -1029,6 +1116,8 @@ STATE_TYPES: tuple[type[BaseModel], ...] = (
     RepoFileChange,
     RepoChanges,
     RepoWriteResult,
+    RepoTest,
+    RepoSuite,
     ScriptDraft,
     Locator,
     LocatorSpec,

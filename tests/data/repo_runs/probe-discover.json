@@ -1,0 +1,483 @@
+{
+  "config": {
+    "argv": [
+      "/opt/homebrew/Cellar/node/26.10.0_1/bin/node",
+      "<run>/node_modules/.bin/playwright",
+      "test",
+      "ui/shopflow/login.spec.ts",
+      "--project=chromium",
+      "--grep=(logs in with valid credentials and lands on the products page)",
+      "--workers=1",
+      "--retries=0",
+      "--reporter=json",
+      "--output=<run>/test-results"
+    ],
+    "configFile": "<run>/playwright.config.ts",
+    "rootDir": "<run>/tests",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": true,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "setup_chromium",
+        "name": "setup_chromium",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "setup/shared-browser.setup.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "teardown_chromium",
+        "name": "teardown_chromium",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "setup/shared-browser.teardown.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "setup_firefox",
+        "name": "setup_firefox",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "setup/shared-browser.setup.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "teardown_firefox",
+        "name": "teardown_firefox",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "setup/shared-browser.teardown.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "setup_webkit",
+        "name": "setup_webkit",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "setup/shared-browser.setup.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "teardown_webkit",
+        "name": "teardown_webkit",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "setup/shared-browser.teardown.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "chromium",
+        "name": "chromium",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "ui/**/*.spec.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "firefox",
+        "name": "firefox",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "ui/**/*.spec.ts"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "webkit",
+        "name": "webkit",
+        "testDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": [
+          "ui/**/*.spec.ts"
+        ],
+        "timeout": 30000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "<run>/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "chromium",
+        "testDir": "<run>/tests",
+        "snapshotDir": "<run>/tests",
+        "testIgnore": [],
+        "testMatch": "ui/**/*.spec.ts",
+        "timeout": 30000,
+        "use": {
+          "baseURL": "http://127.0.0.1:52207",
+          "trace": "retain-on-failure",
+          "video": "retain-on-failure",
+          "screenshot": "only-on-failure",
+          "headless": true,
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.6 Safari/537.36",
+          "viewport": {
+            "width": 1280,
+            "height": 720
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium"
+        },
+        "dependencies": [
+          "setup_chromium"
+        ],
+        "ignoreSnapshots": false,
+        "__projectId": "chromium"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "json"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.2",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "setup/shared-browser.setup.ts",
+      "file": "setup/shared-browser.setup.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "starts the shared browser for every UI project on this engine",
+          "ok": true,
+          "tags": [
+            "p3",
+            "framework",
+            "setup-shared-browser"
+          ],
+          "tests": [
+            {
+              "timeout": 75000,
+              "annotations": [
+                {
+                  "type": "shared-browser",
+                  "description": "projects=chromium engine=chromium version=159.0.8154.6 serverPid=39607 browserPid=39608 headless=true"
+                }
+              ],
+              "expectedStatus": "passed",
+              "projectId": "setup_chromium",
+              "projectName": "setup_chromium",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 538,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "[INFO] Entered browser setup for chromium\n"
+                    },
+                    {
+                      "text": "[INFO] [shared-browser] chromium: started chromium 159.0.8154.6 (server pid 39607, browser pid 39608, headless=true) for projects chromium\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T07:27:43.779Z",
+                  "annotations": [
+                    {
+                      "type": "shared-browser",
+                      "description": "projects=chromium engine=chromium version=159.0.8154.6 serverPid=39607 browserPid=39608 headless=true"
+                    }
+                  ],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "d25629418bdafe411146-3e5637e35ed9a71e8e28",
+          "file": "setup/shared-browser.setup.ts",
+          "line": 21,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "setup/shared-browser.teardown.ts",
+      "file": "setup/shared-browser.teardown.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "stops the shared browser after every UI project on this engine",
+          "ok": true,
+          "tags": [
+            "p3",
+            "framework",
+            "teardown-shared-browser"
+          ],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "teardown_chromium",
+              "projectName": "teardown_chromium",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 32,
+                  "errors": [],
+                  "stdout": [
+                    {
+                      "text": "[INFO] Entered browser teardown for chromium\n"
+                    },
+                    {
+                      "text": "[INFO] [shared-browser] chromium: stopped server (pid 39607), 1 workers attached\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T07:27:50.662Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "32bb30e9a199ac26c833-cbf37e18bfb1b1f007f2",
+          "file": "setup/shared-browser.teardown.ts",
+          "line": 17,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "ui/shopflow/login.spec.ts",
+      "file": "ui/shopflow/login.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "ShopFlow login",
+          "file": "ui/shopflow/login.spec.ts",
+          "line": 7,
+          "column": 6,
+          "specs": [
+            {
+              "title": "logs in with valid credentials and lands on the products page",
+              "ok": false,
+              "tags": [
+                "p0",
+                "smoke",
+                "mutation-target",
+                "login-valid-credentials"
+              ],
+              "tests": [
+                {
+                  "timeout": 30000,
+                  "annotations": [
+                    {
+                      "type": "failure-url",
+                      "description": "http://127.0.0.1:52207/login"
+                    },
+                    {
+                      "type": "heal-probe",
+                      "description": "{\"found\":[],\"counts\":{}}"
+                    }
+                  ],
+                  "expectedStatus": "passed",
+                  "projectId": "chromium",
+                  "projectName": "chromium",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 5410,
+                      "error": {
+                        "message": "TimeoutError: locator.click: Timeout 5000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('button', { name: 'Login' })\u001b[22m\n",
+                        "stack": "TimeoutError: locator.click: Timeout 5000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('button', { name: 'Login' })\u001b[22m\n\n    at LoginPage.login (<run>/pages/shopflow/login.page.ts:30:28)\n    at <run>/tests/ui/shopflow/login.spec.ts:16:7",
+                        "location": {
+                          "file": "<run>/pages/shopflow/login.page.ts",
+                          "column": 28,
+                          "line": 30
+                        },
+                        "snippet": "   at ../pages/shopflow/login.page.ts:30\n\n  28 |     await this.usernameInput.fill(username);\n  29 |     await this.passwordInput.fill(password);\n> 30 |     await this.loginButton.click();\n     |                            ^\n  31 |   }\n  32 |\n  33 |   async getErrorText(): Promise<string | null> {"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "<run>/pages/shopflow/login.page.ts",
+                            "column": 28,
+                            "line": 30
+                          },
+                          "message": "TimeoutError: locator.click: Timeout 5000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('button', { name: 'Login' })\u001b[22m\n\n\n   at ../pages/shopflow/login.page.ts:30\n\n  28 |     await this.usernameInput.fill(username);\n  29 |     await this.passwordInput.fill(password);\n> 30 |     await this.loginButton.click();\n     |                            ^\n  31 |   }\n  32 |\n  33 |   async getErrorText(): Promise<string | null> {\n    at LoginPage.login (<run>/pages/shopflow/login.page.ts:30:28)\n    at <run>/tests/ui/shopflow/login.spec.ts:16:7"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-11T07:27:44.760Z",
+                      "annotations": [
+                        {
+                          "type": "failure-url",
+                          "description": "http://127.0.0.1:52207/login"
+                        },
+                        {
+                          "type": "heal-probe",
+                          "description": "{\"found\":[],\"counts\":{}}"
+                        }
+                      ],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "<run>/test-results/ui-shopflow-login-ShopFlow-a23f5--lands-on-the-products-page-chromium/test-failed-1.png"
+                        },
+                        {
+                          "name": "video",
+                          "contentType": "video/webm",
+                          "path": "<run>/test-results/ui-shopflow-login-ShopFlow-a23f5--lands-on-the-products-page-chromium/video.webm"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "<run>/test-results/ui-shopflow-login-ShopFlow-a23f5--lands-on-the-products-page-chromium/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "<run>/test-results/ui-shopflow-login-ShopFlow-a23f5--lands-on-the-products-page-chromium/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "<run>/pages/shopflow/login.page.ts",
+                        "column": 28,
+                        "line": 30
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "5f653fa19928acd020c8-a816a0b9dd87555ea1a7",
+              "file": "ui/shopflow/login.spec.ts",
+              "line": 8,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-11T07:27:43.245Z",
+    "duration": 7480.522,
+    "expected": 2,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}

@@ -3,11 +3,13 @@
     build_changes(...)  -> RepoChanges        # hashes + unified diff, for the gate
     apply_changes(...)  -> RepoWriteResult    # after approval: re-check, branch, write
 
-Nothing is committed or pushed: the person reviews `git -C automation_repo diff`, commits
-and pushes. Before writing, every check that held when the diff was drawn is made again
-(HEAD is the pinned commit, the tree is clean, each extended file is byte for byte the one
-diffed, no created file exists, each approved content still has its hash), so what lands on
-disk is exactly what was approved.
+Nothing is committed here: --commit does that after its own approval (D93), otherwise the
+person reviews `git -C automation_repo diff` and commits. Nothing is ever pushed.
+
+Before writing, every check that held when the diff was drawn is made again (HEAD is
+the pinned commit, the tree is clean, each extended file is byte for byte the one diffed, no
+created file exists, each approved content still has its hash), so what lands on disk is
+exactly what was approved.
 """
 
 import difflib

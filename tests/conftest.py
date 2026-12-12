@@ -23,6 +23,7 @@ from agentic_qa.config import PROJECT_ROOT, SANDBOX_ROOT, Settings, get_settings
 _PROJECT_PREFIXES = (
     "APP_",
     "USE_OLLAMA_MODEL",  # read without the APP_ prefix too
+    "USE_CLAUDE_CLI_MODEL",  # read without the APP_ prefix too (D95)
     "SHOPFLOW_",
     "PLAYWRIGHT_",
     "E2E_",
@@ -52,7 +53,12 @@ def sandbox_settings() -> Iterator[Settings]:
     root = SANDBOX_ROOT / "pytest" / uuid.uuid4().hex[:12]
     root.mkdir(parents=True)
     try:
-        yield Settings(sandbox_dir=root, demo_password=SecretStr("s3cret-demo"))
+        yield Settings(
+            sandbox_dir=root,
+            snapshots_dir=root / "_snapshots",  # never the real store; "_" is no run id
+            repo_runs_dir=root / "_repo_runs",
+            demo_password=SecretStr("s3cret-demo"),
+        )
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
