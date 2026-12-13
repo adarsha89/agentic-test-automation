@@ -5,16 +5,22 @@ Checked on Claude Code 2.1.345 (2026-12-11): `--output-format json` prints one J
 with `result` (the answer text), `is_error`, `usage` (input / output / cache tokens) and, with
 `--json-schema`, `structured_output` (the answer as a parsed object).
 
-The CLI is an agent with its own tools. Here it must only answer: `--tools ""` (no tools),
-`--no-session-persistence` (nothing saved), our system prompt replaces its own, and it runs in
-an empty temporary folder, so it reads no project instructions (CLAUDE.md, AGENTS.md).
+The CLI is an agent with its own tools. Here it must only answer: `--tools ""` (no built-in
+tools), `--strict-mcp-config` (no MCP servers: we pass no --mcp-config),
+`--disable-slash-commands` (no skills), `--no-session-persistence` (nothing saved), our system
+prompt replaces its own, and it runs in an empty temporary folder, so it reads no project
+instructions (CLAUDE.md, AGENTS.md).
 
-Never for a tool-calling agent (the Automation Agent's explore step): the CLI runs its own loop
-and returns text, so LangChain would never see a tool call. llm.get_chat_model(tools=True)
-keeps the API model there.
+ANTHROPIC_API_KEY is removed from the CLI's environment: with the key, `claude -p` bills the API
+account instead of using the Claude Code login.
+
+This model never calls tools: the CLI runs its own loop and returns text, so LangChain would
+never see a tool call. The Automation Agent's explore step uses the CLI another way, with our
+browser tools as an MCP server: agents/explore_cli.py (D97).
 """
 
 import json
+import os
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -28,11 +34,19 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, ValidationError
 
+from agentic_qa.config import Settings
+
 MAX_ERROR_CHARS = 500  # of the CLI's stderr / error text, in the raised error
 
 
 class ClaudeCLIError(RuntimeError):
     """The CLI failed: not installed, not logged in, timed out, or answered with an error."""
+
+
+def cli_env() -> dict[str, str]:
+    """Our environment without the API key, so the CLI uses its own login. A copy: this
+    process keeps the key."""
+    return {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
 
 
 def transcript(messages: Sequence[BaseMessage]) -> tuple[str, str]:
@@ -45,7 +59,7 @@ def transcript(messages: Sequence[BaseMessage]) -> tuple[str, str]:
     return system, "\n\n".join(f"[{m.type}]\n{m.text}" for m in rest)
 
 
-def _usage(data: dict[str, Any]) -> UsageMetadata | None:
+def usage_of(data: dict[str, Any]) -> UsageMetadata | None:
     u = data.get("usage")
     if not isinstance(u, dict):
         return None
@@ -59,6 +73,13 @@ def _usage(data: dict[str, Any]) -> UsageMetadata | None:
         total_tokens=fresh + read + created + output,
         input_token_details={"cache_read": read, "cache_creation": created},
     )
+
+
+def cli_model(settings: Settings, agent: str) -> str | None:
+    """The --model to ask for; None = the CLI's own default, when the agent's configured model
+    is not a Claude model."""
+    provider, name = settings.model_for(agent)
+    return name if provider == "anthropic" else None
 
 
 class ClaudeCLIChatModel(BaseChatModel):
@@ -77,6 +98,9 @@ class ClaudeCLIChatModel(BaseChatModel):
     def _argv(self, system: str, json_schema: str | None) -> list[str]:
         argv = [self.command, "-p", "--output-format", "json", "--tools", ""]
         argv += ["--no-session-persistence"]
+        # --tools "" drops only the built-in tools: these drop the user's MCP servers and skills,
+        # whose descriptions would be sent (and paid for) with every call
+        argv += ["--strict-mcp-config", "--disable-slash-commands"]
         if self.model:
             argv += ["--model", self.model]
         if system:
@@ -103,6 +127,7 @@ class ClaudeCLIChatModel(BaseChatModel):
                     text=True,
                     timeout=self.timeout_s,
                     cwd=empty,
+                    env=cli_env(),
                     check=False,
                 )
         except FileNotFoundError as exc:
@@ -121,7 +146,7 @@ class ClaudeCLIChatModel(BaseChatModel):
             raise ClaudeCLIError(f"`{self.command} -p` answered with an error: {why[:500]}")
         message = AIMessage(
             content=str(data.get("result") or ""),
-            usage_metadata=_usage(data),
+            usage_metadata=usage_of(data),
             response_metadata={
                 "model_name": self.model or "",
                 "structured_output": data.get("structured_output"),

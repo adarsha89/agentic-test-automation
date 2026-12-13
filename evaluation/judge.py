@@ -1,21 +1,32 @@
 """The DeepEval judge and the metrics, in one place (versions recorded in the CHANGELOG)."""
 
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from deepeval.evaluate.local_store import write_test_run
+from deepeval.evaluate.utils import create_metric_data
 from deepeval.metrics import GEval, PromptAlignmentMetric
 from deepeval.metrics.base_metric import BaseMetric
 from deepeval.models import OllamaModel
 from deepeval.test_case import LLMTestCase, SingleTurnParams
+from deepeval.test_case.api import create_api_test_case
+from deepeval.test_run.api import LLMApiTestCase
+from deepeval.test_run.test_run import TestRun
 
 from agentic_qa.config import Settings
 from evaluation.conftest import JUDGE_MODEL
 
 THRESHOLD = 0.7  # D56: every LLM-judged metric; below it the evaluation fails
 RESULTS = Path(__file__).parent / "results"
-_RECORDED: list[dict[str, Any]] = []
+# One test_run_<time>.json per execution, in DeepEval's own format (git-ignored).
+# Aggregate them: scripts/generate_aggregate_eval_html_report.sh
+EVAL_RESULTS = Path(__file__).parent.parent / "eval-results"
+_RECORDED: list[dict[str, Any]] = []  # one row per metric, for latest.json
+_CASES: list[LLMApiTestCase] = []  # one per measure() call, for eval-results/
+_STARTED = time.monotonic()
 
 
 def measure(
@@ -23,29 +34,71 @@ def measure(
     case: LLMTestCase,
     gated: list[BaseMetric],
     reported: list[BaseMetric] | None = None,
+    *,
+    control: bool = False,
 ) -> list[str]:
     """Score every metric (none is skipped because another failed), record score + reason
     for the report, and return the GATED failures. The test asserts the list is empty.
-    `reported` metrics are recorded only (D58: PromptAlignmentMetric judged by
-    mistral-small:22b gave reasons that were wrong, 2026-12-08)."""
+    `reported` metrics are recorded only; none is today (PromptAlignmentMetric is gated since
+    D100, 2026-12-12). A metric that could not be measured is always a failure: it evaluated
+    nothing.
+
+    `control`: a wrong answer the judge must reject. The case passes when a metric fails."""
     failed: list[str] = []
+    saved = create_api_test_case(case)
+    saved.name = case_id
+    saved.metrics_data = []
     for metric in [*gated, *(reported or [])]:
-        metric.measure(case)
+        is_gated = any(metric is g for g in gated)
+        error: str | None = None
+        try:
+            metric.measure(case)
+        except Exception as exc:  # recorded and failed below; the other metrics still run
+            error = f"{type(exc).__name__}: {exc}"
+            metric.error = error
         score = float(metric.score or 0.0)
         name = getattr(metric, "name", None) or type(metric).__name__
         _RECORDED.append(
             {
                 "case": case_id,
                 "metric": name,
-                "score": round(score, 3),
-                "gated": metric in gated,
+                "score": None if error else round(score, 3),
+                "gated": is_gated,
+                "control": control,
                 "reason": metric.reason,
+                "error": error,
             }
         )
-        print(f"\n{case_id} {name}: {score:.2f} {metric.reason}")
-        if score < THRESHOLD and metric in gated:
+        data = create_metric_data(metric)
+        data.success = error is None and score >= THRESHOLD
+        # DeepEval's word for "never decides pass or fail"
+        data.flaky = error is None and (control or not is_gated)
+        saved.metrics_data.append(data)
+        print(f"\n{case_id} {name}: {error or f'{score:.2f} {metric.reason}'}")
+        if error:
+            failed.append(f"{name}: not measured: {error}")
+        elif not data.success and is_gated:
             failed.append(f"{name}={score:.2f}: {metric.reason}")
+    errored = any(m.error for m in saved.metrics_data)
+    saved.success = (bool(failed) and not errored) if control else not failed
+    _CASES.append(saved)
     return failed
+
+
+def failed_cases() -> list[str]:
+    """Cases that must fail the execution, whatever the test did with measure()'s answer."""
+    return [c.name for c in _CASES if not c.success]
+
+
+def save_test_run() -> Path | None:
+    """eval-results/test_run_<time>.json: this execution's cases, never overwritten."""
+    if not _CASES:
+        return None
+    run = TestRun(testCases=list(_CASES), runDuration=time.monotonic() - _STARTED)
+    run.sort_test_cases()
+    run.construct_metrics_scores()
+    run.calculate_test_passes_and_fails()
+    return write_test_run(EVAL_RESULTS, run)
 
 
 def write_report(judge_model: str) -> Path | None:

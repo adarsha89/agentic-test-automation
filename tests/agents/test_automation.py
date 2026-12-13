@@ -19,12 +19,14 @@ from pydantic import HttpUrl, ValidationError
 from agentic_qa.agents.automation import (
     MAX_SCHEMA_ERRORS,
     AutomationAgentError,
+    Explored,
     collect,
     first_tool_call_only,
     latest_per_page,
     make_automation_node,
     schema_error_text,
     to_scripts,
+    write_message,
 )
 from agentic_qa.automation.gate import PASSED, GateResult
 from agentic_qa.config import Settings
@@ -42,6 +44,7 @@ from agentic_qa.state import (
     Scenario,
     ScriptDraft,
     TestPlan,
+    ToolCall,
     WorkflowState,
 )
 from tests.data.generated_specs import (
@@ -508,6 +511,43 @@ def test_collect_keeps_only_successful_snapshots() -> None:
     assert calls[2].result_excerpt == "blocked: x"
 
 
+async def test_the_steps_exploration_did_reach_the_writer(sandbox_settings: Settings) -> None:
+    async def explorer(_: TestPlan) -> Explored:
+        url = "http://127.0.0.1:8000/login"
+        ran = f"### Ran Playwright code\n```js\nawait page.goto('{url}');\n```"
+        failed = "### Ran Playwright code\n```js\nawait page.getByText('x').click();\n```"
+        pages, calls = collect(
+            [
+                tool_turn("browser_navigate", {"url": url}, "a"),
+                ToolMessage(
+                    f"{ran}\n### Page\n- Page URL: {url}",
+                    tool_call_id="a",
+                    name="browser_navigate",
+                ),
+                tool_turn("browser_click", {"target": "e1"}, "b"),
+                ToolMessage(failed, tool_call_id="b", name="browser_click", status="error"),
+                tool_turn("browser_snapshot", {}, "c"),
+                ToolMessage(LOGIN_PAGE, tool_call_id="c", name="browser_snapshot"),
+            ]
+        )
+        return pages, calls, [], None
+
+    model = fake_model(script_call(DRAFT))
+    node = make_automation_node(
+        model,
+        EXPLORE,
+        WRITE,
+        settings=sandbox_settings,
+        tools_factory=FakeBrowser(),
+        gate=ScriptedGate(PASSED),
+        ollama=True,
+        explorer=explorer,
+    )
+    update = await node(STATE)
+    assert "<steps>\n/login: goto('/login')\n</steps>" in _text(model.calls[0][1])
+    assert " steps=1 " in update["events"][0].detail
+
+
 async def test_the_write_message_shows_paths_not_the_origin(sandbox_settings: Settings) -> None:
     # tests/data/snapshots were recorded from a ShopFlow on port 8765
     settings = sandbox_settings.model_copy(
@@ -518,6 +558,37 @@ async def test_the_write_message_shows_paths_not_the_origin(sandbox_settings: Se
     write = _text(model.calls[-1][1])
     assert "http://127.0.0.1:8765" not in write
     assert "Page URL: /login" in write
+
+
+def test_checks_go_into_the_write_message_only_when_there_are_any() -> None:
+    assert "<checks>" not in write_message(PLAN, [LOGIN_PAGE])
+    fact = '/: "Sort by" (combobox) has value "name_desc"'
+    message = write_message(PLAN, [LOGIN_PAGE], "<knowledge>k</knowledge>", [fact], ["step"])
+    assert "<steps>\nstep\n</steps>\n\n<checks>" in message
+    assert f"<checks>\n{fact}\n</checks>\n\n<knowledge>" in message
+
+
+async def test_a_verify_call_reaches_the_writer(sandbox_settings: Settings) -> None:
+    async def explorer(_: TestPlan) -> Explored:
+        args = {"type": "combobox", "element": "Size", "target": "e3", "value": "Medium"}
+        answer = '### Error\nExpected value "Medium", but got "m"'
+        call = ToolCall(name="browser_verify_value", args=json.dumps(args), result_excerpt=answer)
+        return [LOGIN_PAGE], [call], [], None
+
+    model = fake_model(script_call(DRAFT))
+    node = make_automation_node(
+        model,
+        EXPLORE,
+        WRITE,
+        settings=sandbox_settings,
+        tools_factory=FakeBrowser(),
+        gate=ScriptedGate(PASSED),
+        ollama=True,
+        explorer=explorer,
+    )
+    update = await node(STATE)
+    assert '"Size" (combobox) has value "m", not "Medium"' in _text(model.calls[0][1])
+    assert " checks=1 " in update["events"][0].detail
 
 
 # ---- schema errors name the rejected value (KAN-27: the role list hid it) ----------------

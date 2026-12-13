@@ -612,6 +612,7 @@ class ToolCall(Artifact):
     name: str
     args: str  # JSON as the model sent it: the placeholder, never the password
     result_excerpt: str = Field(max_length=500)
+    code: str = Field(default="", max_length=4000)  # the Playwright code it ran (D102)
 
 
 class GeneratedScript(Artifact):
@@ -685,13 +686,21 @@ class FailureDiagnosis(Artifact):
     # Set by code when the page proves a heal can't be right (analysis.guard.role_guard).
     # The category stays the model's judgement; healing is a code decision.
     heal_blocked: str | None = None
+    # D99: the corrected assertion, when the snapshot at the failure proves that the page
+    # shows the expected state (healing.assertions). Found by code, never by the model.
+    assertion_fix: str | None = None
 
     @property
     def healable(self) -> bool:
+        if self.assertion_fix is not None:
+            return True
         return self.category in HEALABLE and self.heal_blocked is None
 
     def may_heal(self, min_confidence: float) -> bool:
-        """D40: the router's (and the healer's) predicate. Code, never the model."""
+        """D40: the router's (and the healer's) predicate. Code, never the model. An
+        assertion fix is proven by the snapshot, so the model's confidence doesn't count."""
+        if self.assertion_fix is not None:
+            return True
         return self.healable and self.grounded and self.confidence >= min_confidence
 
 
@@ -728,6 +737,21 @@ class HealingPatch(Artifact):
     criterion_ids: tuple[str, ...] = ()
     confidence: float = Field(ge=0.0, le=1.0)
     rationale: str
+
+
+class AssertionPatch(Artifact):
+    """One verified assertion repair (D99): statements of ONE spec, each proven by the page
+    snapshot at its failure, and the patched copy passed the gate and the test."""
+
+    test_id: str
+    spec_path: str
+    old: tuple[str, ...] = Field(min_length=1)  # the statements, in the order they failed
+    new: tuple[str, ...] = Field(min_length=1)
+    proof: tuple[str, ...] = Field(min_length=1)  # what the snapshot shows, one per statement
+    old_code: str  # the approved spec: apply_heal refuses if it changed
+    new_code: str
+    diff: str
+    criterion_ids: tuple[str, ...] = ()
 
 
 HealStage = Literal[
@@ -1066,6 +1090,7 @@ class WorkflowState(BaseModel):
     execution: ExecutionResult | None = None
     diagnoses: tuple[FailureDiagnosis, ...] = ()
     patches: tuple[HealingPatch, ...] = ()
+    assertion_patches: tuple[AssertionPatch, ...] = ()  # D99
     heal_failures: tuple[HealFailure, ...] = ()
     heal_approval: ApprovalDecision | None = None
     heal_rounds: int = 0
@@ -1135,6 +1160,7 @@ STATE_TYPES: tuple[type[BaseModel], ...] = (
     FailureDiagnosis,
     ElementChoice,
     HealingPatch,
+    AssertionPatch,
     HealFailure,
     QualityReport,
     SeedFact,

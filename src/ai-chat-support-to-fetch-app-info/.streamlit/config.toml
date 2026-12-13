@@ -1,0 +1,6 @@
+# Read because it sits next to app.py, whatever folder you start Streamlit from.
+[server]
+address = "127.0.0.1" # this app has no login: never listen on the network
+
+[browser]
+gatherUsageStats = false

@@ -43,6 +43,7 @@ class AriaNode:
     text: str = ""  # inline text after the colon
     ref: str = ""  # [ref=e10] in MCP snapshots, "" in error-context.md
     placeholder: str = ""
+    selected: bool = False  # [selected]: the chosen option of a select
     depth: int = 0
     parent: int | None = None
     # named container ancestors, outermost first: (("navigation", "Main"), ("link", "Cart 1"))
@@ -89,6 +90,7 @@ def parse(text: str) -> list[AriaNode]:
                 "text": _unquote(m["text"] or ""),
                 "ref": ref.group(1) if ref else "",
                 "placeholder": "",
+                "selected": "[selected]" in (m["attrs"] or ""),
                 "depth": depth,
                 "parent": parent,
             }
@@ -111,6 +113,7 @@ def parse(text: str) -> list[AriaNode]:
                 text=str(r["text"]),
                 ref=str(r["ref"]),
                 placeholder=str(r["placeholder"]),
+                selected=r["selected"] is True,
                 depth=int(str(r["depth"])),
                 parent=r["parent"] if isinstance(r["parent"], int) else None,
                 path=tuple(reversed(path)),

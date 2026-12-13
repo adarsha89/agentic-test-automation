@@ -131,6 +131,18 @@ justified promoting it (Step 10 adds the scores).
 - Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
   scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
 
+### v5 (2026-12-12)
+
+- D101: the five Playwright MCP `testing` tools. `browser_verify_value` for what a dropdown or
+  field holds after an action (a snapshot shows an option's label, not its value); the other
+  checks only for what a snapshot does not settle; `browser_generate_locator` only for an
+  element with no name or text. Never repeat a check with another value.
+- Hypothesis: no more guessed option values (SHOP-11 SC-6).
+- Seen on 2026-12-12 (Claude through the CLI, one SC-6-style scenario, two runs): the code had
+  `toHaveValue('name_desc')` and `('price_asc')` at the first attempt; both values were verified
+  in the second run (the first hit the old limit of 12 model calls). Not measured with an
+  Ollama model or on a whole story.
+
 ## automation_write
 
 ### v1 (2026-12-08)
@@ -262,6 +274,33 @@ justified promoting it (Step 10 adds the scores).
   example stays app-neutral (D94).
 - Hypothesis: select actions pass on the first attempt; nothing else changes. Not measured.
 
+### automation_write v10 / automation_write_hosted v7 (2026-12-12)
+
+- SHOP-11 (Claude, hosted v6, run 339f8fc7): SC-1 and SC-7 called `toHaveText([...])` on the
+  "Sort by" combobox. A list needs one element per text and the combobox is one element, so
+  the check could never pass although the page was right. The prompts named toHaveText but
+  not this. One rule added to "Rules for scripts", at the user's request: a list needs an
+  element that matches one item per text; for a dropdown, an element for its options.
+- "never one element for several repeated items" gets "unless a script checks them as a
+  list": the new rule would contradict it otherwise.
+- Hypothesis: option-list checks pass; nothing else changes. Not yet measured.
+
+### automation_write v11 / automation_write_hosted v8 (2026-12-12)
+
+- D101: rules for the new `<checks>` block: use its value for `toHaveValue`, its locator only for
+  an element the snapshots give no name; `<checks>` never changes what the plan expects. Runs:
+  see automation_explore v5 (hosted only; v11 not run with an Ollama model).
+
+### automation_write v12 / automation_write_hosted v9 (2026-12-12)
+
+- D102: rules for the new `<steps>` block (the actions exploration did, with locators that worked):
+  use it for the steps a journey needs and the page each leads to; its locators are hints, never
+  copied into a script; `{{DEMO_PASSWORD}}` is the demoPassword fixture.
+- Hypothesis: fewer missed steps and ambiguous locators at the first attempt.
+- Seen on 2026-12-12 (Claude through the CLI, one run, two scenarios: sort and add to cart): gate
+  passed at the first attempt and both tests passed on ShopFlow. No run without `<steps>` to
+  compare with; v12 not run with an Ollama model.
+
 ## failure_analysis
 
 ### v1 (2026-12-08)
@@ -295,6 +334,16 @@ justified promoting it (Step 10 adds the scores).
   is v1's, rewrapped.
 - Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
   scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
+
+### v3 (2026-12-12)
+
+- D99, at the user's request (SHOP-11: `toHaveValue` with an option's label): for every failure
+  the snapshots come first in the message, with the new `<page_before>` (the snapshots the test
+  was written from) and "Snapshot check", a fact from code when the page already shows the
+  expected state. The prompt says to read them before the spec and the error, and script_logic
+  now covers "checks the right state the wrong way".
+- Risk: on 2026-12-08 the matched_before fact misled qwen2.5 (10/16). `<page_before>` could too;
+  the labelled failures have not been re-run with v3, on Ollama or Claude.
 
 ## self_healing
 

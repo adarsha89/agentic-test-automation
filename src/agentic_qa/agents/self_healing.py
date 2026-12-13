@@ -13,6 +13,9 @@ Per healable diagnosis (D40 predicate, at most APP_MAX_HEALS, D46):
 7. gate the copy, re-run EVERY spec that uses the page object: all must pass
 -> HealingPatch. Anything else -> HealFailure (stage + reason) for the human and Step 10.
 
+A wrong ASSERTION (D99) is repaired only when the snapshot at the failure proves that the page
+shows the expected state (healing.assertions): no model, same gate, re-run and approval.
+
 The model returns data (ElementChoice), never code; every locator is rendered by code.
 """
 
@@ -62,6 +65,8 @@ from agentic_qa.execution.runner import RunOutput, run_playwright
 from agentic_qa.graph import Node, Update
 from agentic_qa.healing import probe
 from agentic_qa.healing.aria import is_full_page
+from agentic_qa.healing.assertions import AssertionFix, apply_fix, find_fix
+from agentic_qa.healing.assertions import diff as spec_diff
 from agentic_qa.healing.candidates import Candidate, candidates, choose
 from agentic_qa.healing.locate import NotFound, OldElement, locate
 from agentic_qa.healing.match import Discovered, Scored, Target, clear_winner, old_nodes, rank
@@ -76,6 +81,7 @@ from agentic_qa.healing.repo import locate_repo, repo_gate
 from agentic_qa.llm import for_structured_output, usage_from
 from agentic_qa.snapshots.store import old_pages_for
 from agentic_qa.state import (
+    AssertionPatch,
     ElementChoice,
     FailureDiagnosis,
     GeneratedPage,
@@ -209,6 +215,9 @@ class Patched:
     results: tuple[TestOutcome, ...]
 
 
+MAX_ASSERTIONS = 5  # wrong assertions repaired in one test, one run each
+
+
 class HealSuite(Protocol):
     """Where the tests live: generated run folders, or a team-repo copy (D90)."""
 
@@ -235,21 +244,33 @@ class GeneratedSuite:
     def locate(self, outcome: TestOutcome) -> OldElement:
         return locate(outcome, self.state.scripts, self.state.pages)
 
-    def _script(self, outcome: TestOutcome) -> GeneratedScript:
+    def script(self, outcome: TestOutcome) -> GeneratedScript:
         script = next((s for s in self.state.scripts if outcome.test_id in s.scenario_ids), None)
         if script is None:
             raise _Stop("locate", "no approved spec for this test")
         return script
 
     def ready(self, outcome: TestOutcome) -> None:
-        self._script(outcome)
+        self.script(outcome)
+
+    def run_spec(self, outcome: TestOutcome, script: GeneratedScript) -> tuple[Path, TestOutcome]:
+        """Gate and run one patched spec in its own copy (D99)."""
+        folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, "assertion")
+        probe.write_copy(folder, [script], self.state.pages)
+        gated = self.gate(folder, [script], self.settings)
+        if not gated.ok:
+            raise _Stop("gate", f"{gated.stage}: {gated.errors}"[:MAX_ERROR_CHARS])
+        again = probe.outcome_of(self.run(folder, self.settings), folder)
+        if again is None:
+            raise _Stop("rerun", "the patched spec gave no result")
+        return folder, again
 
     def probe(
         self, outcome: TestOutcome, stage: str, rendered: Sequence[str]
     ) -> tuple[TestOutcome | None, RunOutput]:
         folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, stage)
         fixtures = probe.probe_fixtures(rendered, discover=stage == "discover")
-        probe.write_copy(folder, [self._script(outcome)], self.state.pages, fixtures)
+        probe.write_copy(folder, [self.script(outcome)], self.state.pages, fixtures)
         out = self.run(folder, self.settings)
         return probe.outcome_of(out, folder), out
 
@@ -261,7 +282,7 @@ class GeneratedSuite:
             check_scope(old.page, new_page, old.element.name)
         except PatchError as exc:
             raise _Stop("candidates", str(exc)) from exc
-        script = self._script(outcome)
+        script = self.script(outcome)
         affected = affected_specs(self.state.scripts, old.page, script.path)
         pages = [new_page if p.path == new_page.path else p for p in self.state.pages]
         folder = probe.healing_dir(self.settings, self.state.run_id, outcome.test_id, "patched")
@@ -438,6 +459,40 @@ class Healer:
         except NotFound:
             return None
 
+    # -- one wrong assertion (D99) ---------------------------------------------------------
+    def heal_assertion(self, outcome: TestOutcome) -> AssertionPatch:
+        """Replace the failing assertion in a COPY and run it. A second wrong assertion in the
+        same test shows only now: it needs its own proof from its own failure snapshot."""
+        if not isinstance(self.suite, GeneratedSuite):
+            raise _Stop("predicate", "assertions of the team repo's own tests are not changed")
+        script = original = self.suite.script(outcome)
+        scenario = find_scenario(outcome, self.state.plan)
+        text = "\n".join(scenario_lines(scenario)) if scenario else ""
+        fixes: list[AssertionFix] = []
+        now, folder = outcome, self.folder
+        while now.status != "passed":
+            page = read_page_at_failure(now, folder)
+            fix = find_fix(now, [script], self.state.pages, page, text)
+            if fix is None:
+                where = f"{now.error_location}: {(now.error or now.status)[:300]}"
+                raise _Stop("rerun", f"the snapshot proves no fix for {where}")
+            if len(fixes) == MAX_ASSERTIONS:
+                raise _Stop("rerun", f"more than {MAX_ASSERTIONS} wrong assertions")
+            fixes.append(fix)
+            script = apply_fix(script, fix)
+            folder, now = self.suite.run_spec(outcome, script)
+        return AssertionPatch(
+            test_id=outcome.test_id,
+            spec_path=script.path,
+            old=tuple(f.old.strip() for f in fixes),
+            new=tuple(f.new.strip() for f in fixes),
+            proof=tuple(f.proof for f in fixes),
+            old_code=original.code,
+            new_code=script.code,
+            diff=spec_diff(original, script),
+            criterion_ids=scenario.criterion_ids if scenario else (),
+        )
+
     # -- one heal ------------------------------------------------------------------------
     def heal(self, d: FailureDiagnosis, outcome: TestOutcome) -> HealingPatch:
         if d.signal != "element_missing":
@@ -570,8 +625,17 @@ def make_self_healing_node(
             if d.may_heal(settings.heal_min_confidence) and d.test_id in failed
         ]
         patches: list[HealingPatch] = []
+        assertions: list[AssertionPatch] = []
         failures: list[HealFailure] = []
         for d in todo[: settings.max_heals]:
+            if d.assertion_fix is not None:
+                try:
+                    assertions.append(healer.heal_assertion(failed[d.test_id]))
+                except _Stop as stop:
+                    failures.append(
+                        HealFailure(test_id=d.test_id, stage=stop.stage, reason=stop.reason)
+                    )
+                continue
             element = healer.element_of(failed[d.test_id])
             if element is not None and any(p.element == element for p in patches):
                 # one patch per element: the re-run of that patch covered this test too
@@ -589,12 +653,14 @@ def make_self_healing_node(
                 HealFailure(test_id=d.test_id, stage="predicate", reason="over APP_MAX_HEALS")
             )
         detail = (
-            f"healable={len(todo)} patched={len(patches)} failed={len(failures)} "
+            f"healable={len(todo)} patched={len(patches)} assertions={len(assertions)} "
+            f"failed={len(failures)} "
             f"model_calls={len(healer.usage)} "
             + " ".join(f"{f.test_id}:{f.stage}" for f in failures)
         ).strip()
         return {
             "patches": tuple(patches),
+            "assertion_patches": tuple(assertions),
             "heal_failures": tuple(failures),
             "heal_rounds": state.heal_rounds + 1,
             "usage": healer.usage,
@@ -627,6 +693,19 @@ def apply_patches(
             raise SelfHealingError(f"{patch.element} changed since the patch was made")
         out[i] = patched_page(current, element, patch.new_spec)
     return out
+
+
+def apply_assertions(
+    scripts: Sequence[GeneratedScript], patches: Sequence[AssertionPatch]
+) -> list[GeneratedScript]:
+    """Each approved patch replaces ONE spec by the copy that passed (D99)."""
+    out = {s.path: s for s in scripts}
+    for patch in patches:
+        current = out.get(patch.spec_path)
+        if current is None or current.code != patch.old_code:
+            raise SelfHealingError(f"{patch.spec_path} changed since the patch was made")
+        out[patch.spec_path] = current.model_copy(update={"code": patch.new_code})
+    return list(out.values())
 
 
 def apply_repo_patches(
@@ -667,7 +746,8 @@ def make_apply_heal_node(settings: Settings) -> Node:
     def apply_heal(state: WorkflowState) -> Update:
         if not (state.heal_approval and state.heal_approval.approved):
             raise SelfHealingError("apply_heal ran without an approval")
-        detail = f"applied={len(state.patches)} " + " ".join(p.element for p in state.patches)
+        names = [p.element for p in state.patches] + [p.spec_path for p in state.assertion_patches]
+        detail = f"applied={len(names)} " + " ".join(names)
         event = [NodeEvent(node="apply_heal", detail=detail.strip())]
         if state.repo_suite is not None:  # D91: the copy only; the clone after its own gate
             suite = apply_repo_patches(
@@ -675,7 +755,8 @@ def make_apply_heal_node(settings: Settings) -> Node:
             )
             return {"repo_suite": suite, "events": event}
         pages = apply_patches(state.pages, state.patches)
-        write_scripts(run_dir(settings, state.run_id), state.scripts, pages)
-        return {"pages": tuple(pages), "events": event}
+        scripts = apply_assertions(state.scripts, state.assertion_patches)
+        write_scripts(run_dir(settings, state.run_id), scripts, pages)
+        return {"pages": tuple(pages), "scripts": tuple(scripts), "events": event}
 
     return apply_heal

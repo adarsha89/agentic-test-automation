@@ -3,6 +3,7 @@ tests/data/claude_cli_structured.json: a real answer of Claude Code 2.1.345 (202
 trimmed to the fields the wrapper reads."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,8 @@ def test_a_structured_call_returns_raw_parsed_and_no_error(
     assert argv[:2] == ["claude", "-p"]
     assert argv[argv.index("--tools") + 1] == ""  # the CLI may use no tool
     assert "--no-session-persistence" in argv
+    assert "--strict-mcp-config" in argv and "--mcp-config" not in argv  # no MCP server
+    assert "--disable-slash-commands" in argv  # no skills
     assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
     assert argv[argv.index("--system-prompt") + 1] == "You answer as JSON."
     assert json.loads(argv[argv.index("--json-schema") + 1]) == Word.model_json_schema()
@@ -65,6 +68,17 @@ def test_a_structured_call_returns_raw_parsed_and_no_error(
         52,
         49_520,
     )
+
+
+def test_the_cli_never_gets_the_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("SOME_OTHER_VARIABLE", "kept")
+    fake = _fake(monkeypatch, stdout=json.dumps(RECORDED))
+    ClaudeCLIChatModel().invoke(MESSAGES)
+    (call,) = fake.calls
+    assert "ANTHROPIC_API_KEY" not in call["env"]
+    assert call["env"]["SOME_OTHER_VARIABLE"] == "kept"  # PATH, HOME, … too
+    assert os.environ["ANTHROPIC_API_KEY"] == "sk-test"  # this process keeps it
 
 
 def test_a_bad_answer_is_a_parsing_error_not_an_exception(
@@ -130,7 +144,7 @@ def test_a_retry_conversation_keeps_each_role() -> None:
     assert text == "[human]\ntask\n\n[ai]\n{}\n\n[human]\nfix it"
 
 
-def test_every_agent_uses_the_cli_except_the_explore_step(
+def test_every_agent_uses_the_cli_but_a_langchain_tool_agent_never_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("langchain_anthropic")
@@ -143,6 +157,14 @@ def test_every_agent_uses_the_cli_except_the_explore_step(
         model = get_chat_model(s, agent)
         assert isinstance(model, ClaudeCLIChatModel) and model.model == "claude-sonnet-5-5"
     assert type(get_chat_model(s, "automation", tools=True)).__name__ == "ChatAnthropic"
+
+
+def test_the_cli_switch_needs_no_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("APP_CHAT_MODEL", "claude-sonnet-5-5")
+    assert Settings(use_claude_cli_model=True).anthropic_api_key is None  # every agent: CLI (D97)
+    with pytest.raises(ValidationError, match="requires its API key"):
+        Settings()
 
 
 def test_with_ollama_the_cli_uses_its_default_model() -> None:

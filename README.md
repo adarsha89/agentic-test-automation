@@ -14,8 +14,12 @@ Spec: `requirements.md` §3. Step guidance: `docs/agentic-test-automation/guidan
 | `e2e/` | hand-written Playwright Test smoke (`smoke` project) + shared fixtures |
 | `sandbox/generated_tests/` | the ONLY place generated `*.spec.ts` go (`generated` project) |
 | `src/agentic_qa/knowledge/` | RAG seam: `Retriever` protocol, Chroma backend (off by default) |
+| `src/ai-knowledge-rag-app/` | ingests `knowledge_files/` into the `shopflow_files` index |
+| `src/ai-chat-support-to-fetch-app-info/` | **support chat** (Streamlit) over every connected RAG index |
 | `tests/` | pytest tests of the Python agent code (network off, env isolated) |
-| `evaluation/` | DeepEval suites (Step 10, `uv run --group eval`) |
+| `evaluation/` | DeepEval suites (Step 10, `uv run --group eval`); results in `eval-results/` |
+| `redteam/` | DeepTeam scan helper (`uv run --group redteam`); results in `redteam-results/` |
+| `utils/` | aggregate HTML reports of the DeepEval and DeepTeam results |
 | `stories/` | story files for `--story-file` (CI uses `KAN-1.md`) |
 | `.github/workflows/ci.yml` | Step 12 CI: deterministic tests on PR; nightly agentic run + evals |
 
@@ -64,6 +68,21 @@ uv run agentic-qa --story-id KAN-1 --story-file stories/KAN-1.md \
 uv run agentic-qa ... --no-input --approve-policy scripts                # CI: no human
 ```
 
+Against the automation repo (the team's Playwright repo). Set the repo in `.env.local` first;
+the commit must be a full 40-character SHA:
+
+```bash
+APP_AUTOMATION_REPO_URL=https://github.com/adarsha89/test-shopflow-playwright.git
+APP_AUTOMATION_REPO_COMMIT=<full commit SHA>
+```
+
+```bash
+# clone + index the repo, then plan what to reuse, extend or create there
+uv run agentic-qa --story-id KAN-1 --story-file stories/KAN-1.md --automation-repo
+# no story: run the repo's own tests (all, or pick some with --test)
+uv run agentic-qa --repo-tests
+```
+
 Every write is a separate human approval: `approve_scripts`, `approve_heal`,
 `approve_defects` (Jira Bugs for `product_bug` diagnoses), `approve_commit` (with
 `--automation-repo` / `--repo-tests`: the written changes, committed in `automation_repo/` on
@@ -84,3 +103,33 @@ without `restricted` chunks. Other backends plug in behind `knowledge.Retriever`
 
 Live integration checks (you run these: real servers, your token):
 `uv run pytest -m integration tests/integrations tests/tools/test_shopflow_db_server.py -s`.
+
+## Evaluation and red-team results
+
+```bash
+uv run --group eval pytest -m eval evaluation/ -s           # DeepEval, local judge (slow)
+uv run --group redteam pytest -m redteam redteam/ -s        # DeepTeam scans, once written
+scripts/generate_aggregate_eval_html_report.sh              # eval-results/html/deepeval_report.html
+scripts/generate_aggregate_redteam_html_report.sh           # redteam-results/html/redteam_report.html
+```
+
+Both report scripts take `--latest N`, files or folders, and `-o out.html`.
+
+- **Every execution is kept.** DeepEval: one `eval-results/test_run_<time>.json` per run.
+  DeepTeam: one `redteam-results/<time>.json` per scan. Both folders are git-ignored.
+- **Any failed evaluation fails the run** (exit code 1), also when its test is marked `xfail` or
+  forgot to assert. A metric or attack that could not be measured counts as failed.
+- **Every metric counts today**, `PromptAlignmentMetric` included (D100). A metric passed as
+  `measure(..., reported=[...])` would be saved as "report only" and not fail the run.
+
+## Support chat
+
+```bash
+uv run streamlit run src/ai-chat-support-to-fetch-app-info/app.py   # http://127.0.0.1:8501
+```
+
+Answers questions about the app and its tests from every index in `knowledge_sources.yaml`
+plus the automation repo's, with sources. It needs Ollama (`nomic-embed-text`) and the model
+from your `.env` files; it does not depend on `APP_KNOWLEDGE_BACKEND`. Add a source: one entry
+in `knowledge_sources.yaml`, then **Reload sources**. Guide:
+`docs/agentic-test-automation/ai-chat-support-guidance.md`.

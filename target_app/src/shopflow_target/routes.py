@@ -37,8 +37,8 @@ ReturnTo = Literal["/inventory", "/cart"]  # allow-list: no open redirect via a 
 
 
 def get_store(request: Request) -> Iterator[ShopStore]:
-    # One sqlite3 connection per request: FastAPI runs sync routes in a thread pool,
-    # and a sqlite3 connection must not be shared across threads.
+    # One sqlite3 connection per request, never shared between requests. The thread pool may
+    # run this setup, the route and the cleanup on different threads (see ShopStore.connect).
     with ShopStore.connect(_settings(request).db_path) as store:
         yield store
 

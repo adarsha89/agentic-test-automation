@@ -213,7 +213,8 @@ def test_server_is_started_with_least_privilege() -> None:
         assert flag in args
     assert "--allowed-origins=http://127.0.0.1:8123" in args
     assert f"--output-dir={OUTPUT_DIR}" in args
-    assert not [a for a in args if a.startswith("--caps")]  # no vision/pdf/devtools
+    caps = [a for a in args if a.startswith("--caps")]
+    assert caps == ["--caps=testing"]  # browser_verify_*, generate_locator; no vision/pdf/devtools
     assert "--allow-unrestricted-file-access" not in args
 
 
@@ -453,3 +454,12 @@ async def test_one_at_a_time_is_added_for_ollama_only(
         pass
     assert seen[0] == first
     assert seen[-3:] == ["OriginGuard", "KnownPagesOnly", "SecretFiller"]
+
+
+async def test_the_password_is_hidden_in_playwrights_code_too() -> None:
+    # "### Ran Playwright code" has it as a JS string, with quotes and backslashes escaped
+    handler = FakeHandler(_result("fill('a\\'b\\\\c'); value: a'b\\c"))
+    result = await SecretFiller(SecretStr("a'b\\c"))(_request("browser_type", {}), handler)
+    assert isinstance(result, CallToolResult) and isinstance(result.content[0], TextContent)
+    expected = f"fill('{PASSWORD_PLACEHOLDER}'); value: {PASSWORD_PLACEHOLDER}"
+    assert result.content[0].text == expected

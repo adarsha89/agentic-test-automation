@@ -26,6 +26,7 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "pypdf>=7.3.1",
     "pyyaml>=6.0.4",
+    "streamlit>=1.68.0",
     "tree-sitter>=0.27.0",
     "tree-sitter-typescript>=0.23.2",
 ]
@@ -60,10 +61,16 @@ dev = [
 eval = [
     "deepeval>=4.3.7",
 ]
+redteam = [
+    "deepteam>=1.0.10",
+    "sentry-sdk>=3.1.0",
+]
 
 [tool.ruff]
 line-length = 100
 target-version = "py313"
+# the chat app's folder name has hyphens: its package, chat_support, is found through it
+src = [".", "src", "src/ai-chat-support-to-fetch-app-info"]
 extend-exclude = ["sandbox", "target_app", "node_modules", "./automation_repo"]   # target_app has its own config
 
 [tool.ruff.lint]
@@ -72,20 +79,26 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
 "evaluation/**" = ["S101"]
+"redteam/**" = ["S101"]
+"utils/generate_*report.py" = ["E501"]     # HTML and CSS templates
 
 [tool.mypy]
-packages = ["agentic_qa"]
+packages = ["agentic_qa", "chat_support"]
+modules = ["app"]                         # the chat's Streamlit page
+mypy_path = "src/ai-chat-support-to-fetch-app-info"
 strict = true
 plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]                     # never collects sandbox/ or target_app/
+pythonpath = ["src/ai-chat-support-to-fetch-app-info"]   # the chat_support package
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "--strict-markers -ra --disable-socket --allow-unix-socket -m 'not integration and not eval'"
+addopts = "--strict-markers -ra --disable-socket --allow-unix-socket -m 'not integration and not eval and not redteam'"
 markers = [
     "integration: real local dependency (Ollama, Playwright MCP via npx, a real `npx playwright test` run); add enable_socket too",
     "eval: LLM-judged DeepEval evaluations",
+    "redteam: DeepTeam scans with local models; slow",
 ]
 
 [project.scripts]

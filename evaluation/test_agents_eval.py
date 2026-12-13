@@ -69,8 +69,7 @@ def test_requirement_understanding(story: LabelledStory, agent_settings: Setting
         measure(
             f"requirement {story.story_id}",
             case,
-            [requirement_faithfulness(agent_settings)],
-            reported=[prompt_alignment(agent_settings, rules)],
+            [requirement_faithfulness(agent_settings), prompt_alignment(agent_settings, rules)],
         )
         == []
     )
@@ -98,8 +97,7 @@ def test_scenario_completeness(story: LabelledStory, agent_settings: Settings) -
         measure(
             f"test_design {story.story_id}",
             case,
-            [scenario_completeness(agent_settings)],
-            reported=[prompt_alignment(agent_settings, rules)],
+            [scenario_completeness(agent_settings), prompt_alignment(agent_settings, rules)],
         )
         == []
     )
@@ -138,8 +136,7 @@ def test_failure_root_cause_is_supported(name: str, agent_settings: Settings) ->
         measure(
             f"failure_analysis {name}",
             case,
-            [root_cause_support(agent_settings)],
-            reported=[prompt_alignment(agent_settings, rules)],
+            [root_cause_support(agent_settings), prompt_alignment(agent_settings, rules)],
         )
         == []
     )
