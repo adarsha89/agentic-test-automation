@@ -85,7 +85,8 @@ def _analyse(state: WorkflowState, settings: Settings) -> tuple[WorkflowState, s
     model = fake_model(diagnosis_call(ANSWER), diagnosis_call(ANSWER))
     node = make_failure_analysis_node(model, get_prompt("failure_analysis").render(), settings)
     update = node(state)
-    return state.model_copy(update={"diagnoses": update["diagnoses"]}), model.calls[0][1].content
+    shown = str(model.calls[0][1].content)
+    return state.model_copy(update={"diagnoses": update["diagnoses"]}), shown
 
 
 class Runner:
