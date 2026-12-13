@@ -11,6 +11,7 @@
   locator_issue. It never moves a diagnosis into or out of the healable set.
 - the data fact (Step 11c, D64): a POSITIVE scenario logs in as a user that the seed data
   doesn't have -> test_data (the test is wrong, not the app). Never into the healable set.
+- the assertion fact (D99): the snapshot at the failure shows the expected state -> script_logic
 """
 
 from collections.abc import Sequence
@@ -53,6 +54,22 @@ def apply_guard(d: FailureDiagnosis) -> FailureDiagnosis:
             }
         )
     return d
+
+
+def assertion_guard(d: FailureDiagnosis, new: str | None, proof: str) -> FailureDiagnosis:
+    """The snapshot proves the page shows the expected state (D99): the check is wrong, not
+    the app -> script_logic, and healing may replace that one assertion."""
+    if new is None:
+        return d
+    changed = d.category != "script_logic"
+    return d.model_copy(
+        update={
+            "category": "script_logic",
+            "model_category": d.model_category or (d.category if changed else None),
+            "root_cause": f"{d.root_cause} [fact: {proof}: the assertion is wrong, not the app]",
+            "assertion_fix": new.strip(),
+        }
+    )
 
 
 def role_guard(d: FailureDiagnosis, facts: FailureFacts) -> FailureDiagnosis:

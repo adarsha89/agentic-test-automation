@@ -7,7 +7,9 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from ai_qe_core.prompts import RenderedPrompt
 
+from agentic_qa.agents.automation import Explored, Explorer
 from agentic_qa.automation.gate import PASSED, GateResult
 from agentic_qa.automation.writer import run_dir, write_scripts
 from agentic_qa.cli import (
@@ -27,9 +29,10 @@ from agentic_qa.cli import (
 from agentic_qa.config import MODEL_AGENTS, PROJECT_ROOT, SANDBOX_ROOT, Settings
 from agentic_qa.execution.runner import RunOutput
 from agentic_qa.integrations.sources import SourceText, make_source
-from agentic_qa.state import GeneratedScript
+from agentic_qa.state import GeneratedScript, TestPlan
 from tests.data.generated_specs import GOOD_SC1, GOOD_SC2, LOGIN_PAGE_DATA, PAGES, hosted_draft
 from tests.fakes import (
+    LOGIN_PAGE,
     FakeBrowser,
     ToolCallingFake,
     diagnosis_call,
@@ -161,10 +164,19 @@ def _use_model(monkeypatch: pytest.MonkeyPatch, model: ToolCallingFake) -> list[
 def test_approve_runs_to_evaluation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr("builtins.input", _answers("y"))
+    prompts: list[str] = []
+
+    def answer(prompt: str) -> str:
+        prompts.append(prompt)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
     assert main(ARGS) == 0
     out = capsys.readouterr().out
     assert '"kind": "approve_scripts"' in out
+    assert prompts == ["Approve: run the generated tests? [y/N] "]
+    # the action comes after the details, right above the question
+    assert out.index("--debug") < out.index("Approval needed: run the generated tests")
     assert "To debug these tests before approving" in out
     assert "npx playwright test --project=generated --debug" in out
     assert out.strip().splitlines()[-2:] == [FULL_PATH, "SC-1 passed 1.2 s"]  # stub run
@@ -255,6 +267,34 @@ def test_use_ollama_model_runs_automation_on_the_hosted_model(
     assert '"strategy": "role"' in " ".join(write_system.split())
     assert "Always list page first" not in write_system
     assert capsys.readouterr().out.strip().splitlines()[-1].startswith("SC-1 passed ")
+
+
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_the_claude_cli_explores_only_when_the_switch_is_on(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    monkeypatch.setenv("USE_CLAUDE_CLI_MODEL", switch)
+    browser = FakeBrowser()
+    explored: list[tuple[str, str]] = []
+    monkeypatch.setattr("agentic_qa.cli.playwright_tools", browser)
+
+    def make(settings: Settings, prompt: RenderedPrompt) -> Explorer:
+        async def explore(plan: TestPlan) -> Explored:
+            explored.append((plan.story_id, prompt.version_id))
+            return [LOGIN_PAGE], [], [], None
+
+        return explore
+
+    monkeypatch.setattr("agentic_qa.cli.make_cli_explorer", make)
+    turns = _automation_calls()
+    on = switch == "true"
+    _use_model(
+        monkeypatch, fake_model(draft_call(DRAFT), plan_call(PLAN), *(turns[-1:] if on else turns))
+    )
+    monkeypatch.setattr("builtins.input", _answers("y"))
+
+    assert main([*STORY, "--prompt-var", "test_design.max_scenarios=4"]) == 0
+    assert (len(explored), browser.opened) == ((1, 0) if on else (0, 1))
 
 
 def test_failed_test_prints_the_error_and_artifacts(
@@ -818,6 +858,8 @@ def test_the_repo_changes_gate_prints_the_diff_as_a_diff(
     out = capsys.readouterr().out
     assert "--- a/x.ts\n+++ b/x.ts\n+added line\n" in out  # real newlines, not "\n" in JSON
     assert '"diff"' not in out
+    assert out.index("+added line") < out.index("Approval needed: write to the automation repo")
+    assert "to branch agentic-qa/kan-1-0123abcd" in out
 
 
 def test_the_repo_write_line_says_what_happened() -> None:

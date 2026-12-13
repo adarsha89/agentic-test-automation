@@ -126,7 +126,10 @@ class ShopStore:
     @classmethod
     @contextmanager
     def connect(cls, db_path: Path) -> Iterator["ShopStore"]:
-        conn = sqlite3.connect(db_path)
+        # FastAPI may open, use and close one request's connection on different worker threads.
+        # Safe without sqlite3's thread check: the steps run one after another and a
+        # connection is never shared between requests.
+        conn = sqlite3.connect(db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         try:

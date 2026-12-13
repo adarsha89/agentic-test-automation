@@ -25,6 +25,7 @@ from agentic_qa.analysis.facts import FailureFacts, build_facts
 from agentic_qa.analysis.guard import (
     UNGROUNDED_MAX_CONFIDENCE,
     apply_guard,
+    assertion_guard,
     data_guard,
     drift_guard,
     role_guard,
@@ -33,6 +34,7 @@ from agentic_qa.analysis.guard import (
 from agentic_qa.automation_repo.suite import suite_files
 from agentic_qa.config import Settings
 from agentic_qa.graph import Node, Update
+from agentic_qa.healing.assertions import find_fix
 from agentic_qa.integrations.db import users_of
 from agentic_qa.llm import usage_from
 from agentic_qa.snapshots.store import old_pages_for
@@ -53,8 +55,9 @@ class FailureAnalysisError(RuntimeError):
     """The node ran without an execution result (graph wiring is broken)."""
 
 
-def facts_message(f: FailureFacts) -> str:
-    """Run data only (HumanMessage): the system prompt stays byte-identical and cached."""
+def facts_message(f: FailureFacts, clue: str | None = None) -> str:
+    """Run data only (HumanMessage): the system prompt stays byte-identical and cached.
+    The snapshots come first (D99): the model reads the pages before the code and the error."""
     o = f.outcome
     parts = [
         f"Test: {o.title or o.test_id}",
@@ -66,15 +69,17 @@ def facts_message(f: FailureFacts) -> str:
         parts.append(f"Locator that matched nothing: {f.missing_locator}")
         # NOT the matched_before fact: shown to qwen2.5 it turned test_data/product_bug
         # cases into "the app changed" (10/16, 2026-12-08). Code applies it (drift_guard).
+    if clue:
+        parts.append(f"Snapshot check: {clue}")
+    parts.append(block("page_at_failure", f.page_at_failure or "(not available)"))
+    if f.page_before:
+        parts.append(block("page_before", f.page_before))
     if f.scenario is not None:
         parts.append(block("scenario", "\n".join(scenario_lines(f.scenario))))
     parts.append(block("spec", f.spec_code or "(not available)"))
     if f.page_objects:  # POM: the spec's locators live here
         parts.append(block("page_objects", f.page_objects))
-    parts += [
-        block("error", o.error or "(no error message)"),
-        block("page_at_failure", f.page_at_failure or "(not available)"),
-    ]
+    parts.append(block("error", o.error or "(no error message)"))
     return "\n\n".join(parts)
 
 
@@ -93,10 +98,14 @@ def _to_diagnosis(f: FailureFacts, draft: DiagnosisDraft, *, grounded: bool) -> 
 
 
 def diagnose(
-    structured: Structured, system: SystemMessage, facts: FailureFacts, prompt: RenderedPrompt
+    structured: Structured,
+    system: SystemMessage,
+    facts: FailureFacts,
+    prompt: RenderedPrompt,
+    clue: str | None = None,
 ) -> tuple[FailureDiagnosis | None, list[ModelUsage]]:
     """At most 2 model calls. None: no valid answer twice (no diagnosis: never healed)."""
-    shown = facts_message(facts)  # grounding = a quote from exactly this text (D36)
+    shown = facts_message(facts, clue)  # grounding = a quote from exactly this text (D36)
     messages: list[BaseMessage] = [system, HumanMessage(shown)]
     usage: list[ModelUsage] = []
     for attempt in (1, 2):
@@ -114,7 +123,7 @@ def diagnose(
             retry = (
                 "These evidence lines are not exact quotes from the blocks:\n"
                 f"{quoted}\nCopy evidence character for character from <error>, <spec>, "
-                "<scenario> or <page_at_failure>. Answer again."
+                "<scenario>, <page_at_failure> or <page_before>. Answer again."
             )
         else:
             return _to_diagnosis(facts, draft, grounded=True), usage
@@ -148,25 +157,29 @@ def make_failure_analysis_node(
             facts = build_facts(
                 outcome, folder, state.scripts, state.plan, state.pages, old_pages, code=code
             )
-            diagnosis, calls = diagnose(structured, system, facts, prompt)
+            scenario = "\n".join(scenario_lines(facts.scenario)) if facts.scenario else ""
+            fix = find_fix(outcome, state.scripts, state.pages, facts.page_at_failure, scenario)
+            clue = fix.proof if fix else None
+            diagnosis, calls = diagnose(structured, system, facts, prompt, clue)
             usage += calls
             if diagnosis is None:
                 invalid += 1
                 continue
             # code has the last word (D34 + drift fact + role guard + data fact, Step 11c)
             guarded = role_guard(drift_guard(apply_guard(diagnosis), facts), facts)
+            checked = data_guard(
+                guarded,
+                state.seed_facts,
+                {
+                    u
+                    for sc in state.scripts
+                    if outcome.test_id in sc.scenario_ids
+                    for u in users_of(sc.code)
+                },
+                kinds.get(outcome.test_id),
+            )
             diagnoses.append(
-                data_guard(
-                    guarded,
-                    state.seed_facts,
-                    {
-                        u
-                        for sc in state.scripts
-                        if outcome.test_id in sc.scenario_ids
-                        for u in users_of(sc.code)
-                    },
-                    kinds.get(outcome.test_id),
-                )
+                assertion_guard(checked, fix.new if fix else None, fix.proof if fix else "")
             )
         detail = (
             f"failed={len(failed)} diagnosed={len(diagnoses)} "

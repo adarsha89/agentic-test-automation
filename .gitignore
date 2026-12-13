@@ -8,6 +8,7 @@ __pycache__/
 .mypy_cache/
 *allure-results/
 *eval-results/
+*redteam-results/
 *reports/
 # recorded Playwright reports the tests read: fixtures, not output
 !tests/data/reports/

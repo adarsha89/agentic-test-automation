@@ -327,6 +327,22 @@ def build_sections(
             )
         )
 
+    if state.assertion_patches:
+        s.append(
+            Section(
+                "Repaired assertions",
+                ["The page showed the expected state; only the check was wrong."],
+                Table(
+                    ("test", "old assertion", "new assertion", "snapshot shows", "approval"),
+                    [
+                        (a.test_id, old, new, proof, _who(state.heal_approval))
+                        for a in state.assertion_patches
+                        for old, new, proof in zip(a.old, a.new, a.proof, strict=True)
+                    ],
+                ),
+            )
+        )
+
     if state.patches or state.heal_failures:
         rows = [
             (

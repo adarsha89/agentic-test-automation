@@ -56,7 +56,7 @@ class Settings(BaseSettings):
         ),
     )
     # true = every agent answers through the local `claude` CLI (llm_cli), with APP_CHAT_MODEL
-    # when APP_LLM_PROVIDER=anthropic; except the explore step, which calls tools (API model)
+    # when APP_LLM_PROVIDER=anthropic; the explore step too (agents/explore_cli.py, D97)
     use_claude_cli_model: bool = Field(
         default=False,
         validation_alias=AliasChoices(
@@ -100,7 +100,7 @@ class Settings(BaseSettings):
 
     # Automation Agent (Step 6, D26)
     max_explore_calls: int = Field(default=25, ge=5, le=60)  # browser tool calls per run
-    max_explore_model_calls: int = Field(default=12, ge=3, le=30)
+    max_explore_model_calls: int = Field(default=20, ge=3, le=30)  # 12 cut off checks (D101)
     # Debugging only: show the browser window while the agent explores. Off = headless.
     browser_headed: bool = False
     gate_timeout_s: int = Field(default=60, ge=10, le=300)  # per gate command
@@ -326,12 +326,14 @@ class Settings(BaseSettings):
         if self.use_claude_cli_model and self.use_ollama_model:
             raise ValueError(
                 "USE_CLAUDE_CLI_MODEL and USE_OLLAMA_MODEL can't both be true: each one picks "
-                "the model of every agent but the Automation Agent's explore step"
+                "the model the agents use"
             )
         return self
 
     @model_validator(mode="after")
     def _hosted_provider_needs_key(self) -> Self:
+        if self.use_claude_cli_model:  # every agent uses the CLI's own login (D97)
+            return self
         key = {"openai": self.openai_api_key, "anthropic": self.anthropic_api_key}
         if self.llm_provider in key and key[self.llm_provider] is None:
             raise ValueError(f"APP_LLM_PROVIDER={self.llm_provider} requires its API key")

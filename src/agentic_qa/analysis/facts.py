@@ -8,6 +8,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from agentic_qa.state import (
     GeneratedPage,
@@ -46,6 +47,7 @@ _LAST_CALL = re.compile(
 _OPT_NAME = re.compile(r"name:\s*'((?:[^'\\]|\\.)*)'")
 _NAMED_NODE = re.compile(r'^\s*- ([a-z]+) "((?:[^"\\]|\\.)*)"', re.M)  # - button "Login"
 _PLACEHOLDER = re.compile(r'/placeholder: "((?:[^"\\]|\\.)*)"')
+_PAGE_URL = re.compile(r"^- Page URL: (\S+)", re.M)
 FORM_ROLES = frozenset(
     {"textbox", "searchbox", "combobox", "spinbutton", "checkbox", "radio", "switch", "slider"}
 )
@@ -64,6 +66,15 @@ class FailureFacts:
     page_objects: str = ""
     # The ARIA snapshots the Automation Agent saw when it wrote the test (D45, P8-1)
     old_pages: tuple[str, ...] = ()
+
+    @property
+    def page_before(self) -> str:
+        """The snapshots of the failing page the test was written from (all of them when none
+        has its URL path), for the model to read first (D99)."""
+        path = urlsplit(self.outcome.failure_url or "").path.rstrip("/") or "/"
+        same = [p for p in self.old_pages if self.outcome.failure_url and _path(p) == path]
+        text = "\n\n".join(p.strip() for p in same or self.old_pages)
+        return text[:MAX_PAGE_CHARS]
 
     @property
     def missing_locator(self) -> str | None:
@@ -97,6 +108,11 @@ class FailureFacts:
         if any(a is True for a in answers):
             return True
         return False if answers and all(a is False for a in answers) else None
+
+
+def _path(snapshot: str) -> str | None:
+    found = _PAGE_URL.search(snapshot)
+    return (urlsplit(found.group(1)).path.rstrip("/") or "/") if found else None
 
 
 def _unescape(text: str) -> str:

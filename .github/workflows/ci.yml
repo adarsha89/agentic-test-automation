@@ -103,8 +103,8 @@ jobs:
           APP_TARGET_DB_PATH: ${{ runner.temp }}/shopflow.db
       - name: DeepEval suite
         if: github.event_name == 'schedule' || inputs.evals
+        # A failed evaluation fails the job. The steps below still run (if: always()).
         run: uv run --group eval pytest -m eval evaluation/ --junitxml=reports/eval-junit.xml
-        continue-on-error: true
       - name: Collect the run report
         if: always()
         run: |
@@ -112,6 +112,10 @@ jobs:
           cp sandbox/generated_tests/*/report.* reports/run/ 2>/dev/null || true
           cp sandbox/reports/history.jsonl reports/ 2>/dev/null || true
           cp evaluation/results/latest.json reports/eval-latest.json 2>/dev/null || true
+          if compgen -G "eval-results/test_run_*.json" >/dev/null; then
+            scripts/generate_aggregate_eval_html_report.sh
+            cp -R eval-results reports/
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

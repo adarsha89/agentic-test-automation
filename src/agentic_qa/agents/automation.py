@@ -19,7 +19,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any, cast
@@ -39,6 +39,7 @@ from ollama import ResponseError
 from pydantic import ValidationError
 
 from agentic_qa.agents.messages import block
+from agentic_qa.automation.checks import observed_checks
 from agentic_qa.automation.gate import GateResult
 from agentic_qa.automation.pages import (
     locator_texts,
@@ -47,6 +48,7 @@ from agentic_qa.automation.pages import (
     to_generated,
     ungrounded,
 )
+from agentic_qa.automation.steps import proven_steps, ran_code
 from agentic_qa.automation.writer import (
     discard,
     keep_failed,
@@ -83,12 +85,16 @@ log = logging.getLogger(__name__)
 MAX_PAGES = 8
 MAX_PAGE_CHARS = 6000  # per snapshot
 MAX_ERROR_CHARS = 4000
+MAX_CODE_CHARS = 4000  # Playwright code of one tool call
 MAX_LAST_ERROR_CHARS = 600  # in the final exception
 SNAPSHOT_TOOL = "browser_snapshot"
 
 # called with the test plan's text: the browser tools may open the pages it names directly
 ToolsFactory = Callable[[str], AbstractAsyncContextManager[list[BaseTool]]]
 Gate = Callable[[Path, Sequence[GeneratedScript], Settings], GateResult]
+# pages, tool calls, usage, why it stopped early (None = it didn't)
+Explored = tuple[list[str], list[ToolCall], list[ModelUsage], str | None]
+Explorer = Callable[[TestPlan], Awaitable[Explored]]
 
 
 class AutomationAgentError(RuntimeError):
@@ -187,6 +193,10 @@ def plan_message(plan: TestPlan) -> str:
     return block("plan", "\n".join(line for s in plan.scenarios for line in scenario_lines(s)))
 
 
+def start_url(settings: Settings) -> str:
+    return f"{str(settings.target_base_url).rstrip('/')}/login"
+
+
 def explore_message(plan: TestPlan, start_url: str) -> str:
     return f"Start URL: {start_url}\n\n{plan_message(plan)}"
 
@@ -197,9 +207,19 @@ def without_origin(page: str, origin: str) -> str:
     return page.replace(origin.rstrip("/"), "")
 
 
-def write_message(plan: TestPlan, pages: Sequence[str], knowledge: str = "") -> str:
+def write_message(
+    plan: TestPlan,
+    pages: Sequence[str],
+    knowledge: str = "",
+    checks: Sequence[str] = (),
+    steps: Sequence[str] = (),
+) -> str:
     snapshots = "\n\n".join(block("page", p) for p in pages)
     message = f"Story id: {plan.story_id}\n\n{plan_message(plan)}\n\n{snapshots}"
+    if steps:  # the actions that worked, as Playwright ran them (D102)
+        message += "\n\n" + block("steps", "\n".join(steps))
+    if checks:  # what the browser answered to the testing tools (D101)
+        message += "\n\n" + block("checks", "\n".join(checks))
     return f"{message}\n\n{knowledge}" if knowledge else message
 
 
@@ -230,6 +250,7 @@ def collect(messages: Sequence[BaseMessage]) -> tuple[list[str], list[ToolCall]]
                 name=m.name or (call["name"] if call else "unknown"),
                 args=json.dumps(call["args"] if call else {}, sort_keys=True),
                 result_excerpt=text[:500],
+                code="" if m.status == "error" else ran_code(text)[:MAX_CODE_CHARS],
             )
         )
         if m.name == SNAPSHOT_TOOL and m.status != "error" and "### Snapshot" in text:
@@ -300,7 +321,7 @@ async def explore(
     prompt: RenderedPrompt,
     plan: TestPlan,
     settings: Settings,
-) -> tuple[list[str], list[ToolCall], list[ModelUsage], str | None]:
+) -> Explored:
     """(pages, tool calls, usage, why it stopped early: None, or the failed model call).
 
     Limits in code, whatever the model wants (D26). "end": stop and keep what was seen,
@@ -318,8 +339,7 @@ async def explore(
         OneToolCallPerTurn(),
     ]
     agent = create_agent(model, tools, system_prompt=prompt.text, middleware=limits)
-    start_url = f"{str(settings.target_base_url).rstrip('/')}/login"
-    first = HumanMessage(explore_message(plan, start_url))
+    first = HumanMessage(explore_message(plan, start_url(settings)))
     messages: list[BaseMessage] = [first]
     stopped: str | None = None
     try:
@@ -407,7 +427,7 @@ def make_automation_node(
     gate: Gate,
     retriever: Retriever = NO_RETRIEVER,
     ollama: bool = False,
-    explore_model: BaseChatModel | None = None,
+    explorer: Explorer | None = None,
 ) -> AsyncNode:
     """tools_factory and gate are parameters, so tests inject fakes (no browser, no Node).
 
@@ -417,8 +437,9 @@ def make_automation_node(
     model call fails (1.23) and keeping failed drafts (1.25). False (a hosted model): none of
     them; the answer format is the original strategy + value one, `meaning` required.
 
-    explore_model: the tool-calling model of the explore step, when it differs from the
-    writing model (USE_CLAUDE_CLI_MODEL: the CLI can't call our tools). None = `model`."""
+    explorer: runs the explore step instead of explore() + tools_factory
+    (USE_CLAUDE_CLI_MODEL: explore_cli.make_cli_explorer, which starts its own browser).
+    None = `model` explores, with the tools of tools_factory."""
     schema: type[OllamaAutomationDraft | HostedAutomationDraft] = (
         OllamaAutomationDraft if ollama else HostedAutomationDraft
     )
@@ -431,13 +452,16 @@ def make_automation_node(
         plan = state.plan
         if plan is None:
             raise AutomationAgentError("automation ran without a test plan")
-        # Step 5: one browser for the whole exploration. explore() returns a failed model
-        # call instead of raising: an error leaving this block is wrapped by the MCP client's
-        # task group in an ExceptionGroup, which the CLI can't turn into exit 5.
-        async with tools_factory(plan_message(plan)) as tools:
-            pages, calls, usage, failed = await explore(
-                explore_model or model, tools, explore_prompt, plan, settings
-            )
+        if explorer is not None:
+            pages, calls, usage, failed = await explorer(plan)
+        else:
+            # Step 5: one browser for the whole exploration. explore() returns a failed model
+            # call instead of raising: an error leaving this block is wrapped by the MCP
+            # client's task group in an ExceptionGroup, which the CLI can't turn into exit 5.
+            async with tools_factory(plan_message(plan)) as tools:
+                pages, calls, usage, failed = await explore(
+                    model, tools, explore_prompt, plan, settings
+                )
         stopped = ""
         if failed is not None and not ollama:  # hosted: a failed call ends the run, as before
             raise AutomationAgentError(
@@ -482,7 +506,9 @@ def make_automation_node(
             knowledge = f"{knowledge}\n\n{extra}" if knowledge else extra
 
         folder = run_dir(settings, state.run_id)
-        prompt = write_message(plan, pages, knowledge)
+        checks = observed_checks(calls)
+        steps = [without_origin(s, origin) for s in proven_steps(calls)]
+        prompt = write_message(plan, pages, knowledge, checks, steps)
         messages: list[BaseMessage] = [system, HumanMessage(prompt)]
         stages: list[str] = []
         attempts: list[dict[str, Any]] = []  # kept for diagnosis if both fail
@@ -524,6 +550,8 @@ def make_automation_node(
                             f"attempt={attempt} scripts={len(scripts)} "
                             f"page_objects={len(page_objects)} snapshots={len(pages)} "
                             f"tool_calls={len(calls)}"
+                            + (f" steps={len(steps)}" if steps else "")
+                            + (f" checks={len(checks)}" if checks else "")
                             + (f" pruned={','.join(pruned)}" if pruned else "")
                             + (f" substituted={','.join(changed)}" if changed else "")
                             + f" gate={','.join(stages)}{found}{stopped}"

@@ -14,7 +14,7 @@ must not decide what a run did.
 """
 
 from agentic_qa.graph import Node, Update
-from agentic_qa.state import HEALABLE, NodeEvent, QualityReport, WorkflowState
+from agentic_qa.state import NodeEvent, QualityReport, WorkflowState
 
 NODE = "evaluation"
 
@@ -72,25 +72,30 @@ def evaluate(state: WorkflowState) -> QualityReport:
                 findings.append(f"{x.test_id}: likely product bug: {x.root_cause[:160]}")
 
     tried = [f for f in state.heal_failures if f.stage != "duplicate"]
-    if state.patches or tried:
-        scores["heal_success"] = _rate(len(state.patches), len(state.patches) + len(tried))
-        counts["patches"] = len(state.patches)
+    made = [p.test_id for p in state.patches] + [a.test_id for a in state.assertion_patches]
+    if made or tried:
+        scores["heal_success"] = _rate(len(made), len(made) + len(tried))
+        counts["patches"] = len(made)
         counts["heals_not_made"] = len(tried)
         # requirements.md §3: never mask a product bug. By construction 0; measured anyway.
-        bugs = {x.test_id for x in state.diagnoses if x.category not in HEALABLE}
-        counts["product_bugs_healed"] = sum(p.test_id in bugs for p in state.patches)
+        bugs = {x.test_id for x in state.diagnoses if not x.healable}
+        counts["product_bugs_healed"] = sum(t in bugs for t in made)
         approved = state.heal_approval is not None and state.heal_approval.approved
-        counts["heals_approved"] = len(state.patches) if approved else 0
+        counts["heals_approved"] = len(made) if approved else 0
         if approved and run is not None and run.run_number > 1:
             after = {o.test_id: o.status for o in run.outcomes}
-            healed = [p.test_id for p in state.patches]
             scores["healed_tests_pass"] = _rate(
-                sum(after.get(t) == "passed" for t in healed), len(healed)
+                sum(after.get(t) == "passed" for t in made), len(made)
             )
         for p in state.patches:
             findings.append(
                 f"heal {p.element}: {p.old_locator} -> {p.new_locator} "
                 f"(conf {p.confidence}, {'approved' if approved else 'not approved'})"
+            )
+        for a in state.assertion_patches:
+            findings.append(
+                f"assertion {a.spec_path}: {'; '.join(a.old)} -> {'; '.join(a.new)} "
+                f"({'approved' if approved else 'not approved'})"
             )
         for f in tried:
             findings.append(f"not healed {f.test_id} at {f.stage}: {f.reason[:160]}")

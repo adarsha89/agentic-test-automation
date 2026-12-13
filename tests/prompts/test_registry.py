@@ -204,7 +204,7 @@ def test_failure_prompt_defines_every_category_and_leaks_no_label() -> None:
 def test_explore_v3_is_the_default_and_says_click_do_not_guess_urls() -> None:
     # 2026-12-10: qwen2.5 navigated to a guessed /cart/checkout instead of clicking "Checkout"
     spec = get_prompt("automation_explore")
-    assert spec.version == "v4"
+    assert spec.version == "v5"
     text = _flat(spec.render().text)
     assert "click the link or button in the latest snapshot" in text
     assert "Never guess a URL" in text
@@ -243,7 +243,7 @@ def test_hosted_write_prompt_has_the_original_locator_format_and_no_ollama_rules
 def test_write_prompts_say_which_names_are_reserved(name: str) -> None:
     # SHOP-17, 2026-12-10: an action named goto on both attempts (Claude)
     spec = get_prompt(name)
-    assert spec.version == {"automation_write": "v9", "automation_write_hosted": "v6"}[name]
+    assert spec.version == {"automation_write": "v12", "automation_write_hosted": "v9"}[name]
     assert "Never name an element or action page, goto or constructor" in _flat(spec.render().text)
     # v5 keeps v4's naming rule (Ollama); the hosted prompt still has no Ollama-only rules
     assert ("its own name" in _flat(spec.render().text)) == (name == "automation_write")
@@ -262,6 +262,15 @@ def test_write_prompts_forbid_other_imports(name: str) -> None:
     )
 
 
+@pytest.mark.parametrize("name", ["automation_write", "automation_write_hosted"])
+def test_write_prompts_say_how_to_check_a_list_of_options(name: str) -> None:
+    # SHOP-11, 2026-12-12: toHaveText([...]) on the combobox itself (one element) can't pass
+    text = _flat(get_prompt(name).render().text)
+    assert "toHaveText with a list of texts needs an element that matches one item" in text
+    assert "never pass a list of texts to the dropdown itself" in text
+    assert "unless a script checks them as a list" in text  # no clash with "never one element"
+
+
 # ---- D94: the app's kind is a variable, not "a web shop" -----------------------------------
 
 # the prompts that said "$target_app_name, a web shop" -> (that version, the D94 version)
@@ -278,7 +287,12 @@ DESCRIBED = {
 
 
 # defaults released after D94 (they keep its wording)
-LATER = {"automation_write": "v9", "automation_write_hosted": "v6"}
+LATER = {
+    "automation_explore": "v5",
+    "automation_write": "v12",
+    "automation_write_hosted": "v9",
+    "failure_analysis": "v3",
+}
 
 
 @pytest.mark.parametrize("name", DESCRIBED)

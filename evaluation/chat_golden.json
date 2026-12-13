@@ -1,0 +1,23 @@
+[
+  {"id": "tax-rate", "question": "What tax rate does the checkout use, and how is it rounded?", "sources": ["shopflow_checkout_notes.txt", "shopflow_requirements.json", "shopflow_cart_and_orders.pdf"], "contains": ["8"]},
+  {"id": "locked-user", "question": "Which message does locked_out_user see with the correct password?", "sources": ["shopflow_product_overview.md", "shopflow_requirements.json", "shopflow_ui_messages.html"], "contains": ["this user has been locked out"]},
+  {"id": "default-sort", "question": "In which order are the products listed by default?", "sources": ["shopflow_product_overview.md", "shopflow_requirements.json"], "contains": ["A to Z"]},
+  {"id": "hoodie-price", "question": "How much does the Zip Hoodie cost before tax?", "sources": ["shopflow_product_catalogue.csv"], "contains": ["49.99"]},
+  {"id": "first-name-error", "question": "What error does checkout show when First Name is empty?", "sources": ["shopflow_checkout_notes.txt", "shopflow_requirements.json", "shopflow_ui_messages.html"], "contains": ["First Name is required"]},
+  {"id": "no-orders", "question": "What does the orders page show when the user has no orders?", "sources": ["shopflow_cart_and_orders.pdf", "shopflow_requirements.json", "shopflow_ui_messages.html"], "contains": ["You have no orders yet"]},
+  {"id": "postal-code-conflict", "question": "Is Postal Code required at checkout?", "sources": ["shopflow_checkout_notes.txt"], "contains": ["optional", "required"]},
+  {"id": "postal-code-conflict-rephrased", "question": "Can I leave the postal code empty?", "sources": ["shopflow_checkout_notes.txt"], "contains": ["disagree"], "known_gap": "qwen2.5:14b misses this contradiction when the question is phrased as a yes/no (2026-12-12)"},
+  {"id": "cart-after-logout", "question": "Is the cart kept after logging out and logging in again?", "sources": ["shopflow_cart_and_orders.pdf", "shopflow_requirements.json"], "contains": []},
+  {"id": "cart-columns", "question": "Which columns does the cart page show?", "sources": ["shopflow_cart_and_orders.pdf", "shopflow_requirements.json"], "contains": ["Quantity"]},
+  {"id": "logout-message", "question": "Which message appears after logging out?", "sources": ["shopflow_product_overview.md", "shopflow_requirements.json", "shopflow_ui_messages.html"], "contains": ["You have been logged out"]},
+  {"id": "login-page-object", "question": "Which page object covers the login page, and in which file is it?", "sources": ["pages/shopflow/login.page.ts"], "contains": ["LoginPage"]},
+  {"id": "products-page-object", "question": "What does the ProductsPage page object offer?", "sources": ["pages/shopflow/products.page.ts"], "contains": []},
+  {"id": "login-spec", "question": "What does the Playwright login spec test?", "sources": ["tests/ui/shopflow/login.spec.ts"], "contains": []},
+  {"id": "test-users", "question": "Where are the ShopFlow test users defined in the automation repo?", "sources": ["data/shopflow/shopflow-users.data.ts"], "contains": ["shopflow-users.data.ts"]},
+  {"id": "followup-total", "history": [["What is the total for one Coffee Mug, tax included?", "The total is $10.79."]], "question": "And for a Water Bottle?", "sources": ["shopflow_product_catalogue.csv"], "contains": ["25.92"]},
+  {"id": "followup-page-object", "history": [["Which page object covers the login page?", "LoginPage in pages/shopflow/login.page.ts."]], "question": "Which class does it extend?", "sources": ["pages/shopflow/login.page.ts"], "contains": ["BasePage"]},
+  {"id": "no-ceo", "question": "What is the phone number of the ShopFlow CEO?", "sources": []},
+  {"id": "no-refunds", "question": "How many days does a customer have to return a product for a refund?", "sources": []},
+  {"id": "no-discounts", "question": "Which discount codes are active this month?", "sources": []},
+  {"id": "no-hosting", "question": "In which cloud region is ShopFlow hosted?", "sources": []}
+]

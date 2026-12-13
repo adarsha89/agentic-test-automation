@@ -62,6 +62,16 @@ EXPLORATION_TOOLS = frozenset(
         "browser_wait_for",
         "browser_handle_dialog",
         "browser_close",
+        # --caps=testing (D101), all five: they read the page and change nothing
+        "browser_generate_locator",
+        "browser_verify_element_visible",
+        "browser_verify_list_visible",
+        "browser_verify_text_visible",
+        "browser_verify_value",  # the only way to see a dropdown option's value
+        # Some more useful tools
+        "browser_console_messages",
+        "browser_network_requests",
+        "browser_network_request",
     }
 )
 FILE_ARGS = frozenset({"filename"})  # arguments that make the server write a file
@@ -268,10 +278,14 @@ def _replace(value: object, old: str, new: str) -> object:
 def _redact(result: MCPToolCallResult, secret: str) -> MCPToolCallResult:
     if not isinstance(result, CallToolResult):
         return result
+    # "### Ran Playwright code" has it as a JS string: 'it\\'s' for it's
+    escaped = secret.replace("\\", "\\\\").replace("'", "\\'")
+
+    def hide(text: str) -> str:
+        return text.replace(escaped, PASSWORD_PLACEHOLDER).replace(secret, PASSWORD_PLACEHOLDER)
+
     content = [
-        c.model_copy(update={"text": c.text.replace(secret, PASSWORD_PLACEHOLDER)})
-        if isinstance(c, TextContent)
-        else c
+        c.model_copy(update={"text": hide(c.text)}) if isinstance(c, TextContent) else c
         for c in result.content
     ]
     return result.model_copy(update={"content": content})
@@ -310,6 +324,7 @@ def server_connection(settings: Settings) -> StdioConnection:
             "--browser=chromium",  # the bundled browser that `npx playwright install` provides
             f"--allowed-origins={str(settings.target_base_url).rstrip('/')}",
             "--no-webmcp",  # a page must not be able to add tools to the agent
+            "--caps=testing",  # browser_verify_* and browser_generate_locator; no devtools
             "--image-responses=omit",  # text snapshots only, never images into the prompt
             f"--output-dir={OUTPUT_DIR}",
             "--timeout-navigation=15000",

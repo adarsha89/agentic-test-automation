@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
 
 from agentic_qa.config import Settings, get_settings
-from agentic_qa.llm_cli import ClaudeCLIChatModel
+from agentic_qa.llm_cli import ClaudeCLIChatModel, cli_model
 from agentic_qa.state import ModelUsage
 
 
@@ -35,21 +35,18 @@ def chat_config(settings: Settings, agent: str = "automation") -> ModelConfig:
 def get_chat_model(
     settings: Settings | None = None, agent: str = "automation", *, tools: bool = False
 ) -> BaseChatModel:
-    """tools=True: the model calls tools (the Automation Agent's explore step), so it is never
-    the claude CLI, which runs its own loop and returns text (llm_cli)."""
+    """tools=True: for a LangChain agent that calls tools, so it is never the claude CLI, which
+    runs its own loop and returns text (llm_cli). The workflow's explore step doesn't need it:
+    with USE_CLAUDE_CLI_MODEL it runs through agents/explore_cli.py."""
     s = settings or get_settings()
-    provider, name = s.model_for(agent)
     if s.use_claude_cli_model and not tools:
-        # the CLI picks its own default when the configured model is not a Claude model
-        return ClaudeCLIChatModel(
-            model=name if provider == "anthropic" else None, timeout_s=s.claude_cli_timeout_s
-        )
+        return ClaudeCLIChatModel(model=cli_model(s, agent), timeout_s=s.claude_cli_timeout_s)
     model = make_chat_model(chat_config(s, agent))
     if isinstance(model, ChatOllama):
         # Ollama only (ollama-fixes 1.1): its default context is small and it truncates
         # silently: a long DOM snapshot (Step 6) would push the instructions out.
         model = model.model_copy(update={"num_ctx": s.ollama_num_ctx})
-    elif provider == "anthropic":
+    elif s.model_for(agent)[0] == "anthropic":
         # The shared factory always passes `temperature`, but current Claude models reject
         # sampling parameters with a 400 (and every model does from API version 2026-10-21).
         # None = not sent; the model's default sampling applies.

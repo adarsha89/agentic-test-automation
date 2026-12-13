@@ -174,6 +174,9 @@ def approve_heal(state: WorkflowState) -> Update:
             "kind": "approve_heal",
             "run_id": state.run_id,
             "patches": [p.model_dump() for p in state.patches],
+            "assertion_patches": [
+                p.model_dump(exclude={"old_code", "new_code"}) for p in state.assertion_patches
+            ],
         },
         response_schema=ApprovalDecision,
     )
@@ -287,7 +290,7 @@ def make_after_failure_analysis(
 
 
 def after_self_healing(state: WorkflowState) -> Literal["approve_heal", "evaluation"]:
-    return "approve_heal" if state.patches else "evaluation"
+    return "approve_heal" if state.patches or state.assertion_patches else "evaluation"
 
 
 def after_heal_approval(state: WorkflowState) -> Literal["execution", "evaluation"]:

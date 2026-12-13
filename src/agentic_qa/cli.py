@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from agentic_qa.agents.automation import AutomationAgentError, make_automation_node
 from agentic_qa.agents.evaluation import make_evaluation_node
 from agentic_qa.agents.execution import ExecutionAgentError, make_execution_node, run_folder
+from agentic_qa.agents.explore_cli import make_cli_explorer
 from agentic_qa.agents.failure_analysis import make_failure_analysis_node
 from agentic_qa.agents.integrations import (
     make_commit_tests_node,
@@ -41,6 +42,7 @@ from agentic_qa.agents.requirement import make_requirement_node
 from agentic_qa.agents.self_healing import make_apply_heal_node, make_self_healing_node
 from agentic_qa.agents.stubs import stub_nodes
 from agentic_qa.agents.test_design import TestDesignAgentError, make_test_design_node
+from agentic_qa.approvals import describe_approval
 from agentic_qa.automation.gate import run_gate
 from agentic_qa.automation.writer import run_dir, write_scripts, write_snapshots
 from agentic_qa.automation_repo import RepoError
@@ -163,15 +165,13 @@ def ask_human(payload: Any, reviewer: str, settings: Settings | None = None) -> 
     if payload["kind"] == "approve_repo_changes":  # the diff as a diff, not a JSON string
         print(json.dumps({k: v for k, v in payload.items() if k != "diff"}, indent=2))
         print(payload["diff"])
-        print(
-            "Approve writes these files to automation_repo/ on that branch; "
-            "nothing is committed unless --commit (asked separately)."
-        )
     else:
         print(json.dumps(payload, indent=2, default=str))
     if payload["kind"] == "approve_scripts" and settings is not None and "repo" not in payload:
         print(debug_command(settings, payload["run_id"]))
-    answer = input("Approve? [y/N] ").strip().lower()  # anything but "y" = reject
+    text = describe_approval(payload, settings)  # D103: last, so long details can't hide it
+    print(text.block())
+    answer = input(text.prompt()).strip().lower()  # anything but "y" = reject
     return {"approved": answer == "y", "reviewer": reviewer}
 
 
@@ -717,7 +717,11 @@ def main(argv: list[str] | None = None) -> int:
                     gate=run_gate,
                     retriever=retriever,
                     ollama=explore_on_ollama,
-                    explore_model=get_chat_model(settings, "automation", tools=True),
+                    explorer=(  # D97: the claude CLI explores only when the switch is on
+                        make_cli_explorer(settings, prompts["automation_explore"])
+                        if settings.use_claude_cli_model
+                        else None
+                    ),
                 ),
             )
         nodes = dataclasses.replace(
