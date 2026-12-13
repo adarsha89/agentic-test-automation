@@ -16,6 +16,7 @@ def eval_tools(calls: Sequence[ToolCall]) -> list[EvalToolCall]:
         for c in calls
     ]
 
+
 class ObservedRetriever:
     """A Retriever that adds a retriever span. Pass it as `retriever=` to a node factory.
 

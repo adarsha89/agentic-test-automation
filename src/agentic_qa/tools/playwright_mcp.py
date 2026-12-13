@@ -71,8 +71,7 @@ EXPLORATION_TOOLS = frozenset(
         # Some more useful tools
         "browser_console_messages",
         "browser_network_requests",
-        "browser_network_request"
-
+        "browser_network_request",
     }
 )
 FILE_ARGS = frozenset({"filename"})  # arguments that make the server write a file
