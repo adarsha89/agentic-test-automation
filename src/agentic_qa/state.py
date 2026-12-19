@@ -144,6 +144,8 @@ LocatorText = Annotated[
 ]
 # A TypeScript member name: cartBadge, login, username
 Member = Annotated[str, StringConstraints(pattern=r"^[a-z][A-Za-z0-9]{0,39}$")]
+# How sure the writer is of a locator (automation_write v17 / hosted v14, 2026-12-19)
+LocatorConfidence = Literal["high", "medium", "low"]
 RESERVED_MEMBERS = frozenset({"page", "goto", "constructor"})
 # what each reserved member already is in a generated page object (said in the error)
 RESERVED_WHY = {
@@ -212,6 +214,12 @@ class LocatorSpec(Artifact):
     within_has_text: LocatorText | None = None
     within_has: Locator | None = None
     has_text: LocatorText | None = None
+    # What the writer says about the locator (v17 / hosted v14): kept in the page objects'
+    # JSON, never rendered into TypeScript. `validated`: it checked the locator in the live
+    # browser. Optional: older prompts and Step 9's candidates don't give them.
+    confidence: LocatorConfidence | None = None
+    validated: bool | None = None
+    reason: str = Field(default="", max_length=200)
 
     @model_validator(mode="after")
     def _filters_need_a_container(self) -> "LocatorSpec":
@@ -578,6 +586,9 @@ class HostedLocatorSpec(Artifact):
     within_has_text: LocatorText | None = None
     within_has: HostedLocator | None = None
     has_text: LocatorText | None = None
+    confidence: LocatorConfidence | None = None
+    validated: bool | None = None
+    reason: str = Field(default="", max_length=200)
 
     def to_spec(self) -> LocatorSpec:
         return LocatorSpec(
@@ -586,6 +597,9 @@ class HostedLocatorSpec(Artifact):
             within_has_text=self.within_has_text,
             within_has=self.within_has.to_locator() if self.within_has else None,
             has_text=self.has_text,
+            confidence=self.confidence,
+            validated=self.validated,
+            reason=self.reason,
         )
 
 

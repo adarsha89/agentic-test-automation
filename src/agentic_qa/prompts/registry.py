@@ -83,7 +83,8 @@ AUTOMATION_EXPLORE_INSTRUCTIONS = (
 # has no `pages`, so AutomationDraft rejects it since the revision).
 AUTOMATION_WRITE_INSTRUCTIONS = (
     "Copy names and texts exactly from the snapshots",
-    "Prefer role, then text, label, placeholder, alt_text, title; use test_id only when",
+    # v17 / hosted v14 / external v6 (2026-12-19): locator priority, live validation (MCP)
+    "Prefer semantic locators using the following priority:",
     "One element per thing a scenario uses",
     "Never invent elements, texts or paths that the snapshots don't show.",
     "Never name an element or action page, goto or constructor",
@@ -111,6 +112,12 @@ AUTOMATION_WRITE_INSTRUCTIONS = (
     # SHOP-20, 2026-12-17: the story said $5.99, the page $9.99, and the test checked $9.99
     "Expected values come from the plan, never from the page.",
     "- mismatches: only when a page you explored contradicts a value the plan expects",
+    "Never invent test IDs, labels, accessible names or DOM attributes.",
+    "Use Playwright MCP to validate doubtful or ambiguous locators against the actual application.",
+    "Allow a maximum of three refinement attempts per unresolved locator.",
+    "If no reliable locator can be identified, mark it as unresolved and report the reason.",
+    "Do not modify application data or perform destructive actions solely for locator validation.",
+    "Do not change scenario steps or expected results merely to make locator validation pass.",
 )
 
 # Hosted models only (Anthropic, OpenAI): the write prompt without the Ollama-only rules
@@ -210,12 +217,12 @@ DEFAULT_VERSIONS: dict[str, str] = {
     "repo_analysis": "v2",
     "repo_write": "v2",
     "automation_explore": "v5",
-    "automation_write": "v16",
+    "automation_write": "v17",
     "test_design_hosted": "v2",
-    "automation_write_hosted": "v13",
+    "automation_write_hosted": "v14",
     "automation_explore_external": "v1",
-    "automation_write_external": "v5",
-    "automation_write_hosted_external": "v5",
+    "automation_write_external": "v6",
+    "automation_write_hosted_external": "v6",
     "failure_analysis": "v3",
     "self_healing": "v2",
 }

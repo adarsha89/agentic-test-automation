@@ -243,7 +243,7 @@ def test_hosted_write_prompt_has_the_original_locator_format_and_no_ollama_rules
 def test_write_prompts_say_which_names_are_reserved(name: str) -> None:
     # SHOP-17, 2026-12-10: an action named goto on both attempts (Claude)
     spec = get_prompt(name)
-    assert spec.version == {"automation_write": "v16", "automation_write_hosted": "v13"}[name]
+    assert spec.version == {"automation_write": "v17", "automation_write_hosted": "v14"}[name]
     assert "Never name an element or action page, goto or constructor" in _flat(spec.render().text)
     # v5 keeps v4's naming rule (Ollama); the hosted prompt still has no Ollama-only rules
     assert ("its own name" in _flat(spec.render().text)) == (name == "automation_write")
@@ -384,8 +384,8 @@ DESCRIBED = {
 # defaults released after D94 (they keep its wording)
 LATER = {
     "automation_explore": "v5",
-    "automation_write": "v16",
-    "automation_write_hosted": "v13",
+    "automation_write": "v17",
+    "automation_write_hosted": "v14",
     "failure_analysis": "v3",
 }
 
@@ -476,7 +476,7 @@ REVIEWED = {
 def test_the_expected_values_rule_and_mismatches_are_the_only_changes(name: str, old: str) -> None:
     # SHOP-20, 2026-12-17: AC-3 said $5.99, the test checked the $9.99 the page showed
     before = get_prompt(name, old).template.splitlines()
-    after = get_prompt(name).template.splitlines()
+    after = get_prompt(name, MISMATCHES[name]).template.splitlines()
     assert [line for line in before if line not in after] == []
     added = [line for line in after if line not in before]
     assert added[0].startswith("- mismatches: only when a page you explored contradicts")
@@ -489,3 +489,51 @@ def test_the_expected_values_rule_and_mismatches_are_the_only_changes(name: str,
     )
     assert rule == after.index("  such as toBeVisible or toHaveText, or with toHaveURL.") + 1
     assert len(added) == 5 + 4
+
+
+# the versions with the expected-values rule; the next ones check locators in the browser
+MISMATCHES = {
+    "automation_write": "v16",
+    "automation_write_hosted": "v13",
+    "automation_write_external": "v5",
+    "automation_write_hosted_external": "v5",
+}
+LOCATOR_SECTIONS = (
+    "## Intelligent locator generation",
+    "## Live browser locator validation and refinement",
+)
+LOCATOR_FIELDS = (
+    "      - confidence: high, medium, low.",
+    "      - validated: true/false.",
+    "      - reason: why this locator strategy was selected.",
+)
+
+
+@pytest.mark.parametrize(("name", "old"), list(MISMATCHES.items()))
+def test_the_locator_rules_are_the_only_changes(name: str, old: str) -> None:
+    # 2026-12-19, at the user's request: a locator priority list, two locator sections, and
+    # three locator fields; the writer may check its locators with Playwright MCP
+    before = get_prompt(name, old).template.splitlines()
+    after = get_prompt(name).template.splitlines()
+    removed = [line for line in before if line not in after]
+    assert len(removed) == 2 and removed[0].startswith("- Prefer role, then text, label")
+    added = [line for line in after if line not in before]
+    assert all(section in added for section in LOCATOR_SECTIONS)
+    target = after.index(next(line for line in after if line.startswith("      - target:")))
+    fields = after.index(LOCATOR_FIELDS[0])
+    assert after[fields : fields + 3] == list(LOCATOR_FIELDS) and fields > target
+    assert after.index(LOCATOR_SECTIONS[1]) < after.index("## Rules for scripts")
+    assert "- " not in after and "- Prefer semantic locators using the following priority:" in after
+
+
+@pytest.mark.parametrize("name", list(MISMATCHES))
+def test_the_locator_rules_are_in_the_rule_list(name: str) -> None:
+    # every write variant must carry the registry's live-validation rules (scored in Step 10)
+    text = _flat(get_prompt(name).template)
+    for rule in (
+        "Use Playwright MCP to validate doubtful or ambiguous locators against the actual "
+        "application.",
+        "Allow a maximum of three refinement attempts per unresolved locator.",
+        "Do not change scenario steps or expected results merely to make locator validation pass.",
+    ):
+        assert rule in text

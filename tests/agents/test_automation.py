@@ -17,8 +17,10 @@ from ollama import ResponseError
 from pydantic import HttpUrl, ValidationError
 
 from agentic_qa.agents.automation import (
+    BUDGET_SPENT,
     GATE_HINTS,
     MAX_SCHEMA_ERRORS,
+    NO_ANSWER,
     AutomationAgentError,
     Explored,
     collect,
@@ -132,11 +134,20 @@ def _node(
     browser: FakeBrowser,
     *,
     ollama: bool = True,
+    write_tools: bool = False,
 ) -> AsyncNode:
     """ollama=True by default: most tests here cover the Ollama answer format and its
-    workarounds (DRAFT is in that format). Hosted-model tests pass ollama=False."""
+    workarounds (DRAFT is in that format). Hosted-model tests pass ollama=False.
+    write_tools=False by default: the tool-free write call; the browser tests pass True."""
     return make_automation_node(
-        model, EXPLORE, WRITE, settings=settings, tools_factory=browser, gate=gate, ollama=ollama
+        model,
+        EXPLORE,
+        WRITE,
+        settings=settings,
+        tools_factory=browser,
+        gate=gate,
+        ollama=ollama,
+        write_tools=write_tools,
     )
 
 
@@ -1178,3 +1189,131 @@ async def test_no_mismatch_clears_those_of_an_earlier_draft(sandbox_settings: Se
     model = fake_model(*_explore_turns(), script_call(DRAFT))
     update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(state)
     assert update["expectation_mismatches"] == ()
+
+
+# ---- the writer checks its locators in the browser (2026-12-19) ----------------------------
+
+
+def _write_turns(*answer: AIMessage, snapshots: int = 1) -> list[AIMessage]:
+    """The write step's turns: browser_snapshot calls, then the answer."""
+    return [tool_turn("browser_snapshot", {}, f"w{i}") for i in range(snapshots)] + list(answer)
+
+
+async def test_the_writer_checks_the_page_in_the_same_browser(sandbox_settings: Settings) -> None:
+    model = fake_model(*_explore_turns(), *_write_turns(script_call(DRAFT)))
+    gate, browser = ScriptedGate(PASSED), FakeBrowser()
+
+    update = await _node(model, sandbox_settings, gate, browser, write_tools=True)(STATE)
+
+    assert browser.opened == 1  # one browser: exploring and writing
+    assert [c[0] for c in browser.calls] == ["browser_navigate", "browser_snapshot"] * 1 + [
+        "browser_snapshot"
+    ]
+    # the write step's browser call is traced; the answer is not a browser call
+    assert [c.name for c in update["tool_calls"]] == [
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_snapshot",
+    ]
+    assert [u.node for u in update["usage"]] == ["automation_explore"] * 3 + [
+        "automation_write"
+    ] * 2
+    first_write = model.calls[3]
+    assert "Start URL: http://127.0.0.1:8000/login" in _text(first_write[-1])
+    assert isinstance(model.calls[4][-1], ToolMessage)  # it saw the snapshot, then answered
+    assert [s.path for s in update["scripts"]] == ["sc-1.spec.ts", "sc-2.spec.ts"]
+
+
+async def test_without_write_tools_the_writer_gets_no_browser(sandbox_settings: Settings) -> None:
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
+
+    assert "Start URL" not in _text(model.calls[-1][-1])
+    assert [c.name for c in update["tool_calls"]] == ["browser_navigate", "browser_snapshot"]
+
+
+async def test_browser_calls_past_the_budget_are_not_run(sandbox_settings: Settings) -> None:
+    settings = sandbox_settings.model_copy(update={"max_write_tool_calls": 1})
+    model = fake_model(*_explore_turns(), *_write_turns(script_call(DRAFT), snapshots=2))
+    browser = FakeBrowser()
+
+    await _node(model, settings, ScriptedGate(PASSED), browser, write_tools=True)(STATE)
+
+    assert [c[0] for c in browser.calls].count("browser_snapshot") == 2  # explore 1 + write 1
+    refused = model.calls[-1][-1]
+    assert isinstance(refused, ToolMessage) and refused.content == BUDGET_SPENT
+
+
+async def test_a_writer_out_of_turns_fails_the_attempt_and_retries(
+    sandbox_settings: Settings,
+) -> None:
+    settings = sandbox_settings.model_copy(update={"max_write_model_calls": 2})
+    model = fake_model(
+        *_explore_turns(),
+        *_write_turns(snapshots=2),  # attempt 1: two turns, no answer
+        *_write_turns(script_call(DRAFT), snapshots=0),  # attempt 2 answers at once
+    )
+
+    update = await _node(model, settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True)(
+        STATE
+    )
+
+    assert "gate=schema,passed" in update["events"][0].detail
+    retry = _text(model.calls[-1][-1])
+    assert retry.startswith("Your scripts did not pass the checks: " + NO_ANSWER)
+
+
+async def test_an_invalid_draft_with_the_browser_is_a_schema_error_retried(
+    sandbox_settings: Settings,
+) -> None:
+    bad = script_call({"pages": [], "scripts": DRAFT["scripts"]})
+    model = fake_model(*_explore_turns(), bad, script_call(DRAFT))
+
+    update = await _node(
+        model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True
+    )(STATE)
+
+    assert "gate=schema,passed" in update["events"][0].detail
+
+
+async def test_an_error_with_the_browser_open_is_raised_as_it_is(
+    sandbox_settings: Settings,
+) -> None:
+    # not wrapped in an ExceptionGroup by the browser's block: the CLI maps this to exit 5
+    model = fake_model(*_explore_turns(), *_write_turns(snapshots=0), final_turn("done"))
+    settings = sandbox_settings.model_copy(update={"max_write_attempts": 1})
+
+    with pytest.raises(AutomationAgentError, match="no gated scripts"):
+        await _node(model, settings, ScriptedGate(), FakeBrowser(), write_tools=True)(STATE)
+
+
+async def test_a_name_seen_only_by_the_writer_counts_as_grounded(
+    sandbox_settings: Settings,
+) -> None:
+    # exploring saw only the products page; the writer opened the login page itself
+    class ProductsFirst(FakeBrowser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.snapshots = iter([PRODUCTS_PAGE, LOGIN_PAGE])
+
+        def _tool(self, name: str, answer: str) -> BaseTool:
+            if name != "browser_snapshot":
+                return super()._tool(name, answer)
+
+            async def run(**kwargs: Any) -> str:
+                self.calls.append((name, kwargs))
+                return next(self.snapshots)
+
+            schema = {"type": "object", "properties": {}}
+            return StructuredTool.from_function(
+                coroutine=run, name=name, description=name, args_schema=schema
+            )
+
+    model = fake_model(*_explore_turns(), *_write_turns(script_call(DRAFT)))
+
+    update = await _node(
+        model, sandbox_settings, ScriptedGate(PASSED), ProductsFirst(), write_tools=True
+    )(STATE)
+
+    assert [p.path for p in update["pages"]] == ["pages/login.page.ts"]

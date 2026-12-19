@@ -5,6 +5,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 import agentic_qa.state as state_module
+from agentic_qa.automation.pages import render_locator
 from agentic_qa.state import (
     STATE_TYPES,
     AcceptanceCriterion,
@@ -15,6 +16,8 @@ from agentic_qa.state import (
     FailureDiagnosis,
     GeneratedPage,
     GeneratedScript,
+    HostedLocatorSpec,
+    LocatorSpec,
     ModelUsage,
     Question,
     RequirementDraft,
@@ -283,3 +286,28 @@ def test_failure_diagnosis_defaults_keep_step_2_callers_working() -> None:
     assert (d.signal, d.grounded, d.model_category, d.evidence) == ("other", True, None, ())
     assert d.healable and d.heal_blocked is None
     assert not d.model_copy(update={"heal_blocked": "no element with role 'alert'"}).healable
+
+
+# ---- what the writer says about a locator (automation_write v17 / hosted v14) -------------
+
+
+def test_locator_fields_are_kept_as_data_and_not_rendered() -> None:
+    hosted = HostedLocatorSpec.model_validate(
+        {
+            "target": {"strategy": "role", "role": "button", "value": "Login"},
+            "confidence": "high",
+            "validated": True,
+            "reason": "unique button with an accessible name",
+        }
+    )
+    spec = hosted.to_spec()
+    assert (spec.confidence, spec.validated) == ("high", True)
+    assert spec.reason == "unique button with an accessible name"
+    plain = LocatorSpec.model_validate({"target": {"role": "button", "name": "Login"}})
+    assert render_locator(spec) == render_locator(plain)  # never in the TypeScript
+    assert (plain.confidence, plain.validated, plain.reason) == (None, None, "")
+
+
+def test_a_locator_confidence_is_high_medium_or_low() -> None:
+    with pytest.raises(ValidationError):
+        LocatorSpec.model_validate({"target": {"text": "Login"}, "confidence": "sure"})

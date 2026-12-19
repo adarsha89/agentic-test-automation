@@ -357,6 +357,27 @@ justified promoting it (Step 10 adds the scores).
   by failure analysis (analysis.guard.story_guard) to keep such a failure a product bug.
   Nothing else changed. Not yet measured.
 
+### automation_write v17 / automation_write_hosted v14 (2026-12-19)
+
+- At the user's request: the writer checks its locators in the live app. The write step is no
+  longer one tool-free call: it is a `create_agent` loop over the same guarded Playwright MCP
+  tools as exploring, in the same browser (still logged in), with `AutomationDraft` as its
+  structured answer (agents/automation.py). Browser calls are capped in code
+  (`APP_MAX_WRITE_TOOL_CALLS`, `APP_MAX_WRITE_MODEL_CALLS`); 0 tool calls = the old tool-free
+  call. The repair call stays tool-free. The claude CLI model (USE_CLAUDE_CLI_MODEL) can't call
+  LangChain tools, so it keeps the tool-free call.
+- Prompt changes: the locator priority is now a list (role + accessible name, label,
+  placeholder, text, alt text, title, existing stable test ids; label moved before text); two
+  new sections, "Intelligent locator generation" and "Live browser locator validation and
+  refinement" (validate doubtful locators with Playwright MCP, at most three refinements per
+  locator, report an unresolved one instead of guessing, never change data or expected results
+  to make a locator pass); and three optional fields on each locator: `confidence` (high,
+  medium, low), `validated`, `reason`. Code keeps them in the page objects' JSON; they don't
+  change the rendered TypeScript.
+- Hypothesis: fewer gate and run failures from ambiguous locators (strict-mode violations, a
+  label that matches two fields). Cost: more model calls and tokens per write attempt. Not yet
+  measured: run the eval suite and a ShopFlow story before treating these as a baseline.
+
 ## failure_analysis
 
 ### v1 (2026-12-08)
@@ -508,3 +529,11 @@ timeout, P10-2). Prompt alignment is reported only (D58). Report:
 
 - The same expected-values rule and `mismatches` output as automation_write v16 /
   automation_write_hosted v13.
+
+### automation_write_external v6 / automation_write_hosted_external v6 (2026-12-19)
+
+- The same locator rules, live validation and locator fields as automation_write v17 /
+  automation_write_hosted v14. automation_write_external v6 (not the hosted one) also has four
+  extra test-id lines: prefer an existing stable test id over an ambiguous user-facing locator;
+  never invent one; CSS, XPath and positions only as a last resort; weigh uniqueness, stability
+  and meaning. Not yet measured.

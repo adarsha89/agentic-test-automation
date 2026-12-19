@@ -145,6 +145,10 @@ class EngineConfig(BaseModel):
     # failing after the repairs are dropped (named in the run's events) when at least
     # min_gated_fraction of the scenarios passed; 1.0 = every scenario, or the run fails.
     max_write_attempts: int = Field(default=2, ge=1, le=4)
+    # 2026-12-19: the writer checks doubtful locators in the live browser (the explore step's
+    # tools and browser), per write attempt. 0 = no browser: one tool-free call, as before.
+    max_write_tool_calls: int = Field(default=12, ge=0, le=40)
+    max_write_model_calls: int = Field(default=10, ge=2, le=30)  # turns, the answer included
     max_repair_rounds: int = Field(default=3, ge=0, le=5)
     min_gated_fraction: float = Field(default=0.75, ge=0.0, le=1.0)
 

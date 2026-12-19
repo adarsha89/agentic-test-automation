@@ -3,8 +3,11 @@
 Two phases (D22):
 1. explore: a bounded `create_agent` loop over the Step 5 browser tools; the result is the
    page snapshots it saw (text) and a trace of every tool call (rule 4).
-2. write: one structured call (AutomationDraft, no tools): page objects as data + specs
-   (Step 6 revision, POM). Code checks the page data against the snapshots, renders the
+2. write: one structured call (AutomationDraft): page objects as data + specs (Step 6
+   revision, POM). With write_tools (2026-12-19) the call is a bounded `create_agent` loop
+   over the same browser tools, in the same browser, so the model can check doubtful
+   locators live before it answers; otherwise it has no tools. Code checks the page data
+   against the snapshots (the write step's own included), renders the
    page objects, names the files, writes them to this run's sandbox folder and runs the
    gate; problems and gate errors go back to the model once.
 
@@ -31,12 +34,18 @@ from langchain.agents.middleware import (
     AgentMiddleware,
     ModelCallLimitMiddleware,
     ToolCallLimitMiddleware,
+    ToolCallRequest,
+)
+from langchain.agents.structured_output import (
+    StructuredOutputError,
+    StructuredOutputValidationError,
+    ToolStrategy,
 )
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from ollama import ResponseError
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
 
 from agentic_qa.agents.messages import block
 from agentic_qa.automation.checks import observed_checks
@@ -512,6 +521,95 @@ async def explore(
 
 # ---- phase 2: write ------------------------------------------------------------------------
 
+# The write step's answer, by the name every model and test knows (with_structured_output
+# names the tool after the schema's title; ToolStrategy after its class name).
+ANSWER_TOOL = "AutomationDraft"
+WRITE_ANSWERS: dict[bool, type[OllamaAutomationDraft | HostedAutomationDraft]] = {
+    True: create_model(ANSWER_TOOL, __base__=OllamaAutomationDraft),
+    False: create_model(ANSWER_TOOL, __base__=HostedAutomationDraft),
+}
+BUDGET_SPENT = (
+    "Not run: no browser calls are left for this answer. Answer now with AutomationDraft; "
+    "give a locator you could not check validated false."
+)
+NO_ANSWER = (
+    "the model stopped without an AutomationDraft answer (its browser or turn budget ran out, "
+    "or it answered in text)"
+)
+
+
+class BrowserBudget(AgentMiddleware[Any, Any, Any]):
+    """At most `limit` browser calls in one write call; past it a call is not run and the
+    model is told to answer. Not ToolCallLimitMiddleware: it counts the AutomationDraft answer
+    as a tool call too, and with exit_behavior "end" blocks the answer itself (langchain 1.5).
+    The answer is never a tool call this sees: create_agent parses it in the model step."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self.limit = limit
+        self.used = 0
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[Any]],
+    ) -> Any:
+        if self.used >= self.limit:
+            call = request.tool_call
+            return ToolMessage(
+                BUDGET_SPENT, tool_call_id=call["id"], name=call["name"], status="error"
+            )
+        self.used += 1
+        return await handler(request)
+
+
+async def write_with_browser(
+    model: BaseChatModel,
+    tools: list[BaseTool],
+    system: str,
+    messages: Sequence[BaseMessage],
+    *,
+    ollama: bool,
+    settings: EngineConfig,
+) -> tuple[dict[str, Any], list[BaseMessage]]:
+    """One write call in which the model may check its locators in the browser first.
+
+    Returns what with_structured_output(include_raw=True) returns (raw, parsed,
+    parsing_error), so the write loop treats both kinds of call alike, and the messages this
+    call added (browser calls, their results, the answer). handle_errors=False: a draft that
+    fails validation comes back as parsing_error, like the tool-free call, and the write loop
+    retries it with its own error text, instead of create_agent retrying inside its budget."""
+    agent = create_agent(
+        model,
+        tools,
+        system_prompt=system,
+        middleware=[
+            ModelCallLimitMiddleware(run_limit=settings.max_write_model_calls, exit_behavior="end"),
+            BrowserBudget(settings.max_write_tool_calls),
+            OneToolCallPerTurn(),
+        ],
+        response_format=ToolStrategy(
+            WRITE_ANSWERS[ollama], handle_errors=False, tool_message_content="Answer received."
+        ),
+    )
+    sent = len(messages)
+    transcript: list[BaseMessage] = list(messages)
+    final: dict[str, Any] = {}
+    try:
+        # (cast: the input is the agent's state TypedDict; a plain dict is what it accepts)
+        start = cast(Any, {"messages": list(messages)})
+        async for final in agent.astream(start, stream_mode="values"):
+            transcript = cast(list[BaseMessage], final["messages"])
+    except StructuredOutputError as exc:
+        added = [*transcript[sent:], exc.ai_message]
+        cause = exc.source if isinstance(exc, StructuredOutputValidationError) else exc
+        return {"raw": exc.ai_message, "parsed": None, "parsing_error": cause}, added
+    added = transcript[sent:]
+    raw = next((m for m in reversed(added) if isinstance(m, AIMessage)), AIMessage(""))
+    parsed = final.get("structured_response")
+    error = None if parsed is not None else ValueError(NO_ANSWER)
+    return {"raw": raw, "parsed": parsed, "parsing_error": error}, added
+
 
 def to_scripts(plan: TestPlan, draft: AutomationDraft) -> tuple[list[GeneratedScript], list[str]]:
     """Code, not the model: one script per scenario; file names from scenario ids."""
@@ -584,6 +682,7 @@ def make_automation_node(
     retriever: Retriever = NO_RETRIEVER,
     ollama: bool = False,
     explorer: Explorer | None = None,
+    write_tools: bool = False,
 ) -> AsyncNode:
     """tools_factory and gate are parameters, so tests inject fakes (no browser, no Node).
 
@@ -595,7 +694,13 @@ def make_automation_node(
 
     explorer: runs the explore step instead of explore() + tools_factory
     (USE_CLAUDE_CLI_MODEL: explore_cli.make_cli_explorer, which starts its own browser).
-    None = `model` explores, with the tools of tools_factory."""
+    None = `model` explores, with the tools of tools_factory.
+
+    write_tools=True (2026-12-19): the write call may use the browser tools too, to check
+    doubtful locators in the live app (write_with_browser, at most
+    settings.max_write_tool_calls browser calls per attempt). The browser stays open from
+    exploring to the last write attempt, so the writer finds the app as exploring left it
+    (logged in). Repair calls stay tool-free. False: one tool-free call per attempt."""
     schema: type[OllamaAutomationDraft | HostedAutomationDraft] = (
         OllamaAutomationDraft if ollama else HostedAutomationDraft
     )
@@ -605,12 +710,15 @@ def make_automation_node(
     repairing = for_structured_output(model).with_structured_output(ScriptRepair, include_raw=True)
     system = SystemMessage(write_prompt.text)
 
-    async def automation(state: WorkflowState) -> Update:  # parameter MUST be named `state`
-        plan = state.plan
-        if plan is None:
-            raise AutomationAgentError("automation ran without a test plan")
+    async def run(state: WorkflowState, plan: TestPlan, browser: list[BaseTool] | None) -> Update:
+        """browser: the open browser's tools, for exploring and checking locators; None = no
+        browser for the write step (exploring opens its own, as before 2026-12-19)."""
         if explorer is not None:
             pages, calls, usage, failed = await explorer(plan)
+        elif browser is not None:
+            pages, calls, usage, failed = await explore(
+                model, browser, explore_prompt, plan, settings
+            )
         else:
             # Step 5: one browser for the whole exploration. explore() returns a failed model
             # call instead of raising: an error leaving this block is wrapped by the MCP
@@ -668,6 +776,10 @@ def make_automation_node(
         prompt = write_message(plan, pages, knowledge, checks, steps)
         if users := users_block(settings, for_code=True):
             prompt += f"\n\n{users}"
+        if browser is not None and write_tools:  # the snapshots' URLs are relative: the origin
+            prompt += (
+                f"\n\nThe browser is open where exploring ended. Start URL: {start_url(settings)}"
+            )
         revision = len(state.script_change_requests)
         if revision:  # back from "Review the tests" or "Review the failed run" with a comment
             prompt += "\n\n" + change_request_message(
@@ -732,12 +844,31 @@ def make_automation_node(
             codes = {d.scenario_id: d.code for d in parsed.scripts if d.scenario_id in wanted}
             return codes, raw, "" if codes else f"no script for {', '.join(sorted(wanted))}"
 
-        for attempt in range(1, settings.max_write_attempts + 1):
-            out = cast(dict[str, Any], await structured.ainvoke(messages))
-            raw = cast(AIMessage, out["raw"])
-            usage.append(
-                usage_from(raw, node="automation_write", prompt_version=write_prompt.version_id)
+        async def write(messages: Sequence[BaseMessage]) -> dict[str, Any]:
+            """One write call: tool-free, or with the browser (write_tools). What the browser
+            showed joins `explored`, so a name the writer checked live counts as grounded."""
+            version = write_prompt.version_id
+            if browser is None or not write_tools:
+                out = cast(dict[str, Any], await structured.ainvoke(messages))
+                raw = cast(AIMessage, out["raw"])
+                usage.append(usage_from(raw, node="automation_write", prompt_version=version))
+                return out
+            out, answers = await write_with_browser(
+                model, browser, write_prompt.text, messages[1:], ollama=ollama, settings=settings
             )
+            seen, used = collect(answers)
+            calls.extend(c for c in used if c.name != ANSWER_TOOL)
+            explored[:0] = [without_origin(p, origin) for p in reversed(seen)]
+            usage.extend(
+                usage_from(m, node="automation_write", prompt_version=version)
+                for m in answers
+                if isinstance(m, AIMessage) and m.usage_metadata  # not the limit's own message
+            )
+            return out
+
+        for attempt in range(1, settings.max_write_attempts + 1):
+            out = await write(messages)
+            raw = cast(AIMessage, out["raw"])
             parsed = out["parsed"]
             draft: AutomationDraft | None = None
             parse_error: BaseException | None = out["parsing_error"]
@@ -870,5 +1001,22 @@ def make_automation_node(
             f"(gate: {','.join(stages)}): {error[:MAX_LAST_ERROR_CHARS]}"
             f" (sent and answered: {kept_at})"
         )
+
+    async def automation(state: WorkflowState) -> Update:  # parameter MUST be named `state`
+        plan = state.plan
+        if plan is None:
+            raise AutomationAgentError("automation ran without a test plan")
+        if not write_tools:
+            return await run(state, plan, None)
+        # One browser from exploring to the last write attempt. An error leaving this block
+        # would be wrapped by the MCP client's task group in an ExceptionGroup, which the CLI
+        # can't turn into exit 5: it is raised again, as it was, once the browser is closed.
+        failure: Exception | None = None
+        async with tools_factory(plan_message(plan)) as tools:
+            try:
+                return await run(state, plan, tools)
+            except Exception as exc:
+                failure = exc
+        raise failure or AutomationAgentError("the browser closed before the tests were written")
 
     return automation

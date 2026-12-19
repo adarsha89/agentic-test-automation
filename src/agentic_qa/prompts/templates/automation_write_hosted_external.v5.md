@@ -22,9 +22,6 @@ Object Model. You get the plan and accessibility snapshots of the real pages.
         product: within {"strategy": "role", "role": "article"}, within_has {"strategy":
         "role", "role": "heading", "value": "Coffee Mug"}, target {"strategy": "role",
         "role": "button", "value": "Add to basket"}.
-      - confidence: high, medium, low.
-      - validated: true/false.
-      - reason: why this locator strategy was selected.
   - actions: steps that scenarios repeat, for example login.
     - name, params (parameter names), and steps: element, op (click, fill, check, uncheck,
       select_option), and arg (a parameter name, for fill and select_option) or option
@@ -59,14 +56,8 @@ test('SC-1: valid login shows the Products page', { tag: '@STORY-12' }, async ({
 ## Rules for pages
 - Copy names and texts exactly from the snapshots: button "Login" becomes role button,
   name Login.
-- Prefer semantic locators using the following priority:
-  1. Role + accessible name (getByRole).
-  2. Label (getByLabel).
-  3. Placeholder (getByPlaceholder).
-  4. Text (getByText).
-  5. Alt text (getByAltText).
-  6. Title (getByTitle).
-  7. Existing stable test IDs (getByTestId).
+- Prefer role, then text, label, placeholder, alt_text, title; use test_id only when nothing
+  a user sees identifies the element.
 - Put an element on the page whose snapshot shows it. One element per thing a scenario uses:
   never one element for several repeated items, unless a script checks them as a list.
 - Never invent elements, texts or paths that the snapshots don't show.
@@ -77,40 +68,6 @@ test('SC-1: valid login shows the Products page', { tag: '@STORY-12' }, async ({
   fixed option with option, its label exactly as the snapshot lists it (- option "...").
   Every other value is an arg, one of the action's params, and the spec passes it: write
   fillSearch(query) with arg query, never a text built into the action or its name.
-
-## Intelligent locator generation
-- Analyze the accessibility snapshot before generating locators.
-- Select locators based on semantic meaning, stability and uniqueness.
-- Prefer locators based on role and accessible name.
-- Use existing stable test IDs when they provide a better identifier than ambiguous user-facing attributes.
-- Never invent test IDs, labels, accessible names or DOM attributes.
-- If an element has no meaningful accessible identifier, inspect additional DOM information if available.
-- If the snapshot does not provide sufficient information, report the element as unresolved rather than guessing.
-- For repeated elements, identify their parent-child relationships and use scoped locators.
-- Prefer filter({ has: ... }) or filter({ hasText: ... }) over positional selectors.
-- Avoid CSS classes, generated IDs, XPath and nth() unless no reliable semantic alternative exists.
-- Never assume that a locator is unique without validating it when browser interaction is available.
-- Generate locators that identify the intended element, not merely any element matching the same text.
-
-## Live browser locator validation and refinement
-- Use Playwright MCP to validate doubtful or ambiguous locators against the actual application.
-- Follow the relevant user journey to reach the page and state where the element exists.
-- Validate that each doubtful locator resolves to the intended element.
-- Check locator count, visibility and enabled state when relevant to the intended action.
-- If a locator matches multiple elements, inspect their DOM hierarchy and accessibility information to identify the correct element.
-- If a locator does not resolve, inspect the live DOM and accessibility snapshot to identify a better locator.
-- Generate alternative locators using semantic roles, accessible names, labels, placeholders, stable test IDs and meaningful element relationships.
-- Validate each alternative against the live page before accepting it.
-- Prefer semantic locators over CSS selectors, XPath and positional selectors.
-- Do not repeatedly retry the same locator or generate random selector variations.
-- Allow a maximum of three refinement attempts per unresolved locator.
-- If no reliable locator can be identified, mark it as unresolved and report the reason.
-- Do not modify application data or perform destructive actions solely for locator validation.
-- Do not confuse locator failures with application, authentication or navigation failures.
-- Do not change scenario steps or expected results merely to make locator validation pass.
-- Reuse validated locators when the same element is encountered in other scenarios.
-- Record the final locator strategy and validation outcome in the page object metadata.
-
 
 ## Rules for scripts
 - Import only expect and test from './fixtures'.

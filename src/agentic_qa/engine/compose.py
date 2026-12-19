@@ -406,6 +406,9 @@ def _real_nodes(
                 if config.use_claude_cli_model
                 else None
             ),
+            # The writer checks doubtful locators in the browser (2026-12-19). Not the claude
+            # CLI model: it runs its own loop and never returns a LangChain tool call (llm_cli).
+            write_tools=config.max_write_tool_calls > 0 and not config.use_claude_cli_model,
         )
     nodes = dataclasses.replace(
         stub_nodes(),
