@@ -41,7 +41,8 @@ async def start(who: Client) -> str:
     body = {"full_name": "acme/qa"}
     url = urlsplit((await who.ok("POST", f"{who.at}/github/repository", json=body))["url"])
     assert (url.netloc, url.path) == ("github.com", "/login/oauth/authorize")
-    return parse_qs(url.query)["state"][0]
+    state: str = parse_qs(url.query)["state"][0]
+    return state
 
 
 async def back(who: Client, state: str, code: str = "c") -> Any:
