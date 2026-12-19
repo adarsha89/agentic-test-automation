@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_qa.automation_repo.render import change_plan_markdown
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.state import WorkflowState
 
 HISTORY_FILE = "history.jsonl"
@@ -67,7 +67,7 @@ def _who(decision: Any) -> str:
 # ---- model usage, cost, cache --------------------------------------------------------------
 
 
-def usage_rows(state: WorkflowState, settings: Settings) -> list[tuple[Cell, ...]]:
+def usage_rows(state: WorkflowState, settings: EngineConfig) -> list[tuple[Cell, ...]]:
     acc: dict[tuple[str, str], list[int | None]] = {}
     for u in state.usage:
         row = acc.setdefault((u.node, u.prompt_version), [0, 0, 0, None])
@@ -178,7 +178,7 @@ def _artifact(path: str | None, label: str) -> Cell:
 
 
 def build_sections(
-    state: WorkflowState, settings: Settings, history: Sequence[dict[str, Any]]
+    state: WorkflowState, settings: EngineConfig, history: Sequence[dict[str, Any]]
 ) -> list[Section]:
     s: list[Section] = []
     q = state.quality
@@ -501,7 +501,7 @@ def render_html(sections: Sequence[Section], title: str) -> str:
 
 
 def write_report(
-    state: WorkflowState, settings: Settings, folder: Path, *, record: bool = True
+    state: WorkflowState, settings: EngineConfig, folder: Path, *, record: bool = True
 ) -> tuple[Path, Path]:
     """report.md + report.html in the run folder; the run is appended to the history first,
     so the comparison includes it."""

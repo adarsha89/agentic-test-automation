@@ -20,8 +20,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
-from agentic_qa.config import Settings
+from agentic_qa.analysis.facts import error_summary
+from agentic_qa.automation.tags import story_tag
+from agentic_qa.engine.config import EngineConfig
+from agentic_qa.integrations.git import known_bug_failures
+from agentic_qa.integrations.jira import ISSUE_KEY, mismatch_drafts
 from agentic_qa.state import (
+    MAX_FAILURE_CHANGES,
+    MAX_SCRIPT_CHANGES,
     STATE_TYPES,
     ApprovalDecision,
     Clarification,
@@ -67,15 +73,25 @@ class AgentNodes:
     # --commit, after its own approval (D93).
     repo_write: Node | AsyncNode = field(default_factory=lambda: skip)
     apply_repo_changes: Node = field(default_factory=lambda: skip)
+    # The written files' tests, run once in the repo's own style before any commit.
+    check_repo_changes: Node = field(default_factory=lambda: skip)
     # Step 9: writes the approved patches (code). Default: keeps the state as it is (stubs).
     apply_heal: Node = field(default_factory=lambda: keep_pages)
     # Step 11 (code only, agents/integrations.py). Default: skip = the integration is off;
     # the routers then never reach its approval gate.
     seed_facts: Node | AsyncNode = field(default_factory=lambda: skip)
     draft_defects: Node = field(default_factory=lambda: skip)
+    # bugs approved at "Review the tests" (2026-12-18). Default: filing is off, so they are
+    # dropped and the tests are reviewed again
+    file_mismatch_bugs: Node | AsyncNode = field(default_factory=lambda: drop_mismatch_bugs)
     file_defects: Node | AsyncNode = field(default_factory=lambda: skip)
     draft_commit: Node = field(default_factory=lambda: skip)
     commit_tests: Node | AsyncNode = field(default_factory=lambda: skip)
+    # Server mode with a pull request: the repository changes are pushed and opened as a
+    # draft pull request before their review (open_pull_request); the decision marks it ready
+    # for review or closes it (settle_pull_request). Default: skip = no pull request yet.
+    open_pull_request: Node | AsyncNode = field(default_factory=lambda: skip)
+    settle_pull_request: Node | AsyncNode = field(default_factory=lambda: skip)
 
 
 def keep_pages(state: WorkflowState) -> Update:
@@ -86,6 +102,16 @@ def keep_pages(state: WorkflowState) -> Update:
 def skip(state: WorkflowState) -> Update:
     """An integration that is turned off: changes nothing."""
     return {}
+
+
+def drop_mismatch_bugs(state: WorkflowState) -> Update:
+    """file_mismatch_bugs when this run files no bugs (the API refuses such a decision first)."""
+    return {
+        "mismatch_bugs": (),
+        "events": [
+            NodeEvent(node="file_mismatch_bugs", detail="error=filing bugs is off for this run")
+        ],
+    }
 
 
 # ---- human gates (graph-owned: no agent can skip them) -----------------------------------
@@ -132,6 +158,8 @@ def approve_change_plan(state: WorkflowState) -> Update:
             "repo": f"{plan.repo_url} @ {plan.repo_commit[:12]} ({plan.repo_kind})" if plan else "",
             "items": [i.model_dump() for i in plan.items] if plan else [],
             "conventions": plan.conventions if plan else "",
+            # code, not the model: every test added or ported carries it (automation.tags)
+            "story_tag": story_tag(plan.story_id) if plan else "",
         },
         response_schema=ApprovalDecision,
     )
@@ -151,6 +179,22 @@ def approve_scripts(state: WorkflowState) -> Update:
         "scripts": [s.path for s in state.scripts],
         # the human approves the page objects too: they are code that runs (D48)
         "pages": [p.path for p in state.pages],
+        # a reviewer may send the tests back with a comment, MAX_SCRIPT_CHANGES times in all;
+        # never when there is no test plan to write from (entry "execution")
+        # (those sent after a failed run count apart: review_failures)
+        "changes_left": MAX_SCRIPT_CHANGES - _script_changes(state) if state.plan else 0,
+        "change_requests": list(state.script_change_requests),
+        # the writer saw a page contradict the plan: the tests still check the plan's value
+        "mismatches": [m.model_dump() for m in state.expectation_mismatches],
+        # the bugs filed for them from this screen, and Jira's answer when filing failed
+        "filed_bugs": [
+            {"scenario_ids": list(f.test_ids), "key": f.key, "created": f.created}
+            for f in state.filed_defects
+            if f.test_ids
+        ],
+        "bug_error": _bug_error(state),
+        # a bug filed here is linked to this Jira story ("Relates"); None: not from Jira
+        "story_key": _story_key(state),
     }
     if suite is not None:  # --repo-tests (D89): the team repo's code runs in a sandbox copy
         payload |= {
@@ -162,9 +206,142 @@ def approve_scripts(state: WorkflowState) -> Update:
         payload,
         response_schema=ApprovalDecision,  # resume value is validated; returns the model
     )
+    if decision.file_bugs:  # file them, then this question again (after_script_approval)
+        drafts = mismatch_drafts(
+            decision.file_bugs,
+            state.expectation_mismatches,
+            state.filed_defects,
+            story_id=state.story_key or state.story_id,
+            run_id=state.run_id,
+            reviewer=decision.reviewer,
+        )
+        return {
+            "script_approval": None,
+            "mismatch_bugs": drafts,
+            "events": [NodeEvent(node="approve_scripts", detail=f"file_bugs={len(drafts)}")],
+        }
+    if decision.change_requested:
+        if payload["changes_left"] > 0:
+            requests = (*state.script_change_requests, decision.comment.strip())
+            return {
+                "script_approval": decision,
+                "script_change_requests": requests,
+                "events": [
+                    NodeEvent(node="approve_scripts", detail=f"changes_requested={len(requests)}")
+                ],
+            }
+        # none left (the API refuses it first): a rejection, never a third rewrite
+        decision = decision.model_copy(update={"change_requested": False})
     return {
         "script_approval": decision,
         "events": [NodeEvent(node="approve_scripts", detail=f"approved={decision.approved}")],
+    }
+
+
+def _story_key(state: WorkflowState) -> str | None:
+    key = state.story_key or state.story_id
+    return key if ISSUE_KEY.fullmatch(key) else None
+
+
+def _bug_error(state: WorkflowState) -> str:
+    """What went wrong the last time bugs were filed from "Review the tests" ("" if nothing)."""
+    last = next((e for e in reversed(state.events) if e.node == "file_mismatch_bugs"), None)
+    if last is None or " error=" not in f" {last.detail}":
+        return ""
+    return f" {last.detail}".split(" error=", 1)[1]
+
+
+def _script_changes(state: WorkflowState) -> int:
+    """How many change requests "Review the tests" sent (the rest came after a failed run)."""
+    return len(state.script_change_requests) - len(state.failure_change_requests)
+
+
+MAX_FAILURE_TEXT = 3_000  # the failures written into one change request, all together
+
+
+def failure_request(state: WorkflowState, comment: str) -> str:
+    """A change request from "Review the failed run", for the writer and the next review:
+    which tests failed and why (the error, the analysis), then what the reviewer asks."""
+    run = state.execution
+    failed = run.failed if run else ()
+    diagnosed = {d.test_id: d for d in state.diagnoses}
+    lines = []
+    for o in failed:
+        line = f"- {o.test_id}: {error_summary(o.error) or o.status}"
+        if d := diagnosed.get(o.test_id):
+            line += f" (analysis: {d.category}: {d.root_cause})"
+        lines.append(line)
+    listed = "\n".join(lines)
+    if len(listed) > MAX_FAILURE_TEXT:
+        listed = listed[:MAX_FAILURE_TEXT] + " … (cut)"
+    total = len(run.outcomes) if run else 0
+    return (
+        f"After run {run.run_number if run else '?'} failed ({len(failed)} of {total} tests):\n"
+        f"{listed}\nThe reviewer asks: {comment.strip()}"
+    )
+
+
+def review_failures(state: WorkflowState) -> Update:
+    """2026-12-17: the tests ran and failed (after any repair). The reviewer either goes on
+    with these results, or sends the tests back to be rewritten as the comment says, at most
+    MAX_FAILURE_CHANGES times. Nothing to ask (green, no test plan to write from, none left):
+    the run goes on."""
+    run = state.execution
+    left = MAX_FAILURE_CHANGES - len(state.failure_change_requests)
+    if run is None or not run.failed or state.plan is None or left <= 0:
+        return {"failure_review": None}  # not asked: an earlier answer never applies again
+    if known := known_bug_failures(state):  # only bugs filed at "Review the tests" fail
+        listed = ",".join(f"{i}={k}" for i, k in sorted(known.items()))
+        return {
+            "failure_review": None,
+            "events": [NodeEvent(node="review_failures", detail=f"known_bugs={listed}")],
+        }
+    diagnosed = {d.test_id: d for d in state.diagnoses}
+    payload: dict[str, Any] = {
+        "kind": "review_failures",
+        "run_id": state.run_id,
+        "run_number": run.run_number,
+        "passed": len(run.outcomes) - len(run.failed),
+        "total": len(run.outcomes),
+        "failures": [
+            {
+                "test_id": o.test_id,
+                "title": o.title,
+                "status": o.status,
+                "error": error_summary(o.error),
+                "diagnosis": d.category if (d := diagnosed.get(o.test_id)) else "",
+                "root_cause": d.root_cause if d else "",
+                "suggested_fix": d.suggested_fix if d else "",
+            }
+            for o in run.failed
+        ],
+        "changes_left": left,
+        "change_requests": list(state.failure_change_requests),
+    }
+    decision = interrupt(payload, response_schema=ApprovalDecision)
+    if decision.change_requested:
+        request = failure_request(state, decision.comment)
+        return {
+            "failure_review": decision,
+            "script_change_requests": (*state.script_change_requests, request),
+            "failure_change_requests": (*state.failure_change_requests, request),
+            # the next run is of new tests: no diagnosis, repair or round carries over
+            "diagnoses": (),
+            "patches": (),
+            "assertion_patches": (),
+            "heal_approval": None,
+            "heal_rounds": 0,
+            "events": [
+                NodeEvent(
+                    node="review_failures",
+                    detail=f"changes_requested={len(state.failure_change_requests) + 1}",
+                )
+            ],
+        }
+    # go on, whatever was answered (no "reject": the results stay as they are)
+    return {
+        "failure_review": decision,
+        "events": [NodeEvent(node="review_failures", detail="continue")],
     }
 
 
@@ -204,21 +381,24 @@ def approve_defects(state: WorkflowState) -> Update:
 
 def approve_repo_changes(state: WorkflowState) -> Update:
     # interrupt() FIRST: the diff and every file's sha256; apply_repo_changes re-checks them
-    changes = state.repo_changes
-    decision = interrupt(
-        {
-            "kind": "approve_repo_changes",
-            "run_id": state.run_id,
-            "branch": changes.branch if changes else "",
-            "files": [
-                {"path": f.path, "action": f.action, "added": f.added, "removed": f.removed}
-                for f in (changes.files if changes else ())
-            ],
-            "notes": changes.notes if changes else "",
-            "diff": changes.diff if changes else "",
-        },
-        response_schema=ApprovalDecision,
-    )
+    changes, pr = state.repo_changes, state.pull_request
+    payload: dict[str, Any] = {
+        "kind": "approve_repo_changes",
+        "run_id": state.run_id,
+        "branch": changes.branch if changes else "",
+        "files": [
+            {"path": f.path, "action": f.action, "added": f.added, "removed": f.removed}
+            for f in (changes.files if changes else ())
+        ],
+        "notes": changes.notes if changes else "",
+        "diff": changes.diff if changes else "",
+        # tests that fail only because of bugs filed at "Review the tests": scenario -> key
+        "known_bugs": known_bug_failures(state),
+    }
+    if pr is not None and changes is not None and pr.branch == changes.branch:
+        # the reviewer reads the same changes on GitHub; the decision settles this PR
+        payload["pull_request"] = {"url": pr.url, "title": pr.title, "draft": pr.draft}
+    decision = interrupt(payload, response_schema=ApprovalDecision)
     return {
         "repo_changes_approval": decision,
         "events": [NodeEvent(node="approve_repo_changes", detail=f"approved={decision.approved}")],
@@ -227,18 +407,23 @@ def approve_repo_changes(state: WorkflowState) -> Update:
 
 def approve_commit(state: WorkflowState) -> Update:
     # Step 11b: branch, message and every file's sha256; commit_tests re-checks the bytes.
-    draft = state.commit_draft
-    decision = interrupt(
-        {
-            "kind": "approve_commit",
-            "run_id": state.run_id,
-            "commit": draft.model_dump() if draft else None,
-        },
-        response_schema=ApprovalDecision,
-    )
+    # Server mode: the same gate, one question for the push and the pull request.
+    draft, check = state.commit_draft, state.repo_check
+    kind = "approve_pull_request" if draft and draft.pull_request else "approve_commit"
+    payload: dict[str, Any] = {
+        "kind": kind,
+        "run_id": state.run_id,
+        "commit": draft.model_dump(exclude_none=True) if draft else None,
+    }
+    if check is not None:
+        passed = sum(o.status == "passed" for o in check.outcomes)
+        payload["repo_check"] = (
+            f"{passed}/{len(check.outcomes)} passed" if check.ran else f"not run: {check.detail}"
+        )
+    decision = interrupt(payload, response_schema=ApprovalDecision)
     return {
         "commit_approval": decision,
-        "events": [NodeEvent(node="approve_commit", detail=f"approved={decision.approved}")],
+        "events": [NodeEvent(node=kind, detail=f"approved={decision.approved}")],
     }
 
 
@@ -267,9 +452,24 @@ def after_change_plan_approval(state: WorkflowState) -> Literal["automation", "r
     return "automation" if approved else "rejected"
 
 
-def after_script_approval(state: WorkflowState) -> Literal["execution", "rejected"]:
-    approved = state.script_approval is not None and state.script_approval.approved
-    return "execution" if approved else "rejected"
+def after_script_approval(
+    state: WorkflowState,
+) -> Literal["file_mismatch_bugs", "approve_scripts", "execution", "automation", "rejected"]:
+    if state.mismatch_bugs:
+        return "file_mismatch_bugs"  # then "Review the tests" again, with the keys
+    last = next((e for e in reversed(state.events) if e.node == "approve_scripts"), None)
+    if last is not None and last.detail.startswith("file_bugs="):
+        return "approve_scripts"  # bugs were asked for, none was left to file: ask again
+    decision = state.script_approval
+    if decision is not None and decision.change_requested:
+        return "automation"  # rewritten as the comment asks, then reviewed again
+    return "execution" if decision is not None and decision.approved else "rejected"
+
+
+def after_failure_review(state: WorkflowState) -> Literal["automation", "evaluation"]:
+    decision = state.failure_review  # None when review_failures did not ask
+    asked = decision is not None and decision.change_requested
+    return "automation" if asked else "evaluation"  # rewritten, reviewed, run again
 
 
 def after_execution(state: WorkflowState) -> Literal["failure_analysis", "evaluation"]:
@@ -298,8 +498,8 @@ def after_heal_approval(state: WorkflowState) -> Literal["execution", "evaluatio
     return "execution" if approved else "evaluation"
 
 
-def after_repo_write(state: WorkflowState) -> Literal["approve_repo_changes", "draft_defects"]:
-    return "approve_repo_changes" if state.repo_changes is not None else "draft_defects"
+def after_repo_write(state: WorkflowState) -> Literal["open_pull_request", "draft_defects"]:
+    return "open_pull_request" if state.repo_changes is not None else "draft_defects"
 
 
 def after_repo_changes_approval(
@@ -338,7 +538,7 @@ def make_checkpointer() -> InMemorySaver:
 def build_graph(
     nodes: AgentNodes,
     *,
-    checkpointer: BaseCheckpointSaver[Any],
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
     max_heal_rounds: int,
     max_clarification_rounds: int,
     heal_min_confidence: float = 0.7,
@@ -352,16 +552,21 @@ def build_graph(
     b.add_node("approve_change_plan", approve_change_plan)
     b.add_node("automation", nodes.automation)
     b.add_node("approve_scripts", approve_scripts)
+    b.add_node("file_mismatch_bugs", nodes.file_mismatch_bugs)
     b.add_node("execution", nodes.execution)
     b.add_node("failure_analysis", nodes.failure_analysis)
     b.add_node("self_healing", nodes.self_healing)
     b.add_node("approve_heal", approve_heal)
+    b.add_node("review_failures", review_failures)
     b.add_node("apply_heal", nodes.apply_heal)
     b.add_node("evaluation", nodes.evaluation)
     b.add_node("seed_facts", nodes.seed_facts)
     b.add_node("repo_write", nodes.repo_write)
+    b.add_node("open_pull_request", nodes.open_pull_request)
     b.add_node("approve_repo_changes", approve_repo_changes)
+    b.add_node("settle_pull_request", nodes.settle_pull_request)
     b.add_node("apply_repo_changes", nodes.apply_repo_changes)
+    b.add_node("check_repo_changes", nodes.check_repo_changes)
     b.add_node("draft_defects", nodes.draft_defects)
     b.add_node("approve_defects", approve_defects)
     b.add_node("file_defects", nodes.file_defects)
@@ -395,30 +600,54 @@ def build_graph(
     b.add_edge("automation", "approve_scripts")
     # path map: the router returns a label, the map turns it into a node (or END).
     b.add_conditional_edges(
-        "approve_scripts", after_script_approval, {"execution": "execution", "rejected": END}
+        "approve_scripts",
+        after_script_approval,
+        {
+            "file_mismatch_bugs": "file_mismatch_bugs",
+            "approve_scripts": "approve_scripts",
+            "execution": "execution",
+            "automation": "automation",
+            "rejected": END,
+        },
     )
+    b.add_edge("file_mismatch_bugs", "approve_scripts")
     b.add_conditional_edges(
         "execution",
         after_execution,
         {"failure_analysis": "seed_facts", "evaluation": "evaluation"},
     )
     b.add_edge("seed_facts", "failure_analysis")  # Step 11c: DB facts first (skip = off)
+    # a run that is still red after any repair is reviewed (review_failures) before evaluation
     b.add_conditional_edges(
-        "failure_analysis", make_after_failure_analysis(max_heal_rounds, heal_min_confidence)
+        "failure_analysis",
+        make_after_failure_analysis(max_heal_rounds, heal_min_confidence),
+        {"self_healing": "self_healing", "evaluation": "review_failures"},
     )
-    b.add_conditional_edges("self_healing", after_self_healing)
+    b.add_conditional_edges(
+        "self_healing",
+        after_self_healing,
+        {"approve_heal": "approve_heal", "evaluation": "review_failures"},
+    )
     # approved: code writes the healed page objects, then run N+1 of ALL tests
     b.add_conditional_edges(
         "approve_heal",
         after_heal_approval,
-        {"execution": "apply_heal", "evaluation": "evaluation"},
+        {"execution": "apply_heal", "evaluation": "review_failures"},
+    )
+    b.add_conditional_edges(
+        "review_failures",
+        after_failure_review,
+        {"automation": "automation", "evaluation": "evaluation"},
     )
     b.add_edge("apply_heal", "execution")
     # Step 11: after the quality report, the outward writes, each behind its own approval
     b.add_edge("evaluation", "repo_write")  # skip (off) → the router goes to draft_defects
     b.add_conditional_edges("repo_write", after_repo_write)
-    b.add_conditional_edges("approve_repo_changes", after_repo_changes_approval)
-    b.add_edge("apply_repo_changes", "draft_defects")
+    b.add_edge("open_pull_request", "approve_repo_changes")
+    b.add_edge("approve_repo_changes", "settle_pull_request")  # ready, or closed
+    b.add_conditional_edges("settle_pull_request", after_repo_changes_approval)
+    b.add_edge("apply_repo_changes", "check_repo_changes")
+    b.add_edge("check_repo_changes", "draft_defects")
     b.add_conditional_edges("draft_defects", after_draft_defects)
     b.add_conditional_edges("approve_defects", after_defect_approval)
     b.add_edge("file_defects", "draft_commit")
@@ -432,7 +661,7 @@ def build_graph(
     return b.compile(checkpointer=checkpointer)  # interrupts need a checkpointer
 
 
-def run_config(run_id: str, settings: Settings) -> RunnableConfig:
+def run_config(run_id: str, settings: EngineConfig) -> RunnableConfig:
     # thread_id = one workflow run; the checkpointer keys every saved step by it.
     return {
         "configurable": {"thread_id": run_id},

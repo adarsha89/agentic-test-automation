@@ -16,12 +16,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentic_qa.config import PROJECT_ROOT, Settings
+from agentic_qa.engine.config import E2E_DEMO_PASSWORD, PROJECT_ROOT, EngineConfig
 from agentic_qa.state import GeneratedPage, GeneratedScript
 
 BIN = PROJECT_ROOT / "node_modules" / ".bin"
-# Test data for the run's throwaway DB (same default as playwright.config.ts), not a secret.
-E2E_DEMO_PASSWORD = "e2e-demo-password"  # noqa: S105
 REPORT_NAME = "report.json"
 MAX_STDERR_CHARS = 1500
 
@@ -68,7 +66,26 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def run_env(folder: Path, report_file: Path, settings: Settings) -> dict[str, str]:
+def target_env(settings: EngineConfig) -> dict[str, str]:
+    """external: the app's URL, its allowed origins and the test users, read by
+    playwright.config.ts and e2e/fixtures.ts. ShopFlow: nothing, the config starts it."""
+    if settings.target_kind != "external":
+        return {}
+    users = {
+        u.name: {"username": u.username, "password": u.password.get_secret_value()}
+        for u in settings.target_users
+    }
+    env = {
+        "E2E_BASE_URL": settings.target_origin,
+        "E2E_ALLOWED_ORIGINS": ",".join(settings.target_origins),
+        "E2E_CREDENTIALS": json.dumps(users),
+    }
+    if settings.browser_proxy:
+        env["E2E_PROXY_SERVER"] = settings.browser_proxy
+    return env
+
+
+def run_env(folder: Path, report_file: Path, settings: EngineConfig) -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", ""),  # node, uv (webServer command)
         "HOME": str(Path.home()),
@@ -81,10 +98,11 @@ def run_env(folder: Path, report_file: Path, settings: Settings) -> dict[str, st
         "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_file),
         "NO_COLOR": "1",
         "CI": "1",  # forbidOnly in playwright.config.ts
+        **target_env(settings),
     }
 
 
-def run_playwright(folder: Path, settings: Settings) -> RunOutput:
+def run_playwright(folder: Path, settings: EngineConfig) -> RunOutput:
     results = folder / "test-results"
     report_file = results / REPORT_NAME
     report_file.unlink(missing_ok=True)  # never read a previous run's report

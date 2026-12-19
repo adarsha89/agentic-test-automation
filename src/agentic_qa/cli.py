@@ -7,78 +7,56 @@ import getpass
 import json
 import logging
 import shlex
-import shutil
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-import httpx
 from ai_qe_core.prompts import PromptVariableError, RenderedPrompt
 from langchain_core.globals import set_debug
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from agentic_qa.agents.automation import AutomationAgentError, make_automation_node
-from agentic_qa.agents.evaluation import make_evaluation_node
-from agentic_qa.agents.execution import ExecutionAgentError, make_execution_node, run_folder
+from agentic_qa.agents.automation import AutomationAgentError
+from agentic_qa.agents.execution import ExecutionAgentError, run_folder
 from agentic_qa.agents.explore_cli import make_cli_explorer
-from agentic_qa.agents.failure_analysis import make_failure_analysis_node
-from agentic_qa.agents.integrations import (
-    make_commit_tests_node,
-    make_draft_commit_node,
-    make_draft_defects_node,
-    make_file_defects_node,
-    make_seed_facts_node,
-)
-from agentic_qa.agents.repo_analysis import RepoAnalysisError, make_repo_analysis_node
-from agentic_qa.agents.repo_write import (
-    make_apply_repo_changes_node,
-    make_heal_changes_node,
-    make_repo_write_node,
-)
-from agentic_qa.agents.requirement import make_requirement_node
-from agentic_qa.agents.self_healing import make_apply_heal_node, make_self_healing_node
-from agentic_qa.agents.stubs import stub_nodes
-from agentic_qa.agents.test_design import TestDesignAgentError, make_test_design_node
+from agentic_qa.agents.repo_analysis import RepoAnalysisError
+from agentic_qa.agents.test_design import TestDesignAgentError
 from agentic_qa.approvals import describe_approval
 from agentic_qa.automation.gate import run_gate
-from agentic_qa.automation.writer import run_dir, write_scripts, write_snapshots
-from agentic_qa.automation_repo import RepoError
-from agentic_qa.automation_repo import checkout as checkout_repo
+from agentic_qa.automation.writer import run_dir
 from agentic_qa.automation_repo import open_retriever as open_repo_retriever
 from agentic_qa.automation_repo import prepare as prepare_repo
-from agentic_qa.automation_repo.suite import (
-    SuiteError,
-    listed_tests,
-    make_copy,
-    manifest,
-    repo_run_dir,
-    select_tests,
+from agentic_qa.config import PROJECT_ROOT, Settings, get_settings
+from agentic_qa.engine.compose import (
+    EXECUTE_AGENTS,
+    EngineDeps,
+    EngineError,
+    ProblemKind,
+    RunRequest,
+    compose,
+    find_existing,
+    render_prompt,
 )
-from agentic_qa.config import MODEL_AGENTS, PROJECT_ROOT, Settings, get_settings
-from agentic_qa.execution.load import LoadedRun, LoadError, load_run
-from agentic_qa.execution.repo_runner import list_tests, run_repo_playwright
-from agentic_qa.execution.runner import E2E_DEMO_PASSWORD, run_playwright
-from agentic_qa.graph import Entry, Workflow, build_graph, make_checkpointer, run_config
-from agentic_qa.integrations.confluence import ConfluenceError, fetch_page
-from agentic_qa.integrations.jira import JiraError, fetch_story
-from agentic_qa.integrations.sources import (
-    MAX_SOURCES,
-    SourceText,
-    capped,
-    combine,
-    make_source,
+from agentic_qa.engine.config import EngineConfig
+from agentic_qa.engine.inputs import (
+    prepare_repo_suite,
+    read_confluence_pages,
+    read_jira_story,
+    target_problem,
 )
-from agentic_qa.knowledge import KnowledgeError, make_retriever
+from agentic_qa.execution.repo_runner import run_repo_playwright
+from agentic_qa.execution.runner import run_playwright
+from agentic_qa.graph import Workflow, make_checkpointer, run_config
+from agentic_qa.integrations.sources import MAX_SOURCES, SourceText, make_source
+from agentic_qa.knowledge import make_retriever
 from agentic_qa.llm import get_chat_model
 from agentic_qa.observability import build_tracer, trace_metadata
 from agentic_qa.prompts.registry import AGENT_PROMPTS, MODEL_AGENT, get_prompt, prompt_name
+from agentic_qa.reporting.outcome import ended_status, finished_answers, write_run_report
 from agentic_qa.reporting.report import write_report
-from agentic_qa.state import RepoSuite, WorkflowState
-from agentic_qa.tools import mcp_servers
-from agentic_qa.tools.mcp_client import ToolBoundaryError, ToolCallError, open_tools
+from agentic_qa.state import WorkflowState
 from agentic_qa.tools.playwright_mcp import playwright_tools
 
 EXIT_NEEDS_CLARIFICATION = 3  # not 0: a CI job must notice a story that was never tested
@@ -88,8 +66,17 @@ EXIT_NO_SCRIPTS = 5  # Step 6: exploration saw nothing, or the gate failed twice
 EXIT_TARGET_NOT_READY = 6  # Step 6: ShopFlow not running, or APP_DEMO_PASSWORD missing
 EXIT_RUN_FAILED = 7  # Step 7: the test run produced no results (not "a test failed")
 EXIT_INTEGRATION = 8  # Step 11: a story source unreadable, or an integration not configured
+CLI_PR_OFF = "The command line commits locally (--commit); it never opens a pull request."
 EXIT_NO_CHANGE_PLAN = 9  # --automation-repo: no acceptable change plan after one retry
 # (also: APP_KNOWLEDGE_BACKEND is on but its index can't be opened)
+
+EXIT_OF_PROBLEM: dict[ProblemKind, int] = {
+    "prompt": EXIT_BAD_PROMPT_VARS,
+    "target": EXIT_TARGET_NOT_READY,
+    "integration": EXIT_INTEGRATION,
+    "tests": EXIT_NO_SCRIPTS,
+    "gate": EXIT_NO_SCRIPTS,
+}
 
 # Step 12 (CI): how the gates are answered without a human at the keyboard.
 # ask: input() (default); scripts: approve the generated scripts, reject every other write
@@ -123,22 +110,22 @@ def render_for(
     interactive: bool,
     ollama: bool = False,
     app_description: str | None = None,
+    settings: EngineConfig | None = None,
 ) -> RenderedPrompt:
-    """ollama=True: the agent's model is Ollama, so it gets the Ollama prompt; a hosted model
-    gets the hosted one where they differ (registry.HOSTED_PROMPTS). app_description
-    (Settings.target_app_description, D94) fills target_app_description where the prompt
-    declares it; --prompt-var <agent>.target_app_description wins."""
-    spec = get_prompt(prompt_name(agent, ollama=ollama))
+    """The agent's prompt; asks for a required value that --prompt-var did not give.
+    ollama=True: the Ollama prompt; a hosted model gets the hosted one where they differ
+    (registry.HOSTED_PROMPTS). settings (D94) fill the application's name and kind."""
+    external = settings is not None and settings.target_kind == "external"
+    spec = get_prompt(prompt_name(agent, ollama=ollama, external=external))
     resolved = dict(values)
-    declared = {v.name for v in spec.variables}
-    if app_description is not None and "target_app_description" in declared:
+    if app_description is not None and "target_app_description" in {v.name for v in spec.variables}:
         resolved.setdefault("target_app_description", app_description)
     for var in spec.variables:  # ask only for REQUIRED values (no default)
         if var.name not in resolved and var.default is None:
             if not interactive:
                 raise PromptVariableError(f"missing {agent}.{var.name}: pass --prompt-var")
             resolved[var.name] = input(f"{var.description} ({agent}.{var.name}): ").strip()
-    return spec.render(resolved)  # resolve() validates every value
+    return render_prompt(agent, resolved, ollama=ollama, config=settings)
 
 
 def debug_command(settings: Settings, run_id: str) -> str:
@@ -171,54 +158,22 @@ def ask_human(payload: Any, reviewer: str, settings: Settings | None = None) -> 
         print(debug_command(settings, payload["run_id"]))
     text = describe_approval(payload, settings)  # D103: last, so long details can't hide it
     print(text.block())
+    if payload["kind"] == "review_failures":  # go on, or send the tests back with a comment
+        left = payload["changes_left"]
+        comment = input(
+            f"What should change in the tests ({left} change request(s) left)? "
+            "Leave empty to go on: "
+        ).strip()
+        if comment:
+            return {
+                "approved": False,
+                "change_requested": True,
+                "reviewer": reviewer,
+                "comment": comment,
+            }
+        return {"approved": True, "reviewer": reviewer}
     answer = input(text.prompt()).strip().lower()  # anything but "y" = reject
     return {"approved": answer == "y", "reviewer": reviewer}
-
-
-# --execute: the only agents (and prompts) a run that starts at execution can reach
-EXECUTE_AGENTS = ("failure_analysis", "self_healing")
-
-
-def prepare_execution(
-    settings: Settings, loaded: LoadedRun, run_id: str, *, gate: bool
-) -> str | None:
-    """--execute: the selected tests into this run's own folder (the source run is never
-    touched), then the same gate the Automation Agent's output passed. None = ready."""
-    folder = run_dir(settings, run_id)
-    write_scripts(folder, loaded.scripts, loaded.pages)
-    if loaded.snapshots:  # failure analysis tells ui_drift from locator_issue with them
-        write_snapshots(folder, loaded.snapshots)
-    if not gate:
-        return None
-    result = run_gate(folder, loaded.scripts, settings)
-    return None if result.ok else f"gate: {result.stage}\n{result.errors}"
-
-
-def prepare_repo_suite(
-    settings: Settings, run_id: str, patterns: Sequence[str]
-) -> tuple[RepoSuite, Path]:
-    """--repo-tests (D87/D88): the pinned clone copied into sandbox/repo_runs/<run_id>/, its
-    tests listed by Playwright and selected. Raises RepoError / SuiteError / RuntimeError."""
-    clone = checkout_repo(settings)
-    folder = repo_run_dir(settings, run_id)
-    try:
-        make_copy(clone, folder)
-        listed = listed_tests(list_tests(folder, settings), settings.repo_project)
-        selected = select_tests(listed, patterns)
-    except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)  # nothing was approved: keep no copy
-        raise
-    url, commit = settings.automation_repo_url, settings.automation_repo_commit
-    if not url or not commit:  # checkout_repo already refused; for the type checker
-        raise RepoError("APP_AUTOMATION_REPO_URL and APP_AUTOMATION_REPO_COMMIT are required")
-    suite = RepoSuite(
-        repo_url=url,
-        repo_commit=commit,
-        project=settings.repo_project,
-        tests=selected,
-        manifest=manifest(folder),  # after --list: exactly what will be approved and run
-    )
-    return suite, clone
 
 
 SCRIPT_POLICY_GATES = frozenset({"approve_scripts", "approve_change_plan", "approve_repo_changes"})
@@ -234,7 +189,10 @@ def decide(
     # "scripts" also accepts the change plan (advice to the Automation Agent, whose scripts
     # are still gated) and the repo changes (written to the clone's working tree only: the
     # person reviews, commits and pushes them)
-    approved = policy == "scripts" and payload["kind"] in SCRIPT_POLICY_GATES
+    # review_failures only decides whether to go on: a policy always goes on
+    approved = payload["kind"] == "review_failures" or (
+        policy == "scripts" and payload["kind"] in SCRIPT_POLICY_GATES
+    )
     print(f"{payload['kind']}: {'approved' if approved else 'rejected'} by policy {policy}")
     return {"approved": approved, "reviewer": f"policy:{policy}"}
 
@@ -275,6 +233,19 @@ def repo_write_line(state: WorkflowState) -> str:
     return ""
 
 
+def repo_check_line(state: WorkflowState) -> str:
+    """The written tests, run in the repo's own style before any commit."""
+    c = state.repo_check
+    if c is None:
+        return ""
+    if not c.ran:
+        return f"automation repo check: not run ({c.detail})"
+    passed = sum(o.status == "passed" for o in c.outcomes)
+    note = " (not committed)" if c.failed else ""
+    why = f": {c.detail}" if c.detail else ""
+    return f"automation repo check: {passed}/{len(c.outcomes)} passed{note}{why}"
+
+
 def still_blocked_message(questions: Sequence[str], rounds: int, max_rounds: int) -> str:
     """Why the run stopped with open questions. The router stops when the rounds are used
     up, so the LAST questions were never asked: say so, or it looks like a skipped gate."""
@@ -308,18 +279,6 @@ def print_results(state: WorkflowState, settings: Settings) -> None:
     print(f"artifacts: {shown}/test-results (open a trace: npx playwright show-trace <trace.zip>)")
 
 
-def target_problem(settings: Settings) -> str | None:
-    """Why the Automation Agent can't explore the target app; None if it can."""
-    if not settings.demo_password.get_secret_value():
-        return "APP_DEMO_PASSWORD is empty: set it to the ShopFlow demo password"
-    url = f"{str(settings.target_base_url).rstrip('/')}/health"
-    try:
-        ok = httpx.get(url, timeout=3).status_code == 200
-    except httpx.TransportError:
-        ok = False
-    return None if ok else f"ShopFlow is not running at {url}: start the target app first"
-
-
 async def run_workflow(
     graph: Workflow,
     start: WorkflowState,
@@ -346,52 +305,6 @@ async def run_workflow(
     return final
 
 
-async def read_jira_story(settings: Settings, key: str) -> SourceText:
-    """Step 11a: the READ-ONLY Jira server, started for this one call."""
-    params = mcp_servers.jira_reader(settings)
-    async with open_tools(
-        params,
-        allowed=mcp_servers.JIRA_READ_TOOLS,
-        required=frozenset({"jira_get_issue"}),
-        timeout_s=settings.mcp_timeout_s,
-    ) as reader:
-        return await fetch_story(reader, key)
-
-
-async def read_confluence_pages(settings: Settings, refs: Sequence[str]) -> list[SourceText]:
-    """The READ-ONLY Confluence server, started once for all pages of this run."""
-    params = mcp_servers.confluence_reader(settings)  # config error before anything starts
-    out: list[SourceText] = []
-    async with open_tools(
-        params,
-        allowed=mcp_servers.CONFLUENCE_READ_TOOLS,
-        required=mcp_servers.CONFLUENCE_READ_TOOLS,
-        timeout_s=settings.mcp_timeout_s,
-    ) as reader:
-        for ref in refs:
-            out.append(
-                await fetch_page(
-                    reader,
-                    ref,
-                    base_url=str(settings.confluence_url),
-                    spaces=settings.allowed_spaces,
-                )
-            )
-    return out
-
-
-async def read_remote_sources(
-    settings: Settings, jira: str | None, pages: Sequence[str]
-) -> list[SourceText]:
-    """Jira first (it is the story id and the defects' link target), then the pages."""
-    out: list[SourceText] = []
-    if jira:
-        out.append(await read_jira_story(settings, jira))
-    if pages:
-        out += await read_confluence_pages(settings, pages)
-    return out
-
-
 def file_source(path: Path) -> SourceText:
     """A story file. created = its birth time where the OS keeps one (macOS, BSD; not most
     Linux filesystems), updated = its last modification; both as UTC dates."""
@@ -412,62 +325,6 @@ def local_sources(args: argparse.Namespace) -> list[SourceText]:
     return out
 
 
-def secrets_of(settings: Settings) -> list[str]:
-    """Values that must never reach a trace, a report or a ticket."""
-    values = [E2E_DEMO_PASSWORD, settings.demo_password.get_secret_value()]
-    secrets = (settings.jira_api_token, settings.confluence_api_token, settings.langfuse_secret_key)
-    for secret in secrets:
-        if secret is not None:
-            values.append(secret.get_secret_value())
-    return [v for v in values if v]
-
-
-def integration_nodes(
-    settings: Settings, args: argparse.Namespace, clone: Path | None = None
-) -> dict[str, Any]:
-    """Step 11: only the integrations asked for; each server starts inside its node.
-    clone: the automation repo this run writes to (--automation-repo / --repo-tests);
-    --commit then commits there (D93), else into sandbox/test-repo (D62)."""
-    nodes: dict[str, Any] = {}
-    t = settings.mcp_timeout_s
-    if args.db_facts:
-        nodes["seed_facts"] = make_seed_facts_node(
-            lambda: open_tools(
-                mcp_servers.db_server(settings),
-                allowed=mcp_servers.DB_TOOLS,
-                required=mcp_servers.DB_TOOLS,
-                timeout_s=t,
-            )
-        )
-    if args.file_defects:
-        mcp_servers.jira_writer(settings)  # fails now (exit 8) if Jira is not configured
-        nodes["draft_defects"] = make_draft_defects_node(settings)
-        nodes["file_defects"] = make_file_defects_node(
-            settings,
-            lambda: open_tools(
-                mcp_servers.jira_writer(settings),
-                allowed=mcp_servers.JIRA_WRITE_TOOLS,
-                required=frozenset({"jira_create_issue", "jira_search"}),
-                timeout_s=t,
-            ),
-        )
-    if args.commit:
-        nodes["draft_commit"] = make_draft_commit_node(
-            "automation_repo" if clone is not None else "test_repo"
-        )
-        nodes["commit_tests"] = make_commit_tests_node(
-            settings,
-            lambda: open_tools(
-                mcp_servers.git_server(settings, clone),
-                allowed=mcp_servers.GIT_TOOLS,
-                required=mcp_servers.GIT_REQUIRED,
-                timeout_s=t,
-            ),
-            clone,
-        )
-    return nodes
-
-
 # HTTP client loggers stay at INFO under --debug: their DEBUG output includes request details.
 QUIET_LOGGERS = ("httpx", "httpcore", "anthropic", "openai", "urllib3", "mcp")
 
@@ -482,7 +339,77 @@ def enable_debug() -> None:
     set_debug(True)
 
 
+def local_deps() -> EngineDeps:
+    """Everything runs on this machine. Looked up here, at call time, so tests can replace a
+    name of this module."""
+    return EngineDeps(
+        chat_model=get_chat_model,
+        run=run_playwright,
+        run_repo=run_repo_playwright,
+        gate=run_gate,
+        browser=playwright_tools,
+        cli_explorer=make_cli_explorer,
+        retriever=make_retriever,
+        prepare_repo=prepare_repo,
+        repo_retriever=open_repo_retriever,
+        prepare_repo_suite=prepare_repo_suite,
+        read_jira=read_jira_story,
+        read_confluence=read_confluence_pages,
+        target_problem=target_problem,
+    )
+
+
+def prompts_of(
+    args: argparse.Namespace, settings: Settings, executing: bool
+) -> dict[str, RenderedPrompt]:
+    """Validate EVERY agent's operator values BEFORE any model is built or called."""
+    interactive = sys.stdin.isatty() and not args.no_input
+    values = parse_prompt_vars(args.prompt_var)
+    return {
+        agent: render_for(
+            agent,
+            values.get(agent, {}),
+            interactive=interactive,
+            ollama=settings.uses_ollama(MODEL_AGENT[agent]),
+            settings=settings,
+        )
+        for agent in (EXECUTE_AGENTS if executing else tuple(AGENT_PROMPTS))
+    }
+
+
+def knowledge_command(argv: list[str]) -> int:
+    """agentic-qa knowledge ingest FOLDER: only new or changed files are embedded."""
+    from agentic_qa.knowledge.ingest import ingest_folder
+
+    parser = argparse.ArgumentParser(prog="agentic-qa knowledge")
+    commands = parser.add_subparsers(dest="command", required=True)
+    ingest = commands.add_parser("ingest", help="index md, txt, pdf, json, html and csv files")
+    ingest.add_argument("folder", type=Path)
+    ingest.add_argument("--index", type=Path, help="default: APP_KNOWLEDGE_CHROMA_DIR")
+    ingest.add_argument("--collection", help="default: APP_KNOWLEDGE_COLLECTION")
+    args = parser.parse_args(argv)
+    settings = get_settings()
+    index = args.index or settings.knowledge_chroma_dir
+    if not args.folder.is_dir():
+        parser.error(f"{args.folder} is not a folder")
+    if index is None:
+        parser.error("give --index or set APP_KNOWLEDGE_CHROMA_DIR")
+    collection = args.collection or settings.knowledge_collection
+    try:
+        result, total = ingest_folder(args.folder, index, collection, settings)
+    except Exception as exc:  # the embedding service, or a file that can't be read
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INTEGRATION
+    print(f"new or changed: {', '.join(result.indexed) or '-'} ({result.chunks} chunks)")
+    print(f"unchanged: {len(result.unchanged)}; removed: {', '.join(result.removed) or '-'}")
+    print(f"{index} now holds {total} chunks in {collection!r}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["knowledge"]:
+        return knowledge_command(argv[1:])
     parser = argparse.ArgumentParser(prog="agentic-qa")
     parser.add_argument("--story-id", help="required unless --jira gives the key")
     # Story sources: combine any of them (at most MAX_SOURCES); each one is read by code.
@@ -581,229 +508,48 @@ def main(argv: list[str] | None = None) -> int:
     if args.capture_snapshots:  # the flag turns it on; APP_CAPTURE_SNAPSHOTS=true does too
         settings = settings.model_copy(update={"capture_snapshots": True})
     run_id = uuid.uuid4().hex
-    loaded: LoadedRun | None = None
-    suite: RepoSuite | None = None
-    clone: Path | None = None
-    if repo_tests:  # copied, listed and selected before any model is built
-        try:
-            suite, clone = prepare_repo_suite(settings, run_id, args.test)
-        except RepoError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_INTEGRATION
-        except (SuiteError, RuntimeError, OSError) as exc:
-            print(f"error: --repo-tests: {exc}", file=sys.stderr)
-            return EXIT_NO_SCRIPTS
-    elif executing:  # read (and checked) before any model is built
-        try:
-            loaded = load_run(settings, args.execute, args.test)
-        except (LoadError, OSError) as exc:
-            print(f"error: --execute {args.execute}: {exc}", file=sys.stderr)
-            return EXIT_NO_SCRIPTS
-    agents = EXECUTE_AGENTS if executing else tuple(AGENT_PROMPTS)
-    story_id, story_key = args.jira or args.story_id, args.jira
-    try:
-        local = local_sources(args)
-    except OSError as exc:
-        parser.error(f"--story-file: {exc}")
-    remote: list[SourceText] = []
-    nodes = stub_nodes()
-    versions: dict[str, str] = {}
-    if not args.stub:
-        interactive = sys.stdin.isatty() and not args.no_input
-        try:  # validate EVERY agent's operator values BEFORE any model is built or called
-            values = parse_prompt_vars(args.prompt_var)
-            prompts = {
-                agent: render_for(
-                    agent,
-                    values.get(agent, {}),
-                    interactive=interactive,
-                    ollama=settings.uses_ollama(MODEL_AGENT[agent]),
-                    app_description=settings.target_app_description,
-                )
-                for agent in agents
-            }
-        except PromptVariableError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_BAD_PROMPT_VARS
-        # --execute: no exploration, no RAG. The runner starts its own ShopFlow (D29).
-        if not executing and (problem := target_problem(settings)):  # before any model call
-            print(f"error: {problem}", file=sys.stderr)
-            return EXIT_TARGET_NOT_READY
-        try:  # RAG backend opened (and checked) before any model: plug and play by settings
-            retriever = None if executing else make_retriever(settings)
-        except KnowledgeError as exc:
-            print(f"error: knowledge base: {exc}", file=sys.stderr)
-            return EXIT_INTEGRATION
-        repo_node: dict[str, Any] = {}
-        if clone is not None:  # --repo-tests (D91): approved heals -> a diff -> the clone
-            repo_node["repo_write"] = make_heal_changes_node(settings, clone)
-            repo_node["apply_repo_changes"] = make_apply_repo_changes_node(clone)
-        if args.automation_repo:  # cloned, indexed and profiled before any model call
-            try:
-                prepared = prepare_repo(settings)
-                repo_retriever = open_repo_retriever(settings)
-            except RepoError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return EXIT_INTEGRATION
-            print(
-                f"automation repo: {prepared.profile.kind}, {len(prepared.profile.files)} files "
-                f"({prepared.summary})"
-            )
-        try:  # integrations checked (and remote sources read) before any model
-            extra = integration_nodes(
-                settings, args, prepared.root if args.automation_repo else clone
-            )
-            if args.jira or args.confluence:  # before the graph: the story is its input
-                remote = asyncio.run(read_remote_sources(settings, args.jira, args.confluence))
-        except (
-            mcp_servers.IntegrationConfigError,
-            JiraError,
-            ConfluenceError,
-            ToolBoundaryError,
-        ) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_INTEGRATION
-        except ToolCallError as exc:
-            print(f"error: reading a story source: {exc}", file=sys.stderr)
-            return EXIT_INTEGRATION
-        # One model per agent: with USE_OLLAMA_MODEL=true every agent except the Automation
-        # Agent runs on Ollama. Ollama-only workarounds follow each agent's own model.
-        needed = EXECUTE_AGENTS if executing else MODEL_AGENTS
-        models = {agent: get_chat_model(settings, agent) for agent in needed}
-        explore_on_ollama = settings.uses_ollama("automation")
-        if args.automation_repo:
-            repo_node["repo_analysis"] = make_repo_analysis_node(
-                models["repo_analysis"],
-                prompts["repo_analysis"],
-                root=prepared.root,
-                profile=prepared.profile,
-                retriever=repo_retriever,
-                top_k=settings.automation_top_k,
-                max_chunks=settings.automation_max_chunks,
-                max_details=settings.automation_max_details,
-            )
-            repo_node["repo_write"] = make_repo_write_node(
-                models["repo_write"],
-                prompts["repo_write"],
-                root=prepared.root,
-                profile=prepared.profile,
-                secrets=(settings.demo_password.get_secret_value(),),
-            )
-            repo_node["apply_repo_changes"] = make_apply_repo_changes_node(prepared.root)
-        story_nodes: dict[str, Any] = {}
-        # --execute never reaches these: they stay stubs (retriever is None only then)
-        if not executing and retriever is not None:
-            story_nodes = dict(
-                requirement=make_requirement_node(
-                    models["requirement"],
-                    prompts["requirement"],
-                    ollama=settings.uses_ollama("requirement"),
-                ),
-                test_design=make_test_design_node(
-                    models["test_design"],
-                    prompts["test_design"],
-                    retriever=retriever,
-                    top_k=settings.knowledge_top_k,
-                    max_chunks=settings.knowledge_max_chunks,
-                ),
-                automation=make_automation_node(
-                    models["automation"],
-                    prompts["automation_explore"],
-                    prompts["automation_write"],
-                    settings=settings,
-                    tools_factory=lambda plan_text: playwright_tools(
-                        settings, plan_text, ollama=explore_on_ollama
-                    ),
-                    gate=run_gate,
-                    retriever=retriever,
-                    ollama=explore_on_ollama,
-                    explorer=(  # D97: the claude CLI explores only when the switch is on
-                        make_cli_explorer(settings, prompts["automation_explore"])
-                        if settings.use_claude_cli_model
-                        else None
-                    ),
-                ),
-            )
-        nodes = dataclasses.replace(
-            nodes,
-            **story_nodes,
-            execution=make_execution_node(
-                settings, run=run_playwright, run_repo=run_repo_playwright
-            ),
-            failure_analysis=make_failure_analysis_node(
-                models["failure_analysis"], prompts["failure_analysis"], settings
-            ),
-            self_healing=make_self_healing_node(
-                settings,
-                models["self_healing"],
-                prompts["self_healing"],
-                run=run_playwright,
-                gate=run_gate,
-                run_repo=run_repo_playwright,
-            ),
-            apply_heal=make_apply_heal_node(settings),
-            evaluation=make_evaluation_node(),
-            **repo_node,
-            **extra,
-        )
-        versions = {agent: p.version_id for agent, p in prompts.items()}
-    elif args.jira or args.confluence or args.automation_repo:
-        print(
-            "error: --jira, --confluence and --automation-repo need the real agents (not --stub)",
-            file=sys.stderr,
-        )
-        return EXIT_INTEGRATION
-    parts = [*remote, *local]
-    if settings.uses_ollama("requirement"):  # Ollama only (ollama-fixes 1.12): cap each source
-        parts = [capped(p) for p in parts]
-    entry: Entry = "story"
-    if suite is not None:  # --repo-tests: approve_scripts shows the suite (D89)
-        entry = "execution"
-        story_id = args.story_id or "repo-tests"
-        story = f"Automation repo tests at {suite.repo_commit[:12]}: " + "; ".join(
-            f"{t.file} > {t.title}" for t in suite.tests
-        )
-        print(f"repo tests: {len(suite.tests)} selected at {suite.repo_commit[:12]}")
-        for t in suite.tests:
-            print(f"  {t.test_id}  {t.file} > {t.title}")
-    elif loaded is not None:  # --execute: the state starts where approve_scripts expects it
-        entry = "execution"
-        if problem := prepare_execution(settings, loaded, run_id, gate=not args.stub):
-            print(f"no scripts: {args.execute} no longer passes the {problem}", file=sys.stderr)
-            return EXIT_NO_SCRIPTS
-        story_id = (
-            args.story_id
-            or (loaded.plan.story_id if loaded.plan else "")
-            or (f"rerun-{loaded.source[:12]}")
-        )
-        tests = ", ".join(s.path for s in loaded.scripts)
-        story = f"Re-run of run {loaded.source}: {tests}"
-        print(f"execute: {len(loaded.scripts)} tests from run {loaded.source} ({tests})")
-    else:
-        story = combine(parts)
-
-    graph = build_graph(
-        nodes,
-        checkpointer=make_checkpointer(),
-        max_heal_rounds=settings.max_heal_rounds,
-        max_clarification_rounds=settings.max_clarification_rounds,
-        heal_min_confidence=settings.heal_min_confidence,
-        entry=entry,
-    )
-    start = WorkflowState(
+    deps = local_deps()
+    request = RunRequest(
         run_id=run_id,
-        story_id=story_id,
-        story=story,
-        story_key=story_key,
-        sources=tuple(p.source for p in parts),
-        prompt_versions=versions,
-        entry=entry,
-        plan=loaded.plan if loaded else None,
-        scripts=loaded.scripts if loaded else (),
-        pages=loaded.pages if loaded else (),
-        repo_suite=suite,
+        story_id=args.story_id or "",
+        jira=args.jira,
+        confluence=tuple(args.confluence),
+        automation_repo=args.automation_repo,
+        execute=args.execute,
+        repo_tests=repo_tests,
+        tests=tuple(args.test),
+        db_facts=args.db_facts,
+        file_defects=args.file_defects,
+        commit=args.commit,
+        stub=args.stub,
     )
-    tracer = build_tracer(settings, secrets_of(settings))
+    try:
+        existing = find_existing(settings, request, deps)  # before any model is built
+        try:
+            request = dataclasses.replace(request, sources=tuple(local_sources(args)))
+        except OSError as exc:
+            parser.error(f"--story-file: {exc}")
+        composed = compose(
+            settings,
+            request,
+            deps,
+            run_async=asyncio.run,
+            prompts=None if args.stub else prompts_of(args, settings, executing),
+            existing=existing,
+        )
+    except PromptVariableError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_BAD_PROMPT_VARS
+    except EngineError as exc:
+        print(f"{'no scripts' if exc.kind == 'gate' else 'error'}: {exc}", file=sys.stderr)
+        return EXIT_OF_PROBLEM[exc.kind]
+    for note in composed.notes:
+        print(note)
+    if composed.start is None:
+        raise RuntimeError("a new run has no start state")
+    start, graph = composed.start, composed.graph(settings, make_checkpointer())
+    story_id, story, versions = start.story_id, start.story, composed.versions
+    tracer = build_tracer(settings, settings.secret_values())
     try:
         with tracer.run(
             run_id=run_id, story_id=story_id, story=story, metadata=trace_metadata(versions)
@@ -846,12 +592,25 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     if line := repo_write_line(final):
         print(line)
+    if line := repo_check_line(final):
+        print(line)
     if trace.url:
         print(f"trace: {trace.url}")
     if not args.no_report:
-        md, _ = write_report(final, settings, run_folder(settings, final))
+        folder = run_folder(settings, final)
+        md, _ = write_report(final, settings, folder)
         shown = md.relative_to(PROJECT_ROOT) if md.is_relative_to(PROJECT_ROOT) else md
         print(f"report: {shown} (+ report.html)")
+        answers = finished_answers(
+            final,
+            status=ended_status(final),
+            file_bugs=args.file_defects,
+            open_pull_request=False,
+            pr_off=CLI_PR_OFF,
+        )
+        short, _ = write_run_report(answers, folder, f"Run report: {final.story_id}")
+        shown = short.relative_to(PROJECT_ROOT) if short.is_relative_to(PROJECT_ROOT) else short
+        print(f"run report: {shown} (+ run-report.html)")
     if final.requirement is not None and final.requirement.blocking_questions and not final.plan:
         print(
             still_blocked_message(

@@ -8,6 +8,7 @@ import pytest
 from agentic_qa.agents.execution import ExecutionAgentError, make_execution_node
 from agentic_qa.automation.writer import run_dir, write_scripts
 from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.runner import RunOutput
 from agentic_qa.state import ApprovalDecision, ExecutionResult, GeneratedScript, WorkflowState
 from tests.data.generated_specs import GOOD_SC1
@@ -25,7 +26,7 @@ class FakeRunner:
         self.out = out
         self.folders: list[Path] = []
 
-    def __call__(self, folder: Path, settings: Settings) -> RunOutput:
+    def __call__(self, folder: Path, settings: EngineConfig) -> RunOutput:
         self.folders.append(folder)
         return self.out
 

@@ -16,6 +16,11 @@ Spec: `requirements.md` §3. Step guidance: `docs/agentic-test-automation/guidan
 | `src/agentic_qa/knowledge/` | RAG seam: `Retriever` protocol, Chroma backend (off by default) |
 | `src/ai-knowledge-rag-app/` | ingests `knowledge_files/` into the `shopflow_files` index |
 | `src/ai-chat-support-to-fetch-app-info/` | **support chat** (Streamlit) over every connected RAG index |
+| `src/agentic_qa/engine/` | one run, for every caller: config, composition, start / resume |
+| `src/agentic_qa_server/` | **hosted app**: API, worker, connections, isolated runner |
+| `web/` | **hosted app**: React web app |
+| `compose.yaml`, `deploy/local/` | the hosted app on this laptop |
+| `sample_app/` | a second app to test against (a help desk) |
 | `tests/` | pytest tests of the Python agent code (network off, env isolated) |
 | `evaluation/` | DeepEval suites (Step 10, `uv run --group eval`); results in `eval-results/` |
 | `redteam/` | DeepTeam scan helper (`uv run --group redteam`); results in `redteam-results/` |
@@ -34,10 +39,20 @@ scripts/deploy_local.sh run --story-id KAN-1 --story-file stories/KAN-1.md
 Usage: `docs/agentic-test-automation/usage-guide.md`. Code flow of one run:
 `docs/agentic-test-automation/code-walkthrough.md` (both at the coaching repo root).
 
+## Hosted app on this laptop
+
+```bash
+export DOCKER_CONTEXT=colima-agentic-qa
+./deploy/local/up.sh            # then open http://localhost:8080 (emails: http://localhost:8025)
+```
+
+Accounts, organisations, settings, knowledge uploads, live runs and reviews in the browser. Guide:
+`docs/agentic-test-automation/customer-app-guide.md`.
+
 ## Setup (manual)
 
 ```bash
-uv sync                               # agent project
+uv sync --all-extras                  # agent project and hosted app
 (cd target_app && uv sync)            # target app
 npm ci && npx playwright install chromium
 ```
@@ -72,7 +87,7 @@ Against the automation repo (the team's Playwright repo). Set the repo in `.env.
 the commit must be a full 40-character SHA:
 
 ```bash
-APP_AUTOMATION_REPO_URL=https://github.com/adarsha89/test-shopflow-playwright.git
+APP_AUTOMATION_REPO_URL=https://github.com/adarsha89/sample-playwright-test-automation.git
 APP_AUTOMATION_REPO_COMMIT=<full commit SHA>
 ```
 
@@ -89,6 +104,15 @@ Every write is a separate human approval: `approve_scripts`, `approve_heal`,
 their `agentic-qa/<story>-<run8>` branch; otherwise a branch `agentic-qa/<run_id>` in
 `sandbox/test-repo`; never this repo, nothing is pushed). No model
 holds a Jira, Git or DB tool: code calls them (`agents/integrations.py`).
+
+When a run of the new tests is still red after any repair, the run stops at "Review the
+failed run" (`review_failures`): every failure with its error and the analysis' verdict.
+The reviewer continues with these results (the report and bugs follow; a red run never
+goes to the repository), or sends the tests back with a comment: the
+Automation Agent rewrites them with the failures and the comment, they are reviewed at
+`approve_scripts` again and run again. At most 2 times per run, apart from the 2 change
+requests of `approve_scripts`. In the terminal, type the change or leave it empty to go on;
+an approve policy always goes on.
 
 Each run writes `report.md` + `report.html` into its run folder and appends a line to
 `sandbox/reports/history.jsonl` (the prompt-version comparison). With

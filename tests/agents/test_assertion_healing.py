@@ -19,6 +19,7 @@ from agentic_qa.agents.self_healing import (
 from agentic_qa.automation.gate import PASSED, GateResult
 from agentic_qa.automation.writer import run_dir, write_scripts
 from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.report import parse_report
 from agentic_qa.execution.runner import RunOutput, run_playwright
 from agentic_qa.graph import after_self_healing, make_after_failure_analysis
@@ -61,11 +62,11 @@ def settings(sandbox_settings: Settings) -> Iterator[Settings]:
         healing.rmdir()
 
 
-def _gate(folder: Path, scripts: Sequence[GeneratedScript], settings: Settings) -> GateResult:
+def _gate(folder: Path, scripts: Sequence[GeneratedScript], settings: EngineConfig) -> GateResult:
     return PASSED
 
 
-def _state(settings: Settings, selected: str = "Name (Z to A)") -> WorkflowState:
+def _state(settings: EngineConfig, selected: str = "Name (Z to A)") -> WorkflowState:
     folder = run_dir(settings, "run1")
     write_scripts(folder, [spec(BODY)], SORT_PAGES)
     (folder / "snapshots").mkdir()
@@ -81,7 +82,7 @@ def _state(settings: Settings, selected: str = "Name (Z to A)") -> WorkflowState
     )
 
 
-def _analyse(state: WorkflowState, settings: Settings) -> tuple[WorkflowState, str]:
+def _analyse(state: WorkflowState, settings: EngineConfig) -> tuple[WorkflowState, str]:
     model = fake_model(diagnosis_call(ANSWER), diagnosis_call(ANSWER))
     node = make_failure_analysis_node(model, get_prompt("failure_analysis").render(), settings)
     update = node(state)
@@ -95,7 +96,7 @@ class Runner:
     def __init__(self, second: str = "Price (low to high)") -> None:
         self.second, self.runs = second, 0
 
-    def __call__(self, folder: Path, settings: Settings) -> RunOutput:
+    def __call__(self, folder: Path, settings: EngineConfig) -> RunOutput:
         self.runs += 1
         passed = "toHaveValue('price_asc')" in (folder / "sc-6.spec.ts").read_text()
         result: dict[str, Any] = {"status": "passed", "duration": 1, "attachments": []}
@@ -115,14 +116,18 @@ class Runner:
         return RunOutput(exit_code=0, report=report, stderr_tail="", duration_ms=1)
 
 
-def test_the_model_reads_the_snapshots_before_the_code_and_the_error(settings: Settings) -> None:
+def test_the_model_reads_the_snapshots_before_the_code_and_the_error(
+    settings: EngineConfig,
+) -> None:
     _, shown = _analyse(_state(settings), settings)
     order = ["Snapshot check:", "<page_at_failure>", "<page_before>", "<spec>", "<error>"]
     places = [shown.index(text) for text in order]
     assert places == sorted(places)
 
 
-def test_both_wrong_assertions_are_repaired_and_applied_after_approval(settings: Settings) -> None:
+def test_both_wrong_assertions_are_repaired_and_applied_after_approval(
+    settings: EngineConfig,
+) -> None:
     state, _ = _analyse(_state(settings), settings)
     (d,) = state.diagnoses
     assert (d.category, d.model_category, d.grounded) == ("script_logic", "product_bug", False)
@@ -150,13 +155,13 @@ def test_both_wrong_assertions_are_repaired_and_applied_after_approval(settings:
         apply_assertions([spec(FIXED)], [patch])
 
 
-def test_a_wrong_selection_stays_a_product_bug(settings: Settings) -> None:
+def test_a_wrong_selection_stays_a_product_bug(settings: EngineConfig) -> None:
     state, shown = _analyse(_state(settings, selected="Name (A to Z)"), settings)
     assert state.diagnoses[0].category == "product_bug" and "Snapshot check:" not in shown
     assert make_after_failure_analysis(1)(state) == "evaluation"
 
 
-def test_a_product_bug_behind_the_first_assertion_stops_the_repair(settings: Settings) -> None:
+def test_a_product_bug_behind_the_first_assertion_stops_the_repair(settings: EngineConfig) -> None:
     state, _ = _analyse(_state(settings), settings)
     node = make_self_healing_node(settings, run=Runner(second="Name (A to Z)"), gate=_gate)
     update = node(state)

@@ -301,6 +301,62 @@ justified promoting it (Step 10 adds the scores).
   passed at the first attempt and both tests passed on ShopFlow. No run without `<steps>` to
   compare with; v12 not run with an Ollama model.
 
+### automation_write v13 / automation_write_hosted v10 (2026-12-17)
+
+- SHOP-11, hosted app with Claude: on both attempts the writer read a list with
+  `const names = await ….allTextContents()` and compared it with `expect(names).toEqual([...])`;
+  ESLint's `playwright/prefer-web-first-assertions` rejected it twice, so the run had no scripts.
+  One rule added to "Rules for scripts", right after the rule on lists of texts, at the user's
+  request: check a list's exact texts with `await expect(locator).toHaveText([...])`; read texts
+  with `allTextContents()` only to compare them with a value the test computes (a sorted copy for
+  a sort order), never with a fixed list. Nothing else changed.
+- Goes with the retry hints of the same day (`agents/automation.gate_error_text`), which quote the
+  failing line and give the same advice when the gate still rejects it.
+- Hypothesis: no `prefer-web-first-assertions` failures on list checks; sort-order checks keep
+  working. Not yet measured: rerun SHOP-11 on the hosted app, and run the eval suite before
+  treating v13 / v10 as a baseline.
+
+### automation_write v14 / automation_write_hosted v11 (2026-12-17)
+
+- SHOP-11 again, after v13 / v10: the writer dropped the `toEqual` on the list but left
+  `const names = await productsPage.productNames.allTextContents();` in sc-3, and
+  `@typescript-eslint/no-unused-vars` failed the run. One rule added after the list rule: every
+  declared variable must be used; removing an assertion removes what only it needed. Nothing
+  else changed.
+- Goes with the write-step change of the same day (agents/automation.py): ESLint fixes what it
+  can itself (`--fix`), only the specs the gate rejects are sent back for repair (up to
+  `max_repair_rounds`), and specs still failing are dropped when at least
+  `min_gated_fraction` of the scenarios passed. The prompt rule alone is not the fix.
+- Story tags (same day, at the user's request; folded into these versions, which no run had
+  used yet): the example test carries `{ tag: '@STORY-12' }` and one rule asks for the story tag
+  given in the message (`Story tag: @SHOP-11`, written by code). The gate requires it
+  (agentic_qa.automation.tags), in the Python checks and in Playwright's own listing, so a
+  missing tag goes back as a repair like any other gate error.
+- Not yet measured: rerun SHOP-11 on the hosted app; run the eval suite before treating these
+  as a baseline.
+
+### automation_write v15 / automation_write_hosted v12 (2026-12-17)
+
+- At the user's request: "Review the tests" can send the tests back with a comment, twice at
+  most (state.MAX_SCRIPT_CHANGES). The writer then also gets <previous_tests> (the tests that
+  were reviewed: data) and <review_comments> (the requests, oldest first, the last one new),
+  written by code (agents/automation.change_request_message). One rule after the data rule:
+  change the tests as the comments ask, keep the rest as it was; a comment never overrides the
+  other rules. <previous_tests> joins the data-not-instructions list. The gate checks the
+  rewritten tests as always. Nothing else changed. Not yet measured.
+
+### automation_write v16 / automation_write_hosted v13 (2026-12-17)
+
+- SHOP-20: AC-3 says the cheapest product costs $5.99; ShopFlow's cheapest costs $9.99. The
+  writer made the tests agree with the app: SC-3 ("First product costs $5.99") asserted the
+  Coffee Mug shows $9.99, and SC-5 dropped the price check. At the user's request, one rule
+  after "Check every expected result": expected values come from the plan, never from the
+  page; assert the plan's value even when the page shows another (a failing test is then the
+  right result); never check another element or value so the test passes. And one optional
+  output, `mismatches` (scenario_id, expected, observed), shown at "Review the tests" and used
+  by failure analysis (analysis.guard.story_guard) to keep such a failure a product bug.
+  Nothing else changed. Not yet measured.
+
 ## failure_analysis
 
 ### v1 (2026-12-08)
@@ -384,6 +440,15 @@ justified promoting it (Step 10 adds the scores).
   `test-shopflow-playwright@80dab5d`): accepted on attempt 1, reuse LoginPage and
   ProductsPage, extend `login.spec.ts` and the users data file.
 
+### v2 (2026-12-17)
+
+- At the user's request: the change plan of SHOP-11 listed each test's repo tags
+  (`[@p0, @smoke, @sort-apply]`) but not the story tag, which repo_write v2 adds later. One
+  rule: tags listed for a spec item's tests include the story tag given in the message
+  (`Story tag: @SHOP-11`); code sends a spec item back when its details list tags without it.
+  The review shows the story tag in any case (code, not the model). Nothing else changed.
+  Not yet measured.
+
 ## repo_write
 
 ### v1 (2026-12-10)
@@ -399,9 +464,47 @@ justified promoting it (Step 10 adds the scores).
   eslint clean; 7/7 pass with one worker. Seen: the new fixtures read `process.env` directly
   (the repo's README says only `config/env.ts` may), and prettier wants a reformat.
 
+### v2 (2026-12-17)
+
+- At the user's request: every test the agent adds to or ports into the team's repository is
+  tagged with the story (`Story tag: @SHOP-11` in the message, Playwright's tag option), next
+  to the tags the repo's convention asks for; existing tests keep theirs. The code check
+  (repo_change_problems) refuses a spec file without it, so the second attempt adds it.
+  Nothing else changed. Not yet measured.
+
 ## Step 10 baselines (2026-12-08)
 
 failure_analysis v1, judge mistral-small:22b: Root cause supported 1.00 on drift-sign-in,
 pb-tax-rounding and data-wrong-password; 0.50 on timing-slow-inventory (suggests a longer
 timeout, P10-2). Prompt alignment is reported only (D58). Report:
 `evaluation/results/latest.json`.
+
+## automation_explore_external, automation_write_external, automation_write_hosted_external
+
+### v1 (2026-12-13)
+
+- For your own app (`APP_TARGET_KIND=external`, or a workspace of the hosted app). ShopFlow keeps
+  its prompts, unchanged. Differences: named test users and `{{secret:NAME}}` placeholders instead
+  of `{{DEMO_PASSWORD}}`; the `credentials` fixture instead of `demoPassword`; the data stays
+  between runs, so tests must not count on an empty or fresh database.
+- Not scored yet: run the evaluation on ShopFlow and on `sample_app/helpdesk.py` before using them
+  as a baseline.
+
+### automation_write_external v2 / automation_write_hosted_external v2 (2026-12-17)
+
+- The same list rule as automation_write v13 / automation_write_hosted v10, so a workspace that
+  tests its own app gets it too. Nothing else changed. Not yet measured.
+
+### automation_write_external v3 / automation_write_hosted_external v3 (2026-12-17)
+
+- The same unused-variable rule and story tag as automation_write v14 / automation_write_hosted
+  v11. Nothing else changed. Not yet measured.
+
+### automation_write_external v4 / automation_write_hosted_external v4 (2026-12-17)
+
+- The same review-comment rule as automation_write v15 / automation_write_hosted v12.
+
+### automation_write_external v5 / automation_write_hosted_external v5 (2026-12-17)
+
+- The same expected-values rule and `mismatches` output as automation_write v16 /
+  automation_write_hosted v13.

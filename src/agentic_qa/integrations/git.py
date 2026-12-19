@@ -53,14 +53,51 @@ def approved_files(state: WorkflowState) -> dict[str, str]:
     return files
 
 
+def _passed(run: ExecutionResult) -> str:
+    failed = len(run.failed)
+    return (
+        f"{len(run.outcomes) - failed} of {len(run.outcomes)}" if failed else str(len(run.outcomes))
+    )
+
+
 def _green(run: ExecutionResult | None) -> bool:
     return run is not None and bool(run.outcomes) and not run.failed
 
 
+def known_bug_failures(state: WorkflowState) -> dict[str, str]:
+    """Failed scenario -> Jira key, when EVERY failure of the last run is a scenario whose
+    bug was filed at "Review the tests" (2026-12-18) AND was diagnosed as that product bug:
+    the tests fail only because of known bugs, as the story says they should. {} for a green
+    run, or any other failure (a broken locator in such a scenario too)."""
+    run = state.execution
+    if run is None or not run.outcomes or not run.failed:
+        return {}
+    keys = {i: f.key for f in state.filed_defects for i in f.test_ids}
+    bugs = {d.test_id for d in state.diagnoses if d.category == "product_bug"}
+    if not all(o.test_id in keys and o.test_id in bugs for o in run.failed):
+        return {}
+    return {o.test_id: keys[o.test_id] for o in run.failed}
+
+
+def _accepted(state: WorkflowState) -> bool:
+    """The last run may go to the repository: green, or red only because of known bugs."""
+    return _green(state.execution) or bool(known_bug_failures(state))
+
+
+def known_bugs_text(state: WorkflowState) -> str:
+    """For a commit message or pull request: the tests that fail because of known bugs."""
+    known = known_bug_failures(state)
+    if not known:
+        return ""
+    listed = ", ".join(f"{i} ({k})" for i, k in sorted(known.items()))
+    return f"Known bugs: {listed} fail until the app is fixed, as the story expects."
+
+
 def should_commit(state: WorkflowState) -> bool:
-    """Only approved scripts whose LAST run was fully green."""
+    """Only approved scripts whose LAST run was fully green, or failed only because of bugs
+    filed at "Review the tests"."""
     approved = state.script_approval is not None and state.script_approval.approved
-    return approved and _green(state.execution)
+    return approved and _accepted(state)
 
 
 def commit_draft(state: WorkflowState) -> CommitDraft | None:
@@ -70,8 +107,9 @@ def commit_draft(state: WorkflowState) -> CommitDraft | None:
     files = approved_files(state)
     message = (
         f"agentic-qa: {state.story_id} tests ({len(state.scripts)} specs)\n\n"
-        f"Run {state.run_id}: {len(run.outcomes)} passed in run {run.run_number}.\n"
+        f"Run {state.run_id}: {_passed(run)} passed in run {run.run_number}.\n"
         f"Approved by {state.script_approval.reviewer if state.script_approval else '?'}."
+        + (f"\n{text}" if (text := known_bugs_text(state)) else "")
     )
     return CommitDraft(
         branch=f"agentic-qa/{state.run_id}",
@@ -87,8 +125,10 @@ def repo_commit_draft(state: WorkflowState) -> CommitDraft | None:
     approval = state.repo_changes_approval
     if written is None or changes is None or approval is None or not approval.approved:
         return None
-    if run is None or not _green(run):
+    if run is None or not _accepted(state):
         return None
+    if state.repo_check is not None and state.repo_check.failed:
+        return None  # the repo-style tests fail: never commit or push them
     files = tuple(
         CommitFile(path=f.path, sha256=f.sha256)
         for f in sorted(changes.files, key=lambda f: f.path)
@@ -98,8 +138,9 @@ def repo_commit_draft(state: WorkflowState) -> CommitDraft | None:
         return None
     message = (
         f"agentic-qa: {state.story_id} tests ({len(files)} files)\n\n"
-        f"Run {state.run_id}: {len(run.outcomes)} passed in run {run.run_number}.\n"
+        f"Run {state.run_id}: {_passed(run)} passed in run {run.run_number}.\n"
         f"Approved by {approval.reviewer}."
+        + (f"\n{text}" if (text := known_bugs_text(state)) else "")
     )
     return CommitDraft(
         target="automation_repo", branch=written.branch, message=message, files=files

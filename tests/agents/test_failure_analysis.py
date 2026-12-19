@@ -271,7 +271,8 @@ def _graph_path(outcome: TestOutcome, answer: dict[str, Any], settings: Settings
 
 def test_a_guarded_product_bug_goes_to_evaluation_not_healing(sandbox_settings: Settings) -> None:
     path = _graph_path(BADGE.outcome, DRIFT, sandbox_settings)  # model: ui_drift; guard: no
-    assert path[-3:] == ["execution", "failure_analysis", "evaluation"]
+    # not healed: the failed run is reviewed next (review_failures waits for its answer)
+    assert path[-2:] == ["execution", "failure_analysis"]
 
 
 def test_a_healable_diagnosis_still_reaches_self_healing(sandbox_settings: Settings) -> None:

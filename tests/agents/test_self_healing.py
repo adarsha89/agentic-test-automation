@@ -23,6 +23,7 @@ from agentic_qa.agents.self_healing import (
 from agentic_qa.automation.gate import PASSED, GateResult
 from agentic_qa.automation.writer import run_dir, write_scripts
 from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.runner import RunOutput
 from agentic_qa.healing.probe import ANNOTATION
 from agentic_qa.prompts.registry import get_prompt
@@ -69,7 +70,7 @@ class FakeRunner:
         self.patched = patched
         self.stages: list[str] = []
 
-    def __call__(self, folder: Path, settings: Settings) -> RunOutput:
+    def __call__(self, folder: Path, settings: EngineConfig) -> RunOutput:
         stage = folder.name
         self.stages.append(stage)
         if stage in {"discover", "count"}:
@@ -96,7 +97,7 @@ class FakeRunner:
 
 
 def passing_gate(
-    folder: Path, scripts: Sequence[GeneratedScript], settings: Settings
+    folder: Path, scripts: Sequence[GeneratedScript], settings: EngineConfig
 ) -> GateResult:
     return PASSED
 
@@ -110,7 +111,9 @@ def settings(sandbox_settings: Settings) -> Iterator[Settings]:
         healing.rmdir()
 
 
-def _state(settings: Settings, failing: TestOutcome, page_now: str, **diag: Any) -> WorkflowState:
+def _state(
+    settings: EngineConfig, failing: TestOutcome, page_now: str, **diag: Any
+) -> WorkflowState:
     folder = run_dir(settings, "run1")
     write_scripts(folder, SCRIPTS, PAGES)
     (folder / "error-context.md").write_text(page_now)
@@ -143,7 +146,7 @@ BADGE_FOUND = [
 ]
 
 
-def test_a_renamed_test_id_is_healed_without_the_model(settings: Settings) -> None:
+def test_a_renamed_test_id_is_healed_without_the_model(settings: EngineConfig) -> None:
     runner = FakeRunner(
         BADGE,
         found=BADGE_FOUND,
@@ -164,7 +167,7 @@ def test_a_renamed_test_id_is_healed_without_the_model(settings: Settings) -> No
     assert update["heal_rounds"] == 1 and update["usage"] == []
 
 
-def test_no_clear_winner_asks_the_model_for_one_listed_ref(settings: Settings) -> None:
+def test_no_clear_winner_asks_the_model_for_one_listed_ref(settings: EngineConfig) -> None:
     model = fake_model(
         structured_call("ElementChoice", {"ref": "n99", "reason": "made up"}),  # refused
         structured_call("ElementChoice", {"ref": "n9", "reason": "the form's only button"}),
@@ -186,7 +189,7 @@ def test_no_clear_winner_asks_the_model_for_one_listed_ref(settings: Settings) -
     assert "<candidates>" in shown and 'n9: button "Sign in"' in shown
 
 
-def test_without_a_model_an_unclear_element_is_not_healed(settings: Settings) -> None:
+def test_without_a_model_an_unclear_element_is_not_healed(settings: EngineConfig) -> None:
     node = make_self_healing_node(settings, run=FakeRunner(LOGIN_CLICK), gate=passing_gate)
     update = node(_state(settings, LOGIN_CLICK, LOGIN_V2))
     assert update["patches"] == ()
@@ -220,7 +223,7 @@ def test_without_a_model_an_unclear_element_is_not_healed(settings: Settings) ->
     ],
 )
 def test_every_check_can_stop_a_heal(
-    settings: Settings, runner_kwargs: dict[str, Any], stage: str, reason: str
+    settings: EngineConfig, runner_kwargs: dict[str, Any], stage: str, reason: str
 ) -> None:
     node = make_self_healing_node(settings, run=FakeRunner(**runner_kwargs), gate=passing_gate)
     update = node(_state(settings, BADGE, PRODUCTS_V2))
@@ -229,8 +232,8 @@ def test_every_check_can_stop_a_heal(
     assert failure.stage == stage and reason in failure.reason
 
 
-def test_a_failing_gate_stops_the_heal(settings: Settings) -> None:
-    def gate(folder: Path, scripts: Sequence[GeneratedScript], s: Settings) -> GateResult:
+def test_a_failing_gate_stops_the_heal(settings: EngineConfig) -> None:
+    def gate(folder: Path, scripts: Sequence[GeneratedScript], s: EngineConfig) -> GateResult:
         return GateResult(ok=False, stage="tsc", errors="bad")
 
     runner = FakeRunner(BADGE, found=BADGE_FOUND, counts={"page.getByTestId('basket-count')": 1})
@@ -250,7 +253,7 @@ def test_a_failing_gate_stops_the_heal(settings: Settings) -> None:
         {"grounded": False},
     ],
 )
-def test_the_healer_rechecks_the_predicate(settings: Settings, diag: dict[str, Any]) -> None:
+def test_the_healer_rechecks_the_predicate(settings: EngineConfig, diag: dict[str, Any]) -> None:
     runner = FakeRunner(BADGE)
     update = make_self_healing_node(settings, run=runner, gate=passing_gate)(
         _state(settings, BADGE, PRODUCTS_V2, **diag)
@@ -279,7 +282,7 @@ def test_rerun_check() -> None:
     assert other and "another reason" in other[0]
 
 
-def test_apply_heal_writes_the_approved_page_and_updates_state(settings: Settings) -> None:
+def test_apply_heal_writes_the_approved_page_and_updates_state(settings: EngineConfig) -> None:
     runner = FakeRunner(BADGE, found=BADGE_FOUND, counts={"page.getByTestId('basket-count')": 1})
     state = _state(settings, BADGE, PRODUCTS_V2)
     patches = make_self_healing_node(settings, run=runner, gate=passing_gate)(state)["patches"]
@@ -302,7 +305,7 @@ def test_apply_heal_writes_the_approved_page_and_updates_state(settings: Setting
 # ---- D85/D92: --execute runs read the page before from the snapshot store ----------------
 
 
-def _execute_state(settings: Settings, page_now: str) -> WorkflowState:
+def _execute_state(settings: EngineConfig, page_now: str) -> WorkflowState:
     failing = LOGIN_CLICK.model_copy(update={"failure_url": "http://127.0.0.1:1/login"})
     state = _state(settings, failing, page_now)
     return state.model_copy(
@@ -316,7 +319,7 @@ def _model() -> Any:
     )
 
 
-def test_execute_runs_show_the_stored_page_before_to_the_model(settings: Settings) -> None:
+def test_execute_runs_show_the_stored_page_before_to_the_model(settings: EngineConfig) -> None:
     from agentic_qa.execution.report import CapturedPage
     from agentic_qa.snapshots.store import execution_id, save
 
@@ -340,7 +343,7 @@ def test_execute_runs_show_the_stored_page_before_to_the_model(settings: Setting
     assert patch.confidence == pytest.approx(0.72)  # not capped: a page before was found
 
 
-def test_execute_runs_without_a_stored_page_cap_the_confidence(settings: Settings) -> None:
+def test_execute_runs_without_a_stored_page_cap_the_confidence(settings: EngineConfig) -> None:
     runner = FakeRunner(
         LOGIN_CLICK, counts={"page.getByRole('button', { name: 'Sign in', exact: true })": 1}
     )
@@ -366,7 +369,7 @@ class FakeRepoRunner:
         self.counts = counts
         self.stages: list[str] = []
 
-    def __call__(self, folder: Path, settings: Settings, suite: Any) -> RunOutput:
+    def __call__(self, folder: Path, settings: EngineConfig, suite: Any) -> RunOutput:
         stage = folder.name
         self.stages.append(stage)
         result: dict[str, Any] = {"status": "passed", "duration": 10, "attachments": []}
@@ -414,7 +417,7 @@ class FakeRepoRunner:
         return RunOutput(exit_code=1, report=report, stderr_tail="", duration_ms=10)
 
 
-def _repo_state(settings: Settings) -> WorkflowState:
+def _repo_state(settings: EngineConfig) -> WorkflowState:
     from agentic_qa.automation_repo.suite import listed_tests, manifest, repo_run_dir, wrapper
     from agentic_qa.state import RepoSuite
 
@@ -455,7 +458,7 @@ def _repo_state(settings: Settings) -> WorkflowState:
     )
 
 
-def test_a_repo_page_object_is_healed_in_the_copy_and_applied(settings: Settings) -> None:
+def test_a_repo_page_object_is_healed_in_the_copy_and_applied(settings: EngineConfig) -> None:
     from agentic_qa.agents.self_healing import apply_repo_patches
     from agentic_qa.automation_repo.suite import manifest, repo_run_dir
 
@@ -464,7 +467,7 @@ def test_a_repo_page_object_is_healed_in_the_copy_and_applied(settings: Settings
     runner = FakeRepoRunner({sign_in: 1})
     gated: list[list[str]] = []
 
-    def gate(folder: Path, files: Sequence[str], s: Settings) -> GateResult:
+    def gate(folder: Path, files: Sequence[str], s: EngineConfig) -> GateResult:
         gated.append(list(files))
         return PASSED
 

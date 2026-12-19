@@ -15,6 +15,7 @@ folder the repo uses for that kind; every scenario has a spec item; evidence is 
 chunk or a repo file. Problems go back to the model once.
 """
 
+import re
 from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
@@ -25,6 +26,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from agentic_qa.agents.automation import plan_message
 from agentic_qa.agents.messages import block
+from agentic_qa.automation.tags import story_tag
 from agentic_qa.automation_repo.inventory import folders_by_kind, profile_text
 from agentic_qa.graph import Node, Update
 from agentic_qa.knowledge import NO_RETRIEVER, KnowledgeChunk, Retriever, plan_query, retrieve
@@ -98,6 +100,7 @@ def analysis_message(
 ) -> str:
     parts = [
         f"Story id: {plan.story_id}",
+        f"Story tag: {story_tag(plan.story_id)}",
         f"Limit: each item's details has at most {max_details} characters.",
         plan_message(plan),
         block("repo_profile", profile_text(profile)),
@@ -189,6 +192,15 @@ def change_plan_problems(
                     f"{where}: put a new {item.kind} under {' or '.join(sorted(allowed))}/, "
                     "where the repo keeps them"
                 )
+    tag = story_tag(plan.story_id)
+    for n, item in enumerate(draft.items, start=1):
+        # tags listed for the tests of a spec: the story's is one of them (2026-12-17)
+        writes = item.kind == "spec" and item.action != "reuse"
+        if writes and re.search(r"@\w", item.details) and tag not in item.details:
+            problems.append(
+                f"item {n} ({item.action} {item.kind} {item.path}): every test you list tags "
+                f"for also gets the story tag {tag}, next to the repo's own tags"
+            )
     covered = {s for i in draft.items if i.kind == "spec" for s in i.scenario_ids}
     if missing := [s for s in known if s not in covered]:
         problems.append(f"scenarios with no spec item: {', '.join(missing)}")

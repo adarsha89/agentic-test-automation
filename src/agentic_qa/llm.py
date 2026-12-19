@@ -1,4 +1,4 @@
-"""Settings → ai-qe-core ModelConfig → chat model. Nothing calls the model until Step 3."""
+"""EngineConfig → ai-qe-core ModelConfig → chat model. Nothing calls the model until Step 3."""
 
 import dataclasses
 
@@ -7,12 +7,13 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
 
-from agentic_qa.config import Settings, get_settings
+from agentic_qa.config import get_settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.llm_cli import ClaudeCLIChatModel, cli_model
 from agentic_qa.state import ModelUsage
 
 
-def chat_config(settings: Settings, agent: str = "automation") -> ModelConfig:
+def chat_config(settings: EngineConfig, agent: str = "automation") -> ModelConfig:
     """The model `agent` calls (Settings.model_for). Default: the Automation Agent's, which is
     always APP_LLM_PROVIDER + APP_CHAT_MODEL."""
     provider, model = settings.model_for(agent)
@@ -33,7 +34,7 @@ def chat_config(settings: Settings, agent: str = "automation") -> ModelConfig:
 
 
 def get_chat_model(
-    settings: Settings | None = None, agent: str = "automation", *, tools: bool = False
+    settings: EngineConfig | None = None, agent: str = "automation", *, tools: bool = False
 ) -> BaseChatModel:
     """tools=True: for a LangChain agent that calls tools, so it is never the claude CLI, which
     runs its own loop and returns text (llm_cli). The workflow's explore step doesn't need it:
@@ -45,7 +46,8 @@ def get_chat_model(
     if isinstance(model, ChatOllama):
         # Ollama only (ollama-fixes 1.1): its default context is small and it truncates
         # silently: a long DOM snapshot (Step 6) would push the instructions out.
-        model = model.model_copy(update={"num_ctx": s.ollama_num_ctx})
+        limits = {"num_ctx": s.ollama_num_ctx, "num_predict": s.ollama_num_predict}
+        model = model.model_copy(update=limits)
     elif s.model_for(agent)[0] == "anthropic":
         # The shared factory always passes `temperature`, but current Claude models reject
         # sampling parameters with a 400 (and every model does from API version 2026-10-21).

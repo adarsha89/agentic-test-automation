@@ -15,7 +15,6 @@ from pydantic import SecretStr
 from agentic_qa.config import PROJECT_ROOT, Settings
 from agentic_qa.tools.playwright_mcp import (
     EXPLORATION_TOOLS,
-    OUTPUT_DIR,
     PASSWORD_PLACEHOLDER,
     PLAYWRIGHT_MCP_VERSION,
     REQUIRED_TOOLS,
@@ -205,14 +204,15 @@ def test_a_missing_required_tool_fails_loudly(missing: str) -> None:
 
 
 def test_server_is_started_with_least_privilege() -> None:
-    conn = server_connection(Settings(target_base_url="http://127.0.0.1:8123"))
+    settings = Settings(target_base_url="http://127.0.0.1:8123")
+    conn = server_connection(settings)
     assert conn["transport"] == "stdio"
     assert conn["command"] == str(SERVER_BIN)  # the pinned local install, never npx @latest
     args = conn["args"]
     for flag in ("--headless", "--isolated", "--no-webmcp", "--image-responses=omit"):
         assert flag in args
     assert "--allowed-origins=http://127.0.0.1:8123" in args
-    assert f"--output-dir={OUTPUT_DIR}" in args
+    assert f"--output-dir={settings.mcp_output_dir}" in args
     caps = [a for a in args if a.startswith("--caps")]
     assert caps == ["--caps=testing"]  # browser_verify_*, generate_locator; no vision/pdf/devtools
     assert "--allow-unrestricted-file-access" not in args

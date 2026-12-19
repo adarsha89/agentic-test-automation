@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
-from agentic_qa.config import Settings
+from agentic_qa.config import PROJECT_ROOT, Settings
 from agentic_qa.tools import mcp_servers as m
 
 TOKEN = "atl-token-123456"
@@ -110,3 +110,8 @@ def test_versions_are_pinned() -> None:
 def test_the_test_repo_must_be_inside_the_sandbox(path: str) -> None:
     with pytest.raises(ValueError, match="APP_TEST_REPO_DIR must be inside"):
         Settings(test_repo_dir=Path(path))
+
+
+def test_the_server_image_has_the_same_pins() -> None:
+    dockerfile = (PROJECT_ROOT / "Dockerfile").read_text()
+    assert f"uv tool install {m.MCP_ATLASSIAN} --with {m.HTTPX2}" in dockerfile

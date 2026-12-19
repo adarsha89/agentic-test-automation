@@ -19,7 +19,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Any, cast
@@ -49,6 +49,7 @@ from agentic_qa.automation.pages import (
     ungrounded,
 )
 from agentic_qa.automation.steps import proven_steps, ran_code
+from agentic_qa.automation.tags import story_tag
 from agentic_qa.automation.writer import (
     discard,
     keep_failed,
@@ -57,13 +58,14 @@ from agentic_qa.automation.writer import (
     write_snapshots,
 )
 from agentic_qa.automation_repo.render import change_plan_block
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.graph import AsyncNode, Update
 from agentic_qa.knowledge import NO_RETRIEVER, Retriever, knowledge_message, plan_query, retrieve
 from agentic_qa.llm import for_structured_output, usage_from
 from agentic_qa.state import (
     NOT_A_ROLE,
     AutomationDraft,
+    ExpectationMismatch,
     GeneratedPage,
     GeneratedScript,
     HostedAutomationDraft,
@@ -71,6 +73,7 @@ from agentic_qa.state import (
     NodeEvent,
     OllamaAutomationDraft,
     Scenario,
+    ScriptRepair,
     TestPlan,
     ToolCall,
     WorkflowState,
@@ -87,18 +90,19 @@ MAX_PAGE_CHARS = 6000  # per snapshot
 MAX_ERROR_CHARS = 4000
 MAX_CODE_CHARS = 4000  # Playwright code of one tool call
 MAX_LAST_ERROR_CHARS = 600  # in the final exception
+MAX_PAGE_OBJECT_CHARS = 3000  # per page object in a repair message
 SNAPSHOT_TOOL = "browser_snapshot"
 
 # called with the test plan's text: the browser tools may open the pages it names directly
 ToolsFactory = Callable[[str], AbstractAsyncContextManager[list[BaseTool]]]
-Gate = Callable[[Path, Sequence[GeneratedScript], Settings], GateResult]
+Gate = Callable[[Path, Sequence[GeneratedScript], EngineConfig], GateResult]
 # pages, tool calls, usage, why it stopped early (None = it didn't)
 Explored = tuple[list[str], list[ToolCall], list[ModelUsage], str | None]
 Explorer = Callable[[TestPlan], Awaitable[Explored]]
 
 
 class AutomationAgentError(RuntimeError):
-    """No gated scripts: exploration saw no page, or two write attempts failed."""
+    """No gated scripts: exploration saw no page, or every write attempt failed."""
 
 
 # ---- schema errors: short, with the rejected value (the role list hid it, KAN-27) ----------
@@ -177,6 +181,97 @@ def schema_error_text(err: BaseException, answer: Any = None) -> str:
     return "; ".join(shown)
 
 
+# ---- gate errors: quote the line and say how to fix it (SHOP-11, 2026-12-17) ---------------
+# The raw ESLint text alone was not enough: Claude sent the same allTextContents() comparison
+# on both attempts. The model doesn't see its own answer on a retry, so the line is quoted.
+# Hints are kept for the rules models break again and again; any other rule gets its docs URL.
+
+GATE_HINTS = {
+    "playwright/prefer-web-first-assertions": (
+        "assert on the locator, so Playwright waits and retries: for the exact texts of a list "
+        "use `await expect(locator).toHaveText([...])` (likewise toBeVisible, toHaveValue, "
+        "toHaveCount). Read texts with allTextContents() only to compare them with a value the "
+        "test computes, such as a sorted copy, never with a fixed list."
+    ),
+    # SHOP-11 attempt 2: the assertion was removed, the variable it read into was left
+    "@typescript-eslint/no-unused-vars": (
+        "every variable must be used: delete the line, or assert on the value it holds. A "
+        "list's texts are checked on the locator (`await expect(locator).toHaveText([...])`), "
+        "not read into a variable first."
+    ),
+}
+MAX_QUOTED_LINES = 8
+
+
+def gate_error_text(
+    result: GateResult, files: Mapping[str, str], limit: int = MAX_ERROR_CHARS
+) -> str:
+    """The gate's errors for the model: the raw text, each failing line quoted from `files`
+    (path -> code, as on disk after the gate) and one hint per rule. The quotes and hints
+    are kept whole; the raw text is cut to make room for them."""
+    raw = f"({result.stage}) {result.errors}"
+    quoted: list[str] = []
+    rules: dict[str, str] = {}  # rule -> docs URL, in order of appearance
+    for problem in result.problems:
+        lines = files.get(problem.file, "").splitlines()
+        if 0 < problem.line <= len(lines) and len(quoted) < MAX_QUOTED_LINES:
+            quoted.append(f"  {problem.file}:{problem.line}: {lines[problem.line - 1].strip()}")
+        if problem.rule:
+            rules.setdefault(problem.rule, problem.docs)
+    hints = [
+        f"- {rule}: {GATE_HINTS[rule]}" if rule in GATE_HINTS else f"- {rule}: see {docs}"
+        for rule, docs in rules.items()
+        if rule in GATE_HINTS or docs
+    ]
+    extra = ""
+    if quoted:
+        extra += "\nThe failing lines:\n" + "\n".join(quoted)
+    if hints:
+        extra += "\nHow to fix:\n" + "\n".join(hints)
+    if not extra:
+        return raw[:limit]
+    return raw[: max(0, limit - len(extra))] + extra
+
+
+def repair_message(
+    failing: Sequence[GeneratedScript], pages: Sequence[GeneratedPage], error: str
+) -> str:
+    """Only what a repair needs: the rejected specs as they are on disk, the page objects
+    they may use (rendered code: element and action names) and the errors."""
+    specs = "\n\n".join(
+        block("spec", f"// {s.path} ({s.scenario_ids[0]})\n{s.code}") for s in failing
+    )
+    objects = "\n\n".join(block("page_object", p.code[:MAX_PAGE_OBJECT_CHARS]) for p in pages)
+    ids = ", ".join(s.scenario_ids[0] for s in failing)
+    return (
+        f"These specs did not pass the checks: {ids}. The page objects and every other spec "
+        "passed and stay as they are: do not send them.\n"
+        f"Answer with ScriptRepair: one script per scenario id ({ids}), each the whole file, "
+        "with every error below fixed. Use only the page objects' elements and actions shown "
+        "here.\n\n"
+        f"{specs}\n\n{objects}\n\n{block('errors', error)}"
+    )
+
+
+def with_codes(draft: AutomationDraft, codes: Mapping[str, str]) -> AutomationDraft:
+    """The draft with some scripts' code replaced: scenario id -> new code."""
+    if not codes:
+        return draft
+    scripts = tuple(
+        d.model_copy(update={"code": codes[d.scenario_id]}) if d.scenario_id in codes else d
+        for d in draft.scripts
+    )
+    return draft.model_copy(update={"scripts": scripts})
+
+
+def fixed_codes(
+    scripts: Sequence[GeneratedScript], fixed: Sequence[tuple[str, str]]
+) -> dict[str, str]:
+    """eslint --fix rewrote these specs on disk: scenario id -> the code as it is now."""
+    by_path = {s.path: s.scenario_ids[0] for s in scripts}
+    return {by_path[path]: code for path, code in fixed if path in by_path}
+
+
 # ---- messages (run data: only in HumanMessages, so the system prefix stays cached) --------
 
 
@@ -193,12 +288,32 @@ def plan_message(plan: TestPlan) -> str:
     return block("plan", "\n".join(line for s in plan.scenarios for line in scenario_lines(s)))
 
 
-def start_url(settings: Settings) -> str:
-    return f"{str(settings.target_base_url).rstrip('/')}/login"
+def start_url(settings: EngineConfig) -> str:
+    return settings.target_start_url
 
 
-def explore_message(plan: TestPlan, start_url: str) -> str:
-    return f"Start URL: {start_url}\n\n{plan_message(plan)}"
+def users_block(settings: EngineConfig, *, for_code: bool = False) -> str:
+    """Your own app only: its test users. The explorer types the placeholder of a password;
+    the writer (for_code) gets the exact fixture values. The ShopFlow prompts name its one
+    user themselves."""
+    if settings.target_kind != "external" or not settings.target_users:
+        return ""
+    lines = [
+        f"{u.name} ({u.username}): credentials.{u.name}.username, credentials.{u.name}.password"
+        if for_code
+        else f"{u.name}: username {u.username}, password {u.placeholder}"
+        for u in settings.target_users
+    ]
+    return block("test_users", "\n".join(lines))
+
+
+def explore_message(plan: TestPlan, start_url: str, users: str = "") -> str:
+    message = f"Start URL: {start_url}\n\n{plan_message(plan)}"
+    if not users:
+        return message
+    # The last line matters: without it qwen2.5 wrote the whole session at once, with invented
+    # fields, until Ollama stopped it (Helpdesk, 2026-12-13). With it: one call, then it waits.
+    return f"{message}\n\n{users}\n\nStart now: open the start URL."
 
 
 def without_origin(page: str, origin: str) -> str:
@@ -215,12 +330,50 @@ def write_message(
     steps: Sequence[str] = (),
 ) -> str:
     snapshots = "\n\n".join(block("page", p) for p in pages)
-    message = f"Story id: {plan.story_id}\n\n{plan_message(plan)}\n\n{snapshots}"
+    message = (
+        f"Story id: {plan.story_id}\nStory tag: {story_tag(plan.story_id)}\n\n"
+        f"{plan_message(plan)}\n\n{snapshots}"
+    )
     if steps:  # the actions that worked, as Playwright ran them (D102)
         message += "\n\n" + block("steps", "\n".join(steps))
     if checks:  # what the browser answered to the testing tools (D101)
         message += "\n\n" + block("checks", "\n".join(checks))
     return f"{message}\n\n{knowledge}" if knowledge else message
+
+
+def reported_mismatches(
+    draft: AutomationDraft, scripts: Sequence[GeneratedScript]
+) -> tuple[ExpectationMismatch, ...]:
+    """What the writer said the pages contradict (SHOP-20), for the scenarios that kept a
+    test, each once. Shown at "Review the tests"; failure analysis keeps it a product bug."""
+    kept = {i for s in scripts for i in s.scenario_ids}
+    seen: dict[tuple[str, str], ExpectationMismatch] = {}
+    for m in draft.mismatches:
+        if m.scenario_id in kept:
+            seen.setdefault((m.scenario_id, m.expected.strip()), m)
+    return tuple(seen.values())
+
+
+MAX_PREVIOUS_TEST_CHARS = 30_000  # the tests a reviewer sent back, all files together
+
+
+def change_request_message(
+    scripts: Sequence[GeneratedScript], pages: Sequence[GeneratedPage], requests: Sequence[str]
+) -> str:
+    """The reviewer sent the tests back (approve_scripts): the tests they saw, and what they
+    asked for, oldest first. The latest request is new; the earlier ones are already in."""
+    files = [*((s.path, s.code) for s in scripts), *((p.path, p.code) for p in pages)]
+    previous = "\n\n".join(f"// {path}\n{code}" for path, code in files)
+    if len(previous) > MAX_PREVIOUS_TEST_CHARS:
+        previous = previous[:MAX_PREVIOUS_TEST_CHARS] + "\n// … (cut)"
+    asked = "\n".join(f"{n}. {text}" for n, text in enumerate(requests, start=1))
+    return (
+        "The reviewer sent the tests back. <previous_tests> holds the tests they reviewed; "
+        "<review_comments> what they asked to change, oldest first: the last one is new.\n"
+        + block("previous_tests", previous)
+        + "\n"
+        + block("review_comments", asked)
+    )
 
 
 # ---- phase 1: explore ----------------------------------------------------------------------
@@ -320,7 +473,7 @@ async def explore(
     tools: list[BaseTool],
     prompt: RenderedPrompt,
     plan: TestPlan,
-    settings: Settings,
+    settings: EngineConfig,
 ) -> Explored:
     """(pages, tool calls, usage, why it stopped early: None, or the failed model call).
 
@@ -339,7 +492,7 @@ async def explore(
         OneToolCallPerTurn(),
     ]
     agent = create_agent(model, tools, system_prompt=prompt.text, middleware=limits)
-    first = HumanMessage(explore_message(plan, start_url(settings)))
+    first = HumanMessage(explore_message(plan, start_url(settings), users_block(settings)))
     messages: list[BaseMessage] = [first]
     stopped: str | None = None
     try:
@@ -372,8 +525,11 @@ def to_scripts(plan: TestPlan, draft: AutomationDraft) -> tuple[list[GeneratedSc
     if duplicated := sorted({i for i in ids if ids.count(i) > 1}):
         problems.append(f"more than one script for: {', '.join(duplicated)}")
     by_id = {d.scenario_id: d for d in draft.scripts}
+    tag = story_tag(plan.story_id)  # the gate requires it in every spec
     scripts = [
-        GeneratedScript(path=f"{sid.lower()}.spec.ts", scenario_ids=(sid,), code=by_id[sid].code)
+        GeneratedScript(
+            path=f"{sid.lower()}.spec.ts", scenario_ids=(sid,), code=by_id[sid].code, tag=tag
+        )
         for sid in known
         if sid in by_id
     ]
@@ -422,7 +578,7 @@ def make_automation_node(
     explore_prompt: RenderedPrompt,
     write_prompt: RenderedPrompt,
     *,
-    settings: Settings,
+    settings: EngineConfig,
     tools_factory: ToolsFactory,
     gate: Gate,
     retriever: Retriever = NO_RETRIEVER,
@@ -446,6 +602,7 @@ def make_automation_node(
     # tool-free structured call: stop at Qwen's tool-call token (llm.for_structured_output,
     # Ollama only)
     structured = for_structured_output(model).with_structured_output(schema, include_raw=True)
+    repairing = for_structured_output(model).with_structured_output(ScriptRepair, include_raw=True)
     system = SystemMessage(write_prompt.text)
 
     async def automation(state: WorkflowState) -> Update:  # parameter MUST be named `state`
@@ -486,7 +643,7 @@ def make_automation_node(
             raise AutomationAgentError(
                 f"exploration of {settings.target_base_url} produced no page snapshot"
             )
-        origin = str(settings.target_base_url)
+        origin = settings.target_origin
         # every snapshot, newest first: what names are checked against (any state of a page)
         explored = [without_origin(p, origin) for p in reversed(pages)]
         pages = [without_origin(p, origin) for p in latest_per_page(pages)]  # the prompt
@@ -509,11 +666,73 @@ def make_automation_node(
         checks = observed_checks(calls)
         steps = [without_origin(s, origin) for s in proven_steps(calls)]
         prompt = write_message(plan, pages, knowledge, checks, steps)
+        if users := users_block(settings, for_code=True):
+            prompt += f"\n\n{users}"
+        revision = len(state.script_change_requests)
+        if revision:  # back from "Review the tests" or "Review the failed run" with a comment
+            prompt += "\n\n" + change_request_message(
+                state.scripts, state.pages, state.script_change_requests
+            )
         messages: list[BaseMessage] = [system, HumanMessage(prompt)]
         stages: list[str] = []
-        attempts: list[dict[str, Any]] = []  # kept for diagnosis if both fail
+        attempts: list[dict[str, Any]] = []  # kept for diagnosis if every attempt fails
         missing: dict[str, str] = {}  # element -> text the check didn't find, first seen
-        for attempt in (1, 2):
+        autofixed: set[str] = set()  # specs eslint --fix rewrote
+        error = ""
+
+        async def gated(
+            draft: AutomationDraft,
+        ) -> tuple[
+            AutomationDraft, list[GeneratedScript], list[GeneratedPage], list[str], GateResult | str
+        ]:
+            """Write the draft and run the gate. Returns the draft with eslint's fixes, its
+            scripts and page objects as on disk, what was pruned, and the gate's result, or
+            the draft's problems (text) when it could not be written."""
+            scripts, problems = to_scripts(plan, draft)
+            page_objects, page_issues, pruned = to_pages(draft, explored)
+            problems += page_issues
+            if problems:
+                for key, text in missing_texts(draft, explored).items():
+                    missing.setdefault(key, text)
+                return draft, scripts, page_objects, pruned, "; ".join(problems)
+            write_scripts(folder, scripts, page_objects)
+            # subprocesses block: run the gate in a thread, not on the event loop
+            result = await asyncio.to_thread(gate, folder, scripts, settings)
+            if codes := fixed_codes(scripts, result.fixed):
+                autofixed.update(s.path for s in scripts if s.scenario_ids[0] in codes)
+                draft = with_codes(draft, codes)
+                scripts = [
+                    s.model_copy(update={"code": codes[s.scenario_ids[0]]})
+                    if s.scenario_ids[0] in codes
+                    else s
+                    for s in scripts
+                ]
+            return draft, scripts, page_objects, pruned, result
+
+        def written(
+            scripts: Sequence[GeneratedScript], pages: Sequence[GeneratedPage]
+        ) -> dict[str, str]:
+            return {s.path: s.code for s in scripts} | {p.path: p.code for p in pages}
+
+        async def repair(
+            failing: Sequence[GeneratedScript], pages: Sequence[GeneratedPage], text: str
+        ) -> tuple[dict[str, str], AIMessage, str]:
+            """One repair call: (scenario id -> new code for the specs asked about, the raw
+            answer, why nothing usable came back)."""
+            ask = HumanMessage(repair_message(failing, pages, text))
+            out = cast(dict[str, Any], await repairing.ainvoke([system, HumanMessage(prompt), ask]))
+            raw = cast(AIMessage, out["raw"])
+            usage.append(
+                usage_from(raw, node="automation_write", prompt_version=write_prompt.version_id)
+            )
+            parsed = out["parsed"]
+            if not isinstance(parsed, ScriptRepair):
+                return {}, raw, str(out["parsing_error"])
+            wanted = {s.scenario_ids[0] for s in failing}
+            codes = {d.scenario_id: d.code for d in parsed.scripts if d.scenario_id in wanted}
+            return codes, raw, "" if codes else f"no script for {', '.join(sorted(wanted))}"
+
+        for attempt in range(1, settings.max_write_attempts + 1):
             out = cast(dict[str, Any], await structured.ainvoke(messages))
             raw = cast(AIMessage, out["raw"])
             usage.append(
@@ -527,44 +746,7 @@ def make_automation_node(
                     draft = parsed.to_draft()
                 except ValidationError as exc:  # the converted page data broke a rule
                     parse_error = exc
-            if draft is not None:
-                scripts, problems = to_scripts(plan, draft)
-                page_objects, page_issues, pruned = to_pages(draft, explored)
-                problems += page_issues
-                if problems:
-                    stages.append("draft")
-                    error = "; ".join(problems)
-                    for key, text in missing_texts(draft, explored).items():
-                        missing.setdefault(key, text)
-                else:
-                    write_scripts(folder, scripts, page_objects)
-                    # subprocesses block: run the gate in a thread, not on the event loop
-                    result = await asyncio.to_thread(gate, folder, scripts, settings)
-                    stages.append(result.stage)
-                    if result.ok:
-                        write_snapshots(folder, pages)  # D45: what the specs were written from
-                        changed = substitutions(missing, page_objects)
-                        if changed:
-                            log.warning("locator text changed after the check: %s", changed)
-                        detail = (
-                            f"attempt={attempt} scripts={len(scripts)} "
-                            f"page_objects={len(page_objects)} snapshots={len(pages)} "
-                            f"tool_calls={len(calls)}"
-                            + (f" steps={len(steps)}" if steps else "")
-                            + (f" checks={len(checks)}" if checks else "")
-                            + (f" pruned={','.join(pruned)}" if pruned else "")
-                            + (f" substituted={','.join(changed)}" if changed else "")
-                            + f" gate={','.join(stages)}{found}{stopped}"
-                        )
-                        return {
-                            "scripts": tuple(scripts),
-                            "pages": tuple(page_objects),
-                            "tool_calls": calls,
-                            "usage": usage,
-                            "events": [NodeEvent(node="automation", detail=detail)],
-                        }
-                    error = f"({result.stage}) {result.errors}"
-            else:
+            if draft is None:
                 stages.append("schema")
                 # Ollama only (1.13, 1.14, 1.24): short lines, named pages, role hints.
                 # Hosted: the validation error as Pydantic gives it.
@@ -573,6 +755,106 @@ def make_automation_node(
                     if ollama
                     else str(parse_error)
                 )
+            else:
+                draft, scripts, page_objects, pruned, result = await gated(draft)
+                repairs = 0
+                dropped: list[str] = []
+                # Repair rounds: only the specs that failed go back; the rest stay frozen.
+                while (
+                    isinstance(result, GateResult)
+                    and not result.ok
+                    and (failing_paths := result.failing_specs())
+                    and repairs < settings.max_repair_rounds
+                ):
+                    stages.append(result.stage)
+                    repairs += 1
+                    error = gate_error_text(result, written(scripts, page_objects))
+                    failing = [s for s in scripts if s.path in failing_paths]
+                    codes, answer, why = await repair(failing, page_objects, error)
+                    attempts.append(
+                        {"stage": result.stage, "error": error, "answer": answer_of(answer)}
+                    )
+                    stages.append("repair")
+                    if not codes:  # an unusable answer costs the round, nothing else
+                        log.warning("repair round %d of %s: %s", repairs, plan.story_id, why)
+                        continue
+                    draft, scripts, page_objects, pruned, result = await gated(
+                        with_codes(draft, codes)
+                    )
+                # Still failing in some specs only: drop them if enough scenarios passed.
+                if (
+                    isinstance(result, GateResult)
+                    and not result.ok
+                    and (failing_paths := result.failing_specs())
+                ):
+                    kept = [
+                        d
+                        for d in draft.scripts
+                        if f"{d.scenario_id.lower()}.spec.ts" not in failing_paths
+                    ]
+                    share = len(kept) / len(plan.scenarios)
+                    if kept and share >= settings.min_gated_fraction:
+                        stages.append(result.stage)
+                        error = gate_error_text(result, written(scripts, page_objects))
+                        dropped = sorted(
+                            s.scenario_ids[0] for s in scripts if s.path in failing_paths
+                        )
+                        log.warning(
+                            "%s: dropping %s, still failing the gate after %d repair rounds: %s",
+                            plan.story_id,
+                            ", ".join(dropped),
+                            repairs,
+                            error[:MAX_LAST_ERROR_CHARS],
+                        )
+                        draft = draft.model_copy(update={"scripts": tuple(kept)})
+                        scripts = [s for s in scripts if s.path not in failing_paths]
+                        page_objects, page_issues, pruned = to_pages(draft, explored)
+                        if page_issues:  # can't happen: the same pages passed before
+                            result = "; ".join(page_issues)
+                        else:
+                            write_scripts(folder, scripts, page_objects)
+                            result = await asyncio.to_thread(gate, folder, scripts, settings)
+                if isinstance(result, GateResult) and result.ok:
+                    stages.append(result.stage)
+                    write_snapshots(folder, pages)  # D45: what the specs were written from
+                    changed = substitutions(missing, page_objects)
+                    if changed:
+                        log.warning("locator text changed after the check: %s", changed)
+                    fixed = sorted(autofixed & {s.path for s in scripts})
+                    mismatches = reported_mismatches(draft, scripts)
+                    detail = (
+                        f"attempt={attempt} scripts={len(scripts)} "
+                        f"page_objects={len(page_objects)} snapshots={len(pages)} "
+                        f"tool_calls={len(calls)}"
+                        + (f" steps={len(steps)}" if steps else "")
+                        + (f" checks={len(checks)}" if checks else "")
+                        + (f" pruned={','.join(pruned)}" if pruned else "")
+                        + (f" substituted={','.join(changed)}" if changed else "")
+                        + (f" repairs={repairs}" if repairs else "")
+                        + (f" autofixed={','.join(fixed)}" if fixed else "")
+                        + (f" dropped={','.join(dropped)}" if dropped else "")
+                        + (f" revision={revision}" if revision else "")
+                        + (
+                            f" mismatches={','.join(sorted({m.scenario_id for m in mismatches}))}"
+                            if mismatches
+                            else ""
+                        )
+                        + f" gate={','.join(stages)}{found}{stopped}"
+                    )
+                    return {
+                        "scripts": tuple(scripts),
+                        "pages": tuple(page_objects),
+                        "expectation_mismatches": mismatches,
+                        "tool_calls": calls,
+                        "usage": usage,
+                        "events": [NodeEvent(node="automation", detail=detail)],
+                    }
+                if isinstance(result, str):
+                    stages.append("draft")
+                    error = result
+                else:
+                    stages.append(result.stage)
+                    error = gate_error_text(result, written(scripts, page_objects))
             attempts.append({"stage": stages[-1], "error": error, "answer": answer_of(raw)})
             retry = (
                 f"Your scripts did not pass the checks: {error[:MAX_ERROR_CHARS]}\n"
@@ -580,16 +862,13 @@ def make_automation_node(
             )
             messages.append(HumanMessage(retry))
         discard(folder)  # never leave code that failed the gate on disk
-        # Ollama only (1.25): keep what was sent and answered, data only, never run
-        kept = (
-            f" (sent and answered: {keep_failed(settings, state.run_id, prompt, attempts)})"
-            if ollama
-            else ""
-        )
+        # Kept for every model (1.25, hosted too since SHOP-11): data only, never run
+        kept_at = keep_failed(settings, state.run_id, prompt, attempts)
         # The last error is in the message: a CLI user must see WHY, the folder is gone.
         raise AutomationAgentError(
-            f"no gated scripts for {plan.story_id} after 2 attempts "
-            f"(gate: {','.join(stages)}): {error[:MAX_LAST_ERROR_CHARS]}{kept}"
+            f"no gated scripts for {plan.story_id} after {settings.max_write_attempts} attempts "
+            f"(gate: {','.join(stages)}): {error[:MAX_LAST_ERROR_CHARS]}"
+            f" (sent and answered: {kept_at})"
         )
 
     return automation

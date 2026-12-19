@@ -15,8 +15,8 @@ from pathlib import Path
 
 import httpx
 
-from agentic_qa.config import PROJECT_ROOT, Settings
-from agentic_qa.execution.runner import E2E_DEMO_PASSWORD, free_port
+from agentic_qa.engine.config import E2E_DEMO_PASSWORD, PROJECT_ROOT, EngineConfig
+from agentic_qa.execution.runner import free_port
 
 START_TIMEOUT_S = 30
 
@@ -26,9 +26,9 @@ class ShopFlowError(RuntimeError):
 
 
 @contextmanager
-def throwaway_shopflow(settings: Settings) -> Iterator[str]:
+def throwaway_shopflow(settings: EngineConfig, port: int | None = None) -> Iterator[str]:
     """Yields the base URL (http://127.0.0.1:<port>); stops the app and drops the DB after."""
-    port = free_port()
+    port = port or free_port()
     with tempfile.TemporaryDirectory(prefix="shopflow-repo-") as tmp:
         env = {
             "PATH": os.environ.get("PATH", ""),

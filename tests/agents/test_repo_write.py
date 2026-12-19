@@ -75,7 +75,8 @@ def _current(path: str) -> str:
 def _spec() -> str:
     head, _, _ = _current("tests/login.spec.ts").rstrip().rpartition("});")
     return (
-        head + "\n  test('SC-1: logout returns to login', async ({ page, loginPage }) => {\n"
+        head + "\n  test('SC-1: logout returns to login', { tag: '@KAN-7' }, "
+        "async ({ page, loginPage }) => {\n"
         "    await loginPage.open();\n    await expect(page).toHaveURL(/login/);\n  });\n});\n"
     )
 
@@ -91,7 +92,8 @@ def _page() -> str:
 
 NEW_SPEC = (
     "import { expect, test } from '../fixtures';\n\n"
-    "test('SC-2: wrong password shows an error', async ({ loginPage, demoUser }) => {\n"
+    "test('SC-2: wrong password shows an error', { tag: '@KAN-7' }, "
+    "async ({ loginPage, demoUser }) => {\n"
     "  await loginPage.login(demoUser, 'wrong');\n"
     "  await expect(loginPage.errorMessage).toBeVisible();\n});\n"
 )
@@ -342,3 +344,18 @@ def test_apply_reports_a_changed_clone_instead_of_writing(repo_copy: tuple[Path,
     assert update["events"][0].detail.startswith("error=the clone has uncommitted changes: ")
     assert "repo_write" not in update
     assert not (root / "tests/login-errors.spec.ts").exists()
+
+
+def test_a_ported_spec_without_the_story_tag_goes_back() -> None:
+    from agentic_qa.agents.repo_write import repo_change_problems
+    from agentic_qa.state import RepoChangesDraft
+
+    untagged = NEW_SPEC.replace("{ tag: '@KAN-7' }, ", "")
+    draft = RepoChangesDraft.model_validate(_answer(**{"tests/login-errors.spec.ts": untagged}))
+    problems = repo_change_problems(draft, targets(_plan()), FIXTURE, KNOWN, (), "@KAN-7")
+    assert problems == [
+        "tests/login-errors.spec.ts: tag every test you add with the story, next to the repo's "
+        "own tags: test('SC-1: …', { tag: '@KAN-7' }, async ({ page }) => { … })"
+    ]
+    tagged = RepoChangesDraft.model_validate(_answer())
+    assert repo_change_problems(tagged, targets(_plan()), FIXTURE, KNOWN, (), "@KAN-7") == []

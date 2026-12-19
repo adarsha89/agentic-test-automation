@@ -1,0 +1,3 @@
+approve_scripts: approved by policy scripts
+requirement → test_design → automation → approve_scripts → execution → evaluation
+SC-1 passed 1.2 s

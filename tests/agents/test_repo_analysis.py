@@ -1,7 +1,7 @@
 """Repo Analysis Agent: a scripted model, the fixture repos' real profiles, a fake retriever."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -270,3 +270,33 @@ def test_framework_text_is_capped_and_readme_comes_last(tmp_path: Path) -> None:
     text = framework_text(DATA / "with_tests", _profile("with_tests"))
     assert text.index("path: tsconfig.json") < text.index("path: README.md")
     assert analysis_message(PLAN, _profile("with_tests"), "", []).count("<repo>") == 0
+
+
+# ---- the story tag (2026-12-17): SHOP-11 listed [@p0, @smoke, …] without @SHOP-11 ----------
+
+
+def _tagged(details: str) -> dict[str, Any]:
+    items: list[dict[str, Any]] = [dict(i) for i in cast(list[dict[str, Any]], GOOD["items"])]
+    items[4] = {**items[4], "details": details}  # create spec tests/login-errors.spec.ts
+    return {**GOOD, "items": items}
+
+
+def test_listed_test_tags_include_the_story_tag() -> None:
+    profile = _profile("with_tests")
+    assert _problems(profile, _tagged("- SC-2 [@p1, @regression]: wrong password")) == [
+        "item 5 (create spec tests/login-errors.spec.ts): every test you list tags for also "
+        "gets the story tag @KAN-1, next to the repo's own tags"
+    ]
+    assert _problems(profile, _tagged("- SC-2 [@p1, @regression, @KAN-1]: wrong password")) == []
+    assert _problems(profile, _tagged("- SC-2: wrong password")) == []  # no tags listed: fine
+
+
+def test_the_message_and_the_plan_text_name_the_story_tag() -> None:
+    from agentic_qa.automation_repo.render import change_plan_lines, change_plan_markdown
+
+    node, model = _node(_profile("with_tests"), GOOD)
+    plan = node(STATE)["change_plan"]
+    assert "\nStory tag: @KAN-1\n" in str(model.calls[0][1].content)
+    note = "Every test this plan adds or ports is tagged @KAN-1, next to the repository's own tags."
+    assert change_plan_lines(plan)[1] == f"story tag: {note}"  # repo_write and automation see it
+    assert note in change_plan_markdown(plan)

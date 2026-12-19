@@ -42,3 +42,11 @@ Claude.md
 # Include env file with no data
 !.env.example
 evaluation/results/
+
+# a built index, not source: src/ai-knowledge-rag-app/ingest.py rebuilds it
+src/ai-knowledge-rag-app/chroma_db/
+
+# Local deployment
+deploy/local/.secrets.env
+deploy/local/server.env
+web/dist/

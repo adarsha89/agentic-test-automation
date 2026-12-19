@@ -58,7 +58,7 @@ from agentic_qa.automation_repo.suite import (
     repo_run_dir,
     spec_path,
 )
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.repo_runner import run_repo_playwright
 from agentic_qa.execution.report import parse_report
 from agentic_qa.execution.runner import RunOutput, run_playwright
@@ -105,9 +105,9 @@ REFINED_MAX_CONFIDENCE = 0.6
 # the re-run's "element(s) not found" / "waiting for": the next drift, not a new problem
 _NOT_FOUND = re.compile(r"element\(s\) not found|waiting for (getBy|locator)", re.I)
 MAX_ERROR_CHARS = 1000
-Runner = Callable[[Path, Settings], RunOutput]
-Gate = Callable[[Path, Sequence[GeneratedScript], Settings], GateResult]
-RepoGate = Callable[[Path, Sequence[str], Settings], GateResult]
+Runner = Callable[[Path, EngineConfig], RunOutput]
+Gate = Callable[[Path, Sequence[GeneratedScript], EngineConfig], GateResult]
+RepoGate = Callable[[Path, Sequence[str], EngineConfig], GateResult]
 Structured = Runnable[Any, Any]
 
 
@@ -237,7 +237,9 @@ class HealSuite(Protocol):
 class GeneratedSuite:
     """The agent's own run folder: page objects are PageModel data, rendered by code."""
 
-    def __init__(self, settings: Settings, state: WorkflowState, run: Runner, gate: Gate) -> None:
+    def __init__(
+        self, settings: EngineConfig, state: WorkflowState, run: Runner, gate: Gate
+    ) -> None:
         self.settings, self.state, self.run, self.gate = settings, state, run, gate
         self.folder = run_dir(settings, state.run_id)
 
@@ -309,7 +311,7 @@ class TeamRepoSuite:
     """The team repo's copy (--repo-tests): page objects parsed from their constructors."""
 
     def __init__(
-        self, settings: Settings, state: WorkflowState, run: RepoRunner, gate: RepoGate
+        self, settings: EngineConfig, state: WorkflowState, run: RepoRunner, gate: RepoGate
     ) -> None:
         if state.repo_suite is None:
             raise SelfHealingError("TeamRepoSuite without a repo suite")
@@ -401,7 +403,7 @@ class Healer:
 
     def __init__(
         self,
-        settings: Settings,
+        settings: EngineConfig,
         state: WorkflowState,
         suite: HealSuite,
         structured: Structured | None,
@@ -591,7 +593,7 @@ class Healer:
 
 
 def make_self_healing_node(
-    settings: Settings,
+    settings: EngineConfig,
     model: BaseChatModel | None = None,
     prompt: RenderedPrompt | None = None,
     *,
@@ -739,7 +741,7 @@ def apply_repo_patches(
     return suite.model_copy(update={"manifest": manifest, "healed": tuple(healed)})
 
 
-def make_apply_heal_node(settings: Settings) -> Node:
+def make_apply_heal_node(settings: EngineConfig) -> Node:
     """After a human approved: write the healed page objects + pages.json into the run
     folder; state.pages = the new approved bytes (Step 7's sha256 check runs exactly them)."""
 

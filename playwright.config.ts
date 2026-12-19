@@ -20,7 +20,11 @@ const GENERATED_DIR = path.resolve(
 if (!GENERATED_DIR.startsWith(SANDBOX + path.sep)) {
   throw new Error(`E2E_GENERATED_DIR must be inside ${SANDBOX}`);
 }
-const BASE_URL = `http://127.0.0.1:${PORT}`; // 127.0.0.1, never localhost
+// E2E_BASE_URL: your own app (APP_TARGET_KIND=external). It must already run: nothing is
+// started for it. Unset: a fresh ShopFlow per run, as below.
+const EXTERNAL_URL = process.env.E2E_BASE_URL;
+const BASE_URL = EXTERNAL_URL ?? `http://127.0.0.1:${PORT}`; // 127.0.0.1, never localhost
+const PROXY = process.env.E2E_PROXY_SERVER; // the only way out of an isolated runner
 
 export default defineConfig({
   forbidOnly: !!process.env.CI,
@@ -30,6 +34,7 @@ export default defineConfig({
   use: {
     ...devices['Desktop Chrome'],
     baseURL: BASE_URL, // page.goto('/login') works
+    ...(PROXY ? { proxy: { server: PROXY } } : {}),
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
@@ -37,7 +42,7 @@ export default defineConfig({
     { name: 'smoke', testDir: './e2e' },
     { name: 'generated', testDir: GENERATED_DIR },
   ],
-  webServer: {
+  webServer: EXTERNAL_URL ? undefined : {
     command:
       `uv run --project target_app --locked uvicorn shopflow_target.main:create_app ` +
       `--factory --host 127.0.0.1 --port ${PORT}`,

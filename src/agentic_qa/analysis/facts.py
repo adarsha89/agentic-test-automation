@@ -279,3 +279,17 @@ def build_facts(
         page_objects=page_objects,
         old_pages=tuple(old_pages) if old_pages is not None else read_old_pages(run_folder),
     )
+
+
+def error_summary(error: str | None) -> str:
+    """For a person (and the writer, after "Review the failed run"): the error's first line,
+    its first Expected / Received lines, then the next error it names (a strict-mode
+    violation): what was checked, and why it failed."""
+    lines = [line.strip() for line in (error or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    picked = [lines[0]]
+    for prefix in ("Expected", "Received", "Error:"):
+        if found := next((x for x in lines[1:] if x.startswith(prefix)), None):
+            picked.append(found)
+    return " | ".join(picked)[:300]

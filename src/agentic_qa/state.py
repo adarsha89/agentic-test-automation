@@ -392,6 +392,27 @@ class PageModel(Artifact):
         return f"pages/{stem}.page.ts"
 
 
+class ExpectationMismatch(Artifact):
+    """The writer saw a page contradict a value the plan expects (SHOP-20, 2026-12-17: the
+    story said $5.99, the cheapest product cost $9.99). The test still asserts the plan's
+    value; this is shown at "Review the tests" and keeps the failure a product bug."""
+
+    scenario_id: ScenarioId
+    expected: str = Field(min_length=1, max_length=300)
+    observed: str = Field(min_length=1, max_length=300)
+
+
+class MismatchBug(Artifact):
+    """A bug the reviewer wrote at "Review the tests" for the ExpectationMismatches of one
+    cause (2026-12-18): their own words, edited in the dialog and approved there. Filed in
+    Jira before the tests run; those scenarios' failures are then not drafted again. One bug
+    for one cause, however many scenarios show it."""
+
+    scenario_ids: tuple[ScenarioId, ...] = Field(min_length=1, max_length=20)
+    summary: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=4000)
+
+
 class AutomationDraft(Artifact):
     """The page objects (data) and one spec per scenario (code), as the workflow keeps them.
     A model answers in OllamaAutomationDraft or HostedAutomationDraft; `to_draft()` gives this.
@@ -399,6 +420,7 @@ class AutomationDraft(Artifact):
 
     pages: tuple[PageModel, ...] = Field(min_length=1, max_length=10)
     scripts: tuple[ScriptDraft, ...] = Field(min_length=1, max_length=20)
+    mismatches: tuple[ExpectationMismatch, ...] = Field(default=(), max_length=20)
 
     def to_draft(self) -> "AutomationDraft":
         return self
@@ -601,9 +623,24 @@ class HostedAutomationDraft(Artifact):
 
     pages: tuple[HostedPageModel, ...] = Field(min_length=1, max_length=10)
     scripts: tuple[ScriptDraft, ...] = Field(min_length=1, max_length=20)
+    mismatches: tuple[ExpectationMismatch, ...] = Field(default=(), max_length=20)
 
     def to_draft(self) -> AutomationDraft:
-        return AutomationDraft(pages=tuple(p.to_page() for p in self.pages), scripts=self.scripts)
+        return AutomationDraft(
+            pages=tuple(p.to_page() for p in self.pages),
+            scripts=self.scripts,
+            mismatches=self.mismatches,
+        )
+
+
+class ScriptRepair(Artifact):
+    """A repair round's answer: only the specs the gate rejected, each one whole. The page
+    objects and the specs that passed are not sent again, so a repair can't break them
+    (SHOP-11, 2026-12-17)."""
+
+    model_config = ConfigDict(title="ScriptRepair")
+
+    scripts: tuple[ScriptDraft, ...] = Field(min_length=1, max_length=20)
 
 
 class ToolCall(Artifact):
@@ -619,6 +656,9 @@ class GeneratedScript(Artifact):
     path: str = Field(pattern=r"^[a-z0-9-]+\.spec\.ts$")  # a bare file name: no "/", no ".."
     scenario_ids: tuple[str, ...] = Field(min_length=1)
     code: str
+    # the story's Playwright tag the gate requires (automation.tags); "" = none required
+    # (specs loaded from disk for --execute, older checkpoints)
+    tag: str = Field(default="", pattern=r"^(@[A-Za-z0-9_.-]{1,60})?$")
 
 
 class GeneratedPage(Artifact):
@@ -815,6 +855,8 @@ class DefectDraft(Artifact):
     summary: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=4000)
     fingerprint: str = Field(pattern=r"^aqa-[0-9a-f]{8}$")  # dedup label (same failure = same)
+    # every scenario this one bug covers (same cause); () = only test_id
+    scenario_ids: tuple[str, ...] = ()
 
 
 class FiledDefect(Artifact):
@@ -822,6 +864,9 @@ class FiledDefect(Artifact):
     key: str  # KAN-41
     created: bool  # False: an issue with this fingerprint label existed already (dedup)
     linked_to: str | None = None
+    # the scenarios the bug covers (set for bugs filed at "Review the tests", and for merged
+    # drafts); a scenario listed here is never drafted again
+    test_ids: tuple[str, ...] = ()
 
 
 def _inside_repo(path: str) -> str:
@@ -847,6 +892,38 @@ class CommitFile(Artifact):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class PullRequestDraft(Artifact):
+    """Server mode: the approved commit is pushed to a new branch and a pull request opened."""
+
+    repository: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+    base: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(max_length=10_000)
+
+
+PullRequestState = Literal["draft", "ready", "closed"]
+
+
+class OpenedPullRequest(Artifact):
+    """Server mode: the reviewed repository changes, pushed to the run's branch and opened as
+    a draft pull request BEFORE "Review the repository changes", so the reviewer can read them
+    on GitHub. Approving marks it ready for review; rejecting closes it. `draft` False: GitHub
+    has no draft pull requests for this repository (a private one on GitHub Free), so it was
+    opened as a normal one whose title starts with DRAFT_TITLE_PREFIX until it is approved."""
+
+    url: str = Field(min_length=1, max_length=500)
+    number: int = Field(ge=1)
+    node_id: str = Field(default="", max_length=200)  # GraphQL id: marks a draft ready
+    branch: str = Field(pattern=r"^agentic-qa/[a-z0-9-]{1,50}$")
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    title: str = Field(min_length=1, max_length=256)
+    draft: bool
+    state: PullRequestState = "draft"
+
+
+DRAFT_TITLE_PREFIX = "[Draft] "
+
+
 class CommitDraft(Artifact):
     """One commit, after its own approval. test_repo (D62): the approved specs + page objects
     on a new branch of sandbox/test-repo. automation_repo (D93): the files apply_repo_changes
@@ -856,6 +933,7 @@ class CommitDraft(Artifact):
     branch: str = Field(pattern=r"^agentic-qa/(?:[0-9a-f]{32}|[a-z0-9-]{1,40}-[0-9a-f]{8})$")
     message: str = Field(min_length=1, max_length=500)
     files: tuple[CommitFile, ...] = Field(min_length=1)
+    pull_request: PullRequestDraft | None = None
 
 
 class CommitResult(Artifact):
@@ -863,6 +941,7 @@ class CommitResult(Artifact):
     branch: str
     files: tuple[str, ...]
     detail: str = Field(max_length=500)  # the server's answer to git_commit
+    url: str = ""  # the pull request, when one was opened
 
 
 # ---- automation repo analysis (cloned repo -> inventory + RAG -> reviewed change plan) ------
@@ -997,6 +1076,21 @@ class RepoChanges(Artifact):
     notes: str = ""
 
 
+class RepoCheck(Artifact):
+    """The changed repo tests, run from the new branch's files before any commit. `ran` False:
+    they could not be run here (no node_modules in the clone); `detail` says why."""
+
+    ran: bool
+    outcomes: tuple[TestOutcome, ...] = ()
+    detail: str = Field(default="", max_length=1500)
+
+    @property
+    def failed(self) -> bool:
+        return self.ran and (
+            not self.outcomes or any(o.status not in ("passed", "skipped") for o in self.outcomes)
+        )
+
+
 class RepoWriteResult(Artifact):
     """Written to the clone's working tree on a new local branch. Committed only by --commit
     after its own approval (D93); never pushed."""
@@ -1030,10 +1124,32 @@ class RepoSuite(Artifact):
     healed: tuple[str, ...] = ()  # page files an approved heal rewrote (-> the clone, D91)
 
 
+# "Review the tests": how many times a reviewer may send the tests back with a comment
+MAX_SCRIPT_CHANGES = 2
+# "Review the failed run" (2026-12-17): how many times, apart from the above, a reviewer may
+# send the tests back after a run of them failed
+MAX_FAILURE_CHANGES = 2
+
+
 class ApprovalDecision(Artifact):  # what a human sends to resume
     approved: bool
     reviewer: str = Field(min_length=1)
     comment: str = ""
+    # approve_scripts / review_failures only: not approved, but rewritten as the comment asks
+    change_requested: bool = False
+    # approve_scripts only: file these bugs now, then ask "Review the tests" again
+    file_bugs: tuple[MismatchBug, ...] = Field(default=(), max_length=20)
+
+    @model_validator(mode="after")
+    def _a_change_request_says_what_to_change(self) -> "ApprovalDecision":
+        if self.change_requested and (self.approved or not self.comment.strip()):
+            raise ValueError("a change request is not an approval and says what to change")
+        if self.file_bugs and (self.approved or self.change_requested):
+            raise ValueError("filing bugs neither approves the tests nor requests changes")
+        ids = [i for b in self.file_bugs for i in b.scenario_ids]
+        if len(set(ids)) != len(ids):
+            raise ValueError("a scenario belongs to one bug")
+        return self
 
 
 class ClarificationAnswer(Artifact):  # what a human sends to resume, ONE per question
@@ -1083,10 +1199,20 @@ class WorkflowState(BaseModel):
     repo_changes: RepoChanges | None = None
     repo_changes_approval: ApprovalDecision | None = None
     repo_write: RepoWriteResult | None = None
+    repo_check: RepoCheck | None = None  # the written tests, run before the commit
     scripts: tuple[GeneratedScript, ...] = ()
     pages: tuple[GeneratedPage, ...] = ()  # page objects the scripts use (approved with them)
     repo_suite: RepoSuite | None = None  # --repo-tests: the team repo's tests instead
     script_approval: ApprovalDecision | None = None
+    # the reviewers' change requests for the tests, oldest first: those from "Review the
+    # tests" (at most MAX_SCRIPT_CHANGES) and from "Review the failed run", with the failures
+    # (at most MAX_FAILURE_CHANGES), in one list so the writer reads them in order
+    script_change_requests: tuple[str, ...] = ()
+    # the ones of them sent from "Review the failed run" (review_failures), oldest first
+    failure_change_requests: tuple[str, ...] = ()
+    failure_review: ApprovalDecision | None = None
+    # pages that contradicted a value the plan expects, as the writer reported them
+    expectation_mismatches: tuple[ExpectationMismatch, ...] = ()
     execution: ExecutionResult | None = None
     diagnoses: tuple[FailureDiagnosis, ...] = ()
     patches: tuple[HealingPatch, ...] = ()
@@ -1099,12 +1225,16 @@ class WorkflowState(BaseModel):
     story_key: str | None = None  # set when the story came from Jira (--jira KAN-7)
     sources: tuple[StorySource, ...] = ()  # every source the story was built from, in order
     seed_facts: tuple[SeedFact, ...] = ()
+    # approved at "Review the tests" (from expectation_mismatches), waiting to be filed
+    mismatch_bugs: tuple[DefectDraft, ...] = ()
     defect_drafts: tuple[DefectDraft, ...] = ()
     defect_approval: ApprovalDecision | None = None
     filed_defects: tuple[FiledDefect, ...] = ()
     commit_draft: CommitDraft | None = None
     commit_approval: ApprovalDecision | None = None
     commit: CommitResult | None = None
+    # server mode: the draft pull request opened for "Review the repository changes"
+    pull_request: OpenedPullRequest | None = None
     trace_url: str | None = None  # Step 12: the Langfuse trace of this run (when tracing)
     # Reducer: node updates are APPENDED, not replaced. A list, not a tuple: msgpack restores
     # tuples as lists, and operator.add(list, tuple) would raise on the first resume.
@@ -1119,6 +1249,8 @@ class WorkflowState(BaseModel):
 # test_state.py fails if you add a model to this module and forget it here.
 STATE_TYPES: tuple[type[BaseModel], ...] = (
     WorkflowState,
+    ExpectationMismatch,
+    MismatchBug,
     StorySource,
     AcceptanceCriterion,
     Question,
@@ -1141,6 +1273,9 @@ STATE_TYPES: tuple[type[BaseModel], ...] = (
     RepoFileChange,
     RepoChanges,
     RepoWriteResult,
+    RepoCheck,
+    PullRequestDraft,
+    OpenedPullRequest,
     RepoTest,
     RepoSuite,
     ScriptDraft,
@@ -1184,6 +1319,7 @@ ANSWER_FORMATS: tuple[type[BaseModel], ...] = (
     OllamaPageElement,
     OllamaPageModel,
     OllamaAutomationDraft,
+    ScriptRepair,  # automation repair rounds: merged into the draft, never stored
     HostedLocator,
     HostedLocatorSpec,
     HostedPageElement,

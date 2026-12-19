@@ -26,8 +26,14 @@ from ai_qe_core.prompts import RenderedPrompt
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.messages.tool import tool_call
 
-from agentic_qa.agents.automation import Explored, collect, explore_message, start_url
-from agentic_qa.config import Settings
+from agentic_qa.agents.automation import (
+    Explored,
+    collect,
+    explore_message,
+    start_url,
+    users_block,
+)
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.llm import usage_from
 from agentic_qa.llm_cli import MAX_ERROR_CHARS, cli_env, cli_model, usage_of
 from agentic_qa.state import ModelUsage, TestPlan
@@ -139,7 +145,7 @@ def mcp_config(job_file: Path, *, password: bool) -> dict[str, Any]:
     }
 
 
-def explore_argv(command: str, config: Path, system: str, settings: Settings) -> list[str]:
+def explore_argv(command: str, config: Path, system: str, settings: EngineConfig) -> list[str]:
     argv = [command, "-p", "--output-format", "stream-json", "--verbose"]
     argv += ["--tools", ""]  # no built-in tools: no shell, no files
     argv += ["--mcp-config", str(config), "--strict-mcp-config"]  # our server, none of the user's
@@ -151,13 +157,20 @@ def explore_argv(command: str, config: Path, system: str, settings: Settings) ->
     return [*argv, "--system-prompt", system]
 
 
-def explore_env(settings: Settings) -> dict[str, str]:
+def explore_env(settings: EngineConfig) -> dict[str, str]:
     env = cli_env()  # without ANTHROPIC_API_KEY
     env["ENABLE_TOOL_SEARCH"] = "false"  # our few tools are loaded at once, not searched for
     env.pop(PASSWORD_ENV, None)
-    if password := settings.demo_password.get_secret_value():
+    if password := _passwords(settings):
         env[PASSWORD_ENV] = password
     return env
+
+
+def _passwords(settings: EngineConfig) -> str:
+    """What ExploreJob.settings() expects: the demo password, or all users' as JSON."""
+    if settings.target_kind != "external":
+        return settings.demo_password.get_secret_value()
+    return json.dumps({u.name: u.password.get_secret_value() for u in settings.target_users})
 
 
 async def _stop(process: asyncio.subprocess.Process) -> None:
@@ -173,7 +186,7 @@ async def _stop(process: asyncio.subprocess.Process) -> None:
 
 
 async def _run(
-    argv: Sequence[str], prompt: str, folder: Path, env: dict[str, str], settings: Settings
+    argv: Sequence[str], prompt: str, folder: Path, env: dict[str, str], settings: EngineConfig
 ) -> tuple[StreamRecord, str | None]:
     """Run the CLI to its end, or stop it: (what happened, why it failed or None)."""
     record = StreamRecord()
@@ -224,15 +237,19 @@ async def _run(
 
 
 def make_cli_explorer(
-    settings: Settings, prompt: RenderedPrompt, *, command: str = "claude"
+    settings: EngineConfig, prompt: RenderedPrompt, *, command: str = "claude"
 ) -> Callable[[TestPlan], Awaitable[Explored]]:
     """make_automation_node(explorer=…): the explore step without an API model."""
 
     async def explore(plan: TestPlan) -> Explored:
-        message = explore_message(plan, start_url(settings))
+        message = explore_message(plan, start_url(settings), users_block(settings))
         job = ExploreJob(
             plan_text=message,  # with the start URL, so it is a known page
             target_base_url=settings.target_base_url,
+            target_kind=settings.target_kind,
+            target_start_path=settings.target_start_path,
+            target_allowed_origins=settings.target_allowed_origins,
+            usernames={u.name: u.username for u in settings.target_users},
             browser_headed=settings.browser_headed,
             max_calls=settings.max_explore_calls,
         )
@@ -241,7 +258,7 @@ def make_cli_explorer(
             folder = Path(name)
             job_file, config = folder / "job.json", folder / "mcp.json"
             job_file.write_text(job.model_dump_json())
-            has_password = bool(settings.demo_password.get_secret_value())
+            has_password = bool(_passwords(settings))
             config.write_text(json.dumps(mcp_config(job_file, password=has_password)))
             argv = explore_argv(command, config, prompt.text, settings)
             record, failed = await _run(argv, message, folder, explore_env(settings), settings)

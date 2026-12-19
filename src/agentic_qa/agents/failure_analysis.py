@@ -29,10 +29,11 @@ from agentic_qa.analysis.guard import (
     data_guard,
     drift_guard,
     role_guard,
+    story_guard,
     ungrounded,
 )
 from agentic_qa.automation_repo.suite import suite_files
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.graph import Node, Update
 from agentic_qa.healing.assertions import find_fix
 from agentic_qa.integrations.db import users_of
@@ -133,7 +134,7 @@ def diagnose(
 
 
 def make_failure_analysis_node(
-    model: BaseChatModel, prompt: RenderedPrompt, settings: Settings
+    model: BaseChatModel, prompt: RenderedPrompt, settings: EngineConfig
 ) -> Node:
     # Built once per run: the same SystemMessage for every failure -> stable, cacheable prefix.
     structured = model.with_structured_output(DiagnosisDraft, include_raw=True)
@@ -178,6 +179,8 @@ def make_failure_analysis_node(
                 },
                 kinds.get(outcome.test_id),
             )
+            # the story's value against the app's: a product bug, never the test (SHOP-20)
+            checked = story_guard(checked, facts, state.expectation_mismatches)
             diagnoses.append(
                 assertion_guard(checked, fix.new if fix else None, fix.proof if fix else "")
             )

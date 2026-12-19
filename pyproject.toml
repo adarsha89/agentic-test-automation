@@ -36,7 +36,7 @@ requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "agentic_qa"   # the package name differs from the project name
+module-name = ["agentic_qa", "agentic_qa_server"]  # the server needs the `server` extra
 
 [tool.uv.sources]
 ai-qe-core = { index = "python-package-management" }
@@ -48,6 +48,8 @@ explicit = true
 
 [dependency-groups]
 dev = [
+    "debugpy>=1.8.22",
+    "moto[kms,s3,sqs]>=5.2.7",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
@@ -82,8 +84,12 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 "redteam/**" = ["S101"]
 "utils/generate_*report.py" = ["E501"]     # HTML and CSS templates
 
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*", "docker.*", "moto.*"]   # no type information
+ignore_missing_imports = true
+
 [tool.mypy]
-packages = ["agentic_qa", "chat_support"]
+packages = ["agentic_qa", "agentic_qa_server", "chat_support"]
 modules = ["app"]                         # the chat's Streamlit page
 mypy_path = "src/ai-chat-support-to-fetch-app-info"
 strict = true
@@ -103,3 +109,17 @@ markers = [
 
 [project.scripts]
 agentic-qa = "agentic_qa.cli:main"
+
+[project.optional-dependencies]
+server = [
+    "docker>=7.2.0",
+    "alembic>=1.20.1",
+    "boto3>=1.44.23",
+    "fastapi>=0.168.0",
+    "langchain-openai>=1.0.0",
+    "langgraph-checkpoint-postgres>=3.3.0",
+    "psycopg[binary,pool]>=3.3.10",
+    "pyjwt[crypto]>=2.15.1",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "uvicorn>=0.56.0",
+]

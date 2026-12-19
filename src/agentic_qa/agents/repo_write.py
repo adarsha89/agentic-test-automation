@@ -21,6 +21,7 @@ A failure here never fails the run: the sandbox tests are already green.
 
 import posixpath
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,6 +31,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from agentic_qa.agents.messages import block
 from agentic_qa.agents.repo_analysis import framework_text
+from agentic_qa.automation.tags import has_tag, story_tag, tag_example
 from agentic_qa.automation_repo.apply import (
     ApplyError,
     apply_changes,
@@ -40,8 +42,19 @@ from agentic_qa.automation_repo.apply import (
 from agentic_qa.automation_repo.checkout import CheckoutError, tracked_files
 from agentic_qa.automation_repo.chunking import analyze
 from agentic_qa.automation_repo.render import change_plan_block
-from agentic_qa.automation_repo.suite import repo_run_dir
-from agentic_qa.config import Settings
+from agentic_qa.automation_repo.suite import (
+    MAX_TESTS,
+    SuiteError,
+    importers,
+    listed_tests,
+    make_copy,
+    manifest,
+    repo_run_dir,
+    spec_path,
+)
+from agentic_qa.engine.config import EngineConfig
+from agentic_qa.execution.report import parse_report
+from agentic_qa.execution.runner import RunOutput
 from agentic_qa.graph import Node, Update
 from agentic_qa.integrations.git import should_commit
 from agentic_qa.llm import usage_from
@@ -51,11 +64,16 @@ from agentic_qa.state import (
     ModelUsage,
     NodeEvent,
     RepoChangesDraft,
+    RepoCheck,
     RepoProfile,
+    RepoSuite,
+    RepoTest,
     RepoWriteAction,
     WorkflowState,
 )
 
+RepoRunner = Callable[[Path, EngineConfig, RepoSuite], RunOutput]
+Lister = Callable[[Path, EngineConfig], dict[str, Any]]
 MAX_REPO_FILE_SHOWN = 20_000  # chars of one current repo file in the message
 MAX_ERROR_CHARS = 1500
 SANDBOX_NOTE = (
@@ -91,6 +109,7 @@ def write_message(state: WorkflowState, root: Path, framework: str, plan: Change
     to_write = targets(plan)
     parts = [
         f"Story id: {state.story_id}",
+        f"Story tag: {story_tag(state.story_id)}",
         change_plan_block(plan),
         "Files to write (complete content of each): "
         + ", ".join(f"{p} ({a})" for p, a in sorted(to_write.items())),
@@ -148,6 +167,7 @@ def repo_change_problems(
     root: Path,
     known_files: set[str],
     secrets: tuple[str, ...] = (),
+    tag: str = "",
 ) -> list[str]:
     """What makes a schema-valid answer unacceptable. Empty list = accept."""
     problems: list[str] = []
@@ -190,6 +210,11 @@ def repo_change_problems(
                 problems.append(f"{f.path}: remove .only")
             if len(_SKIP.findall(f.content)) > len(_SKIP.findall(old)):
                 problems.append(f"{f.path}: no new skipped or fixme tests")
+            if tag and not has_tag(f.content, tag):
+                problems.append(
+                    f"{f.path}: tag every test you add with the story, next to the repo's own "
+                    f"tags: {tag_example(tag)}"
+                )
         bad = sorted(
             {s for s in _IMPORT.findall(f.content) if not _resolves(s, f.path, known)}
             - set(_IMPORT.findall(old))
@@ -250,7 +275,9 @@ def make_repo_write_node(
             usage.append(usage_from(raw, node="repo_write", prompt_version=prompt.version_id))
             draft = out["parsed"]
             if isinstance(draft, RepoChangesDraft):
-                problems = repo_change_problems(draft, expected, root, known, secrets)
+                problems = repo_change_problems(
+                    draft, expected, root, known, secrets, story_tag(state.story_id)
+                )
                 if not problems:
                     changes = build_changes(
                         root,
@@ -305,7 +332,69 @@ def make_apply_repo_changes_node(root: Path) -> Node:
     return apply_repo_changes
 
 
-def make_heal_changes_node(settings: Settings, clone: Path) -> Node:
+def make_check_repo_changes_node(
+    settings: EngineConfig, clone: Path, run: RepoRunner, lister: Lister, *, linked: bool = True
+) -> Node:
+    """The specs just written to the clone, run once in a sandbox copy before any commit:
+    static checks alone let a failing test into the repo. repo_commit_draft refuses a failed
+    check. No node_modules in the clone (terminal) = not run, and the commit gate says so."""
+
+    def check_repo_changes(state: WorkflowState) -> Update:
+        written = state.repo_write
+        if written is None:
+            return {}
+        folder = repo_run_dir(settings, f"{state.run_id}-check")
+
+        def result(check: RepoCheck) -> Update:
+            passed = sum(o.status == "passed" for o in check.outcomes)
+            detail = (
+                f"passed={passed}/{len(check.outcomes)} failed={check.failed}"
+                if check.ran
+                else f"not run ({check.detail[:300]})"
+            )
+            return {
+                "repo_check": check,
+                "events": [NodeEvent(node="check_repo_changes", detail=detail)],
+            }
+
+        if linked and not (clone / "node_modules" / ".bin" / "playwright").is_file():
+            return result(RepoCheck(ran=False, detail=f"run `npm ci` in {clone.name} first"))
+        try:
+            make_copy(clone, folder, linked_modules=linked)
+            listed = listed_tests(lister(folder, settings), settings.repo_project)
+            # a changed spec: its tests. Only page objects changed: every test importing one
+            base = RepoSuite(
+                repo_url=str(settings.automation_repo_url or "local"),
+                repo_commit=state.repo_changes.repo_commit if state.repo_changes else "0" * 40,
+                project=settings.repo_project,
+                tests=tuple(listed) or _none(),
+                manifest={},
+            )
+            changed = set(written.files)
+            tests = [t for t in listed if spec_path(folder, t) in changed]
+            for path in changed:
+                tests += [t for t in importers(folder, base, path) if t not in tests]
+            if not tests:
+                return result(RepoCheck(ran=True, detail="no listed test uses the written files"))
+            suite = base.model_copy(
+                update={"tests": tuple(tests[:MAX_TESTS]), "manifest": manifest(folder)}
+            )
+            out = run(folder, settings, suite)
+            if out.report is None:
+                return result(RepoCheck(ran=True, detail=f"no report: {out.stderr_tail}"[:1500]))
+            outcomes = parse_report(out.report, folder, repo=suite)
+        except (SuiteError, RuntimeError, OSError, ValueError) as exc:
+            return result(RepoCheck(ran=True, detail=str(exc)[:1500]))  # = failed: no commit
+        return result(RepoCheck(ran=True, outcomes=outcomes))
+
+    return check_repo_changes
+
+
+def _none() -> tuple[RepoTest, ...]:
+    raise SuiteError("Playwright lists no test in the repo")
+
+
+def make_heal_changes_node(settings: EngineConfig, clone: Path) -> Node:
     """--repo-tests (D91): the page files approved heals rewrote in the copy, as a diff
     against the clone; the existing approve_repo_changes gate then writes them to a new local
     branch of the clone (apply_repo_changes). No model, no commit, no push."""

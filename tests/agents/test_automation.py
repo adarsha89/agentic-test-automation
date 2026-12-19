@@ -17,19 +17,22 @@ from ollama import ResponseError
 from pydantic import HttpUrl, ValidationError
 
 from agentic_qa.agents.automation import (
+    GATE_HINTS,
     MAX_SCHEMA_ERRORS,
     AutomationAgentError,
     Explored,
     collect,
     first_tool_call_only,
+    gate_error_text,
     latest_per_page,
     make_automation_node,
     schema_error_text,
     to_scripts,
     write_message,
 )
-from agentic_qa.automation.gate import PASSED, GateResult
+from agentic_qa.automation.gate import PASSED, GateProblem, GateResult
 from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.graph import AsyncNode
 from agentic_qa.knowledge import plan_query
 from agentic_qa.prompts.registry import get_prompt
@@ -62,6 +65,7 @@ from tests.fakes import (
     fake_model,
     final_turn,
     script_call,
+    structured_call,
     tool_turn,
 )
 from tests.knowledge.fakes import FakeRetriever, chunk
@@ -115,7 +119,7 @@ class ScriptedGate:
         self.seen: list[tuple[Path, list[str]]] = []
 
     def __call__(
-        self, folder: Path, scripts: Sequence[GeneratedScript], settings: Settings
+        self, folder: Path, scripts: Sequence[GeneratedScript], settings: EngineConfig
     ) -> GateResult:
         self.seen.append((folder, sorted(p.name for p in folder.glob("*.spec.ts"))))
         return next(self.results)
@@ -123,7 +127,7 @@ class ScriptedGate:
 
 def _node(
     model: ToolCallingFake,
-    settings: Settings,
+    settings: EngineConfig,
     gate: ScriptedGate,
     browser: FakeBrowser,
     *,
@@ -199,6 +203,228 @@ async def test_gate_errors_go_back_once_then_pass(sandbox_settings: Settings) ->
     assert "did not pass the checks: (eslint) sc-1.spec.ts: no raw locators" in retry
     assert update["events"][0].detail.endswith("gate=eslint,passed")
     assert update["events"][0].detail.startswith("attempt=2")
+
+
+# The gate output of SHOP-11 (2026-12-17): Claude sent the same code on both attempts.
+WEB_FIRST = "playwright/prefer-web-first-assertions"
+SHOP_11 = GateResult(
+    ok=False,
+    stage="eslint",
+    errors="sc-2.spec.ts\n  3:24  error  Replace allTextContents() with toHaveText()  ...",
+    problems=(
+        GateProblem("sc-2.spec.ts", "Replace allTextContents() with toHaveText()", 3, WEB_FIRST),
+        GateProblem("sc-4.spec.ts", "Replace allTextContents() with toHaveText()", 2, WEB_FIRST),
+    ),
+)
+SHOP_11_FILES = {
+    "sc-2.spec.ts": "import { test } from '../fixtures';\ntest('SC-2', async () => {\n"
+    "  const names = await productsPage.productHeadings.allTextContents();\n});",
+    "sc-4.spec.ts": "test('SC-4', async () => {\n"
+    "  const names = await products.productHeadings.allTextContents();\n});",
+}
+
+
+def test_gate_error_text_quotes_the_failing_lines_and_says_how_to_fix_them() -> None:
+    text = gate_error_text(SHOP_11, SHOP_11_FILES)
+    assert text.startswith("(eslint) sc-2.spec.ts")  # the raw text stays first
+    assert (
+        "sc-2.spec.ts:3: const names = await productsPage.productHeadings.allTextContents();"
+        in text
+    )
+    assert "sc-4.spec.ts:2: const names = await products.productHeadings.allTextContents();" in text
+    assert text.count(f"- {WEB_FIRST}:") == 1  # one hint per rule
+    assert "await expect(locator).toHaveText([...])" in text
+
+
+def test_gate_error_text_gives_the_docs_of_a_rule_without_a_hint() -> None:
+    url = "https://example.test/rules/other"
+    other = GateProblem("sc-2.spec.ts", "Something", 3, "some/other-rule", url)
+    nodocs = GateProblem("sc-2.spec.ts", "Else", 3, "no/docs")
+    text = gate_error_text(GateResult(False, "eslint", "x", (other, nodocs)), SHOP_11_FILES)
+    assert "sc-2.spec.ts:3: const names" in text  # still quoted
+    assert f"- some/other-rule: see {url}" in text
+    assert "no/docs" not in text.split("How to fix")[1]
+
+
+def test_gate_error_text_quotes_tsc_lines_and_leaves_unplaced_errors_as_they_are() -> None:
+    tsc = GateResult(
+        ok=False,
+        stage="tsc",
+        errors="sc-2.spec.ts(3,5): error TS2304: x",
+        problems=(GateProblem("sc-2.spec.ts", "x", 3, "TS2304"),),
+    )
+    assert "sc-2.spec.ts:3: const names" in gate_error_text(tsc, SHOP_11_FILES)
+    plain = GateResult(ok=False, stage="tsc", errors="type error")
+    assert gate_error_text(plain, SHOP_11_FILES) == "(tsc) type error"
+    gone = GateResult(False, "eslint", "e", (GateProblem("gone.spec.ts", "x", 1, ""),))
+    assert gate_error_text(gone, SHOP_11_FILES) == "(eslint) e"
+
+
+def test_gate_error_text_keeps_quotes_and_hints_when_the_raw_text_is_long() -> None:
+    long = GateResult(False, "eslint", SHOP_11.errors + "x" * 5000, SHOP_11.problems)
+    text = gate_error_text(long, SHOP_11_FILES, 600)
+    assert len(text) <= 600
+    assert text.rstrip().endswith("never with a fixed list.")  # the hint survived the cut
+    assert "sc-4.spec.ts:2:" in text
+
+
+def test_the_unused_variable_of_shop_11_has_a_hint() -> None:
+    # attempt 2 of SHOP-11 (trace 5b7f250c…): the assertion went, the variable stayed
+    rule = "@typescript-eslint/no-unused-vars"
+    unused = GateProblem("sc-2.spec.ts", "'names' is assigned a value but never used.", 3, rule)
+    text = gate_error_text(GateResult(False, "eslint", "e", (unused,)), SHOP_11_FILES)
+    assert f"- {rule}: {GATE_HINTS[rule]}" in text
+
+
+def test_failing_specs_are_known_only_when_every_problem_is_in_a_spec() -> None:
+    assert SHOP_11.failing_specs() == frozenset({"sc-2.spec.ts", "sc-4.spec.ts"})
+    page = GateProblem("pages/products.page.ts", "x", 1)
+    assert GateResult(False, "eslint", "e", (*SHOP_11.problems, page)).failing_specs() is None
+    assert GateResult(False, "eslint", "e", (GateProblem("", "crash"),)).failing_specs() is None
+    assert GateResult(False, "tsc", "type error").failing_specs() is None  # nothing placed
+    assert PASSED.failing_specs() is None
+
+
+def test_a_gate_result_survives_the_isolated_runner() -> None:
+    result = GateResult(False, "eslint", "e", SHOP_11.problems, (("sc-2.spec.ts", "code"),))
+    assert GateResult.from_json(json.loads(json.dumps(result.to_json()))) == result
+    with pytest.raises(ValueError, match="unknown gate stage"):
+        GateResult.from_json({**result.to_json(), "stage": "rm -rf"})
+
+
+async def test_the_retry_quotes_the_eslint_line_and_the_hint(sandbox_settings: Settings) -> None:
+    # a problem outside the specs (a page object): no repair, a whole new draft
+    scripts, _ = to_scripts(PLAN, AutomationDraft.model_validate(DRAFT))
+    first = scripts[0]
+    failed = GateResult(
+        ok=False,
+        stage="eslint",
+        errors="e",
+        problems=(
+            GateProblem(first.path, "Replace allTextContents()", 1, WEB_FIRST),
+            GateProblem("pages/login.page.ts", "x", 1, "no-restricted-syntax"),
+        ),
+    )
+    model = fake_model(*_explore_turns(), script_call(DRAFT), script_call(DRAFT))
+
+    await _node(model, sandbox_settings, ScriptedGate(failed, PASSED), FakeBrowser())(STATE)
+
+    retry = _text(model.calls[-1][-1])
+    assert "Answer again with all page objects and all scripts" in retry
+    assert f"{first.path}:1: {first.code.splitlines()[0].strip()}" in retry
+    assert GATE_HINTS[WEB_FIRST] in retry
+
+
+# ---- repair rounds: only the failing specs go back (SHOP-11, 2026-12-17) ------------------
+
+UNUSED = "@typescript-eslint/no-unused-vars"
+SC2_UNUSED = GOOD_SC2.replace(
+    "  await loginPage.goto();\n",
+    "  await loginPage.goto();\n  const names = await loginPage.username.allTextContents();\n",
+)
+
+
+# the line ESLint names: where the unused const is in SC2_UNUSED
+NAMES_LINE = next(i for i, t in enumerate(SC2_UNUSED.splitlines(), 1) if "const names" in t)
+
+
+def _unused(line: int = NAMES_LINE) -> GateResult:
+    return GateResult(
+        ok=False,
+        stage="eslint",
+        errors="sc-2.spec.ts\n  4:9  error  'names' is assigned a value but never used",
+        problems=(GateProblem("sc-2.spec.ts", "'names' is never used.", line, UNUSED),),
+    )
+
+
+def repair_call(*scripts: tuple[str, str]) -> AIMessage:
+    return structured_call(
+        "ScriptRepair", {"scripts": [{"scenario_id": i, "code": c} for i, c in scripts]}
+    )
+
+
+def _shop11_draft() -> dict[str, Any]:
+    return {**DRAFT, "scripts": [DRAFT["scripts"][0], {"scenario_id": "SC-2", "code": SC2_UNUSED}]}
+
+
+async def test_a_failing_spec_is_repaired_alone(sandbox_settings: Settings) -> None:
+    assert "const names" in SC2_UNUSED
+    model = fake_model(
+        *_explore_turns(), script_call(_shop11_draft()), repair_call(("SC-2", GOOD_SC2))
+    )
+    gate = ScriptedGate(_unused(), PASSED)
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    ask = _text(model.calls[-1][-1])
+    assert ask.startswith("These specs did not pass the checks: SC-2.")
+    assert "const names = await loginPage.username.allTextContents();" in ask  # its own code
+    assert f"sc-2.spec.ts:{NAMES_LINE}: const names" in ask and GATE_HINTS[UNUSED] in ask
+    assert "<page_object>" in ask and "export class LoginPage" in ask
+    assert "SC-1: valid login" not in ask  # the spec that passed is not sent again
+    assert _text(model.calls[-1][1]).startswith("Story id: KAN-1")  # same cached prefix
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    folder = sandbox_settings.sandbox_dir / "run-abc"
+    assert (folder / "sc-2.spec.ts").read_text() == GOOD_SC2
+    assert update["events"][0].detail.startswith("attempt=1 ")
+    assert update["events"][0].detail.endswith("repairs=1 gate=eslint,repair,passed")
+    assert len(model.calls) == 5  # 3 explore + 1 draft + 1 repair
+
+
+async def test_a_repair_answer_for_other_scenarios_is_ignored(sandbox_settings: Settings) -> None:
+    model = fake_model(
+        *_explore_turns(),
+        script_call(_shop11_draft()),
+        repair_call(("SC-1", "broken")),  # not asked for: SC-1 stays as it passed
+        repair_call(("SC-2", GOOD_SC2)),
+    )
+    gate = ScriptedGate(_unused(), PASSED)
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    assert update["events"][0].detail.endswith("repairs=2 gate=eslint,repair,eslint,repair,passed")
+
+
+async def test_a_spec_still_failing_is_dropped_when_enough_passed(
+    sandbox_settings: Settings,
+) -> None:
+    settings = sandbox_settings.model_copy(
+        update={"max_repair_rounds": 1, "min_gated_fraction": 0.5}
+    )
+    model = fake_model(
+        *_explore_turns(), script_call(_shop11_draft()), repair_call(("SC-2", SC2_UNUSED))
+    )
+    gate = ScriptedGate(_unused(), _unused(), PASSED)
+
+    update = await _node(model, settings, gate, FakeBrowser())(STATE)
+
+    assert [s.scenario_ids for s in update["scripts"]] == [("SC-1",)]
+    assert gate.seen[-1][1] == ["sc-1.spec.ts"]  # the gate passed without it
+    detail = update["events"][0].detail
+    assert detail.endswith("repairs=1 dropped=SC-2 gate=eslint,repair,eslint,passed")
+
+
+async def test_too_few_passing_specs_fail_the_run(sandbox_settings: Settings) -> None:
+    settings = sandbox_settings.model_copy(
+        update={"max_repair_rounds": 0, "max_write_attempts": 1, "min_gated_fraction": 0.75}
+    )
+    model = fake_model(*_explore_turns(), script_call(_shop11_draft()))
+
+    with pytest.raises(AutomationAgentError, match=r"after 1 attempts \(gate: eslint\)"):
+        await _node(model, settings, ScriptedGate(_unused()), FakeBrowser())(STATE)
+    assert not (sandbox_settings.sandbox_dir / "run-abc").exists()
+
+
+async def test_eslint_fixes_are_kept_in_the_scripts(sandbox_settings: Settings) -> None:
+    fixed = GOOD_SC1.replace("valid login", "valid login (fixed)")
+    gate = ScriptedGate(GateResult(ok=True, stage="passed", fixed=(("sc-1.spec.ts", fixed),)))
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    assert update["scripts"][0].code == fixed  # the state holds what was gated
+    assert " autofixed=sc-1.spec.ts " in update["events"][0].detail
 
 
 async def test_two_failures_raise_and_discard_the_run(sandbox_settings: Settings) -> None:
@@ -854,14 +1080,19 @@ async def test_a_hosted_model_answers_in_the_hosted_format(sandbox_settings: Set
     assert [p.code for p in update["pages"]] == [p.code for p in same["pages"]]
 
 
-async def test_a_hosted_model_failing_twice_keeps_nothing(sandbox_settings: Settings) -> None:
-    # the Ollama answer format is a schema error for a hosted model; no _failed record (1.25)
+async def test_a_hosted_model_failing_twice_keeps_what_was_sent(
+    sandbox_settings: Settings,
+) -> None:
+    # the Ollama answer format is a schema error for a hosted model; kept for diagnosis too
+    # since SHOP-11 (1.25 was Ollama only)
     model = fake_model(*_explore_turns(), script_call(DRAFT), script_call(DRAFT))
 
     with pytest.raises(AutomationAgentError, match=r"gate: schema,schema\)") as caught:
         await _node(model, sandbox_settings, ScriptedGate(), FakeBrowser(), ollama=False)(STATE)
-    assert "sent and answered" not in str(caught.value)
-    assert not (sandbox_settings.sandbox_dir / "_failed").exists()
+    assert "sent and answered" in str(caught.value)
+    kept = sandbox_settings.sandbox_dir / "_failed" / "run-abc"
+    assert sorted(p.name for p in kept.iterdir())[-1] == "write_prompt.md"
+    assert not list(kept.glob("*.ts"))
 
 
 async def test_a_hosted_model_call_failing_mid_exploration_ends_the_run(
@@ -875,3 +1106,75 @@ async def test_a_hosted_model_call_failing_mid_exploration_ends_the_run(
         await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), ollama=False)(
             STATE
         )
+
+
+def test_every_script_gets_the_story_tag_and_the_writer_is_told_it() -> None:
+    scripts, problems = to_scripts(PLAN, AutomationDraft.model_validate(DRAFT))
+    assert problems == [] and {s.tag for s in scripts} == {"@KAN-1"}
+    assert write_message(PLAN, ["page"]).startswith("Story id: KAN-1\nStory tag: @KAN-1\n")
+
+
+# ---- "Review the tests" sent the tests back with a comment (2026-12-17) --------------------
+
+
+async def test_a_change_request_sends_the_reviewed_tests_and_the_comments(
+    sandbox_settings: Settings,
+) -> None:
+    from agentic_qa.state import GeneratedScript
+
+    reviewed = GeneratedScript(
+        path="sc-1.spec.ts", scenario_ids=("SC-1",), code="// the reviewed test", tag="@KAN-1"
+    )
+    state = STATE.model_copy(
+        update={
+            "scripts": (reviewed,),
+            "script_change_requests": ("use the menu", "also check the price"),
+        }
+    )
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(state)
+
+    write = _text(model.calls[-1][1])
+    assert "<previous_tests>\n// sc-1.spec.ts\n// the reviewed test" in write
+    assert "1. use the menu\n2. also check the price" in write
+    assert update["events"][0].detail.endswith("revision=2 gate=passed")
+
+
+async def test_without_a_change_request_the_message_has_no_previous_tests(
+    sandbox_settings: Settings,
+) -> None:
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+    await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
+    assert "<previous_tests>" not in _text(model.calls[-1][1])
+
+
+# ---- the page contradicts the plan (SHOP-20, 2026-12-17) ----------------------------------
+
+
+async def test_reported_mismatches_reach_the_review_once_and_only_for_kept_tests(
+    sandbox_settings: Settings,
+) -> None:
+    said = {"scenario_id": "SC-1", "expected": "$5.99", "observed": "$9.99"}
+    answer = {
+        **DRAFT,
+        "mismatches": [
+            said,
+            {**said, "expected": " $5.99 "},  # the same one again
+            {**said, "scenario_id": "SC-9"},  # no such test
+        ],
+    }
+    model = fake_model(*_explore_turns(), script_call(answer))
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
+
+    assert [m.model_dump() for m in update["expectation_mismatches"]] == [said]
+    assert " mismatches=SC-1 gate=passed" in update["events"][0].detail
+
+
+async def test_no_mismatch_clears_those_of_an_earlier_draft(sandbox_settings: Settings) -> None:
+    from agentic_qa.state import ExpectationMismatch
+
+    old = ExpectationMismatch(scenario_id="SC-1", expected="$5.99", observed="$9.99")
+    state = STATE.model_copy(update={"expectation_mismatches": (old,)})
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(state)
+    assert update["expectation_mismatches"] == ()

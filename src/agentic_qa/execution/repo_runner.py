@@ -3,30 +3,63 @@
 
 import json
 import os
+import re
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from agentic_qa.config import Settings
-from agentic_qa.execution.runner import E2E_DEMO_PASSWORD, MAX_STDERR_CHARS, REPORT_NAME, RunOutput
+from agentic_qa.engine.config import E2E_DEMO_PASSWORD, EngineConfig
+from agentic_qa.execution.runner import MAX_STDERR_CHARS, REPORT_NAME, RunOutput
 from agentic_qa.execution.shopflow import ShopFlowError, throwaway_shopflow
 from agentic_qa.state import RepoSuite
 
 # --list loads every spec (and the repo's env.ts) without a browser: any valid URL will do
 LIST_BASE_URL = "http://127.0.0.1:9"
 USERNAME = "standard_user"
+_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# what code sets itself, and what would change how Node or the browser starts
+_RESERVED = frozenset({"PATH", "HOME", "NODE_OPTIONS", "NODE_PATH", "BASE_URL", "LD_PRELOAD"})
 
 
-def repo_env(base_url: str, settings: Settings, report: Path | None = None) -> dict[str, str]:
+def _app_env(settings: EngineConfig) -> dict[str, str]:
+    """ShopFlow: the names the demo repo reads. Your own app: APP_REPO_TEST_ENV, with
+    {{user:NAME}} and {{secret:NAME}} replaced by that test user's values."""
+    if settings.target_kind != "external":
+        return {"SHOPFLOW_USERNAME": USERNAME, "SHOPFLOW_PASSWORD": E2E_DEMO_PASSWORD}
+    values = {u.placeholder: u.password.get_secret_value() for u in settings.target_users}
+    values |= {f"{{{{user:{u.name}}}}}": u.username for u in settings.target_users}
+    env: dict[str, str] = {}
+    for key, text in settings.repo_test_env.items():
+        if not _ENV_NAME.fullmatch(key) or key in _RESERVED:
+            raise ValueError(f"APP_REPO_TEST_ENV: {key!r} is not allowed")
+        for placeholder, value in values.items():
+            text = text.replace(placeholder, value)
+        env[key] = text
+    if settings.browser_proxy:
+        env |= {"HTTPS_PROXY": settings.browser_proxy, "HTTP_PROXY": settings.browser_proxy}
+    return env
+
+
+@contextmanager
+def target_app(settings: EngineConfig) -> Iterator[str]:
+    """The app's URL: a throwaway ShopFlow, or your own app, which already runs."""
+    if settings.target_kind == "external":
+        yield settings.target_origin
+    else:
+        with throwaway_shopflow(settings) as url:
+            yield url
+
+
+def repo_env(base_url: str, settings: EngineConfig, report: Path | None = None) -> dict[str, str]:
     """What the repo's config/env.ts asks for, and nothing else of yours (no .env is copied)."""
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(Path.home()),
         "BASE_URL": base_url,
-        "SHOPFLOW_USERNAME": USERNAME,
-        "SHOPFLOW_PASSWORD": E2E_DEMO_PASSWORD,
+        **_app_env(settings),
         "E2E_CAPTURE_SNAPSHOTS": "1" if settings.capture_snapshots else "0",
         "NO_COLOR": "1",
     }
@@ -50,7 +83,7 @@ def grep_for(titles: Sequence[str]) -> str:
     return "(" + "|".join(escape(t) for t in leaves) + ")"
 
 
-def list_tests(folder: Path, settings: Settings) -> dict[str, Any]:
+def list_tests(folder: Path, settings: EngineConfig) -> dict[str, Any]:
     """`playwright test --list` in the copy: every test of the project, titles and tags."""
     argv = [_playwright(folder), "test", "--list", f"--project={settings.repo_project}"]
     done = subprocess.run(  # noqa: S603 (fixed argv, no shell)
@@ -70,7 +103,7 @@ def list_tests(folder: Path, settings: Settings) -> dict[str, Any]:
     return report
 
 
-def run_repo_playwright(folder: Path, settings: Settings, suite: RepoSuite) -> RunOutput:
+def run_repo_playwright(folder: Path, settings: EngineConfig, suite: RepoSuite) -> RunOutput:
     """The selected tests, against a throwaway ShopFlow started for this run."""
     results = folder / "test-results"
     report_file = results / REPORT_NAME
@@ -83,7 +116,7 @@ def run_repo_playwright(folder: Path, settings: Settings, suite: RepoSuite) -> R
     ]  # fmt: skip
     start = time.monotonic()
     try:
-        with throwaway_shopflow(settings) as base_url:
+        with target_app(settings) as base_url:
             try:
                 done = subprocess.run(  # noqa: S603 (fixed argv, no shell)
                     argv,

@@ -7,7 +7,7 @@ APP_KNOWLEDGE_SOURCES_FILE, local folders and Chroma servers alike). Add a backe
 implementing `Retriever.search` and one branch in `make_retriever`.
 """
 
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.knowledge.retriever import (
     NO_RETRIEVER,
     KnowledgeChunk,
@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 
-def make_retriever(settings: Settings) -> Retriever:
+def make_retriever(settings: EngineConfig) -> Retriever:
     """The configured backend. Raises KnowledgeError when it is on but not usable."""
     if settings.knowledge_backend == "none":
         return NO_RETRIEVER

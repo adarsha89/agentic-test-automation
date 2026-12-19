@@ -10,9 +10,9 @@ from pytest_mock import MockerFixture
 
 from agentic_qa.automation.writer import run_dir, write_scripts
 from agentic_qa.config import PROJECT_ROOT, Settings
+from agentic_qa.engine.config import E2E_DEMO_PASSWORD
 from agentic_qa.execution.runner import (
     BIN,
-    E2E_DEMO_PASSWORD,
     ApprovalMismatch,
     run_playwright,
     verify_approved,

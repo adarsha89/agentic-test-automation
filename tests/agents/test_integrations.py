@@ -106,9 +106,14 @@ async def _run(
         WorkflowState(run_id=run_id, story_id="KAN-7", story="s"), config, version="v2"
     )
     kinds: list[str] = []
+    go_on = {"approved": True, "reviewer": "qa"}
     for answer in answers:
+        while out.interrupts and out.interrupts[0].value["kind"] == "review_failures":
+            out = await graph.ainvoke(Command(resume=go_on), config, version="v2")  # continue
         kinds.append(out.interrupts[0].value["kind"])
         out = await graph.ainvoke(Command(resume=answer), config, version="v2")
+    while out.interrupts and out.interrupts[0].value["kind"] == "review_failures":
+        out = await graph.ainvoke(Command(resume=go_on), config, version="v2")
     assert not out.interrupts
     final: WorkflowState = out.value
     return final, kinds
