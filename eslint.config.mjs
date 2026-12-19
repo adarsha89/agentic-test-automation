@@ -14,7 +14,7 @@ export default defineConfig(
     languageOptions: { parserOptions: { projectService: true } },
   },
   {
-    files: ['e2e/**/*.ts', 'sandbox/**/*.ts'],
+    files: ['e2e/**/*.ts', 'web/e2e/**/*.ts', 'sandbox/**/*.ts'],
     extends: [playwright.configs['flat/recommended']],
   },
   // Generated specs (Step 6 gate, D25): the AST ban list. `sandbox/**`, not only

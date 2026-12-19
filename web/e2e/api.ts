@@ -4,6 +4,6 @@ import { request, type APIRequestContext, type Page } from '@playwright/test';
 export async function apiOf(page: Page): Promise<APIRequestContext> {
   const sent = page.waitForRequest((r) => r.url().includes('/api/') && !!r.headers()['authorization']);
   await page.reload();
-  const authorization = (await sent).headers()['authorization']!;
+  const authorization = (await sent).headers()['authorization'];
   return request.newContext({ baseURL: 'http://localhost:8080', extraHTTPHeaders: { authorization } });
 }

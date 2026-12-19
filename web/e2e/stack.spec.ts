@@ -3,14 +3,18 @@ import { expect, request, test, type Page } from '@playwright/test';
 const PASSWORD = 'walk-through-1'; // throwaway accounts in the local Keycloak
 const stamp = Date.now();
 
+// What Mailpit's API answers, as far as this test reads it.
+type Search = { messages: { ID: string }[] };
+type Message = { Text: string };
+
 async function linkFromMail(to: string) {
   const mail = await request.newContext({ baseURL: 'http://localhost:8025' });
   let id = '';
   await expect(async () => {
-    const found = await (await mail.get(`/api/v1/search?query=to:${to}`)).json();
+    const found = (await (await mail.get(`/api/v1/search?query=to:${to}`)).json()) as Search;
     id = found.messages[0].ID;
   }).toPass();
-  const { Text } = await (await mail.get(`/api/v1/message/${id}`)).json();
+  const { Text } = (await (await mail.get(`/api/v1/message/${id}`)).json()) as Message;
   return /http:\/\/localhost:8081\S+/.exec(Text)![0];
 }
 
