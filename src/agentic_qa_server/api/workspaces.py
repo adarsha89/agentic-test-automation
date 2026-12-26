@@ -76,6 +76,8 @@ async def workspace(workspace_id: uuid.UUID, a: Viewer, s: S) -> dict[str, Any]:
         "proof": {"token": w.proof_token, "required": s.settings.require_domain_proof},
         "github": {"available": s.settings.github_configured},
         "sample": {"repository": s.settings.sample_repository},
+        "max_scenarios": s.settings.max_scenarios,
+        "default_scenarios": min(s.settings.default_scenarios, s.settings.max_scenarios),
     }
 
 

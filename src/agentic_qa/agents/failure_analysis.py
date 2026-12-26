@@ -11,12 +11,14 @@ The model never edits code, files a ticket, or decides alone whether a test is h
 A sync node, like the Execution Agent: LangGraph runs it in a thread under ainvoke.
 """
 
+import logging
 from typing import Any, cast
 
 from ai_qe_core.prompts import RenderedPrompt
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
+from ollama import ResponseError
 
 from agentic_qa.agents.automation import scenario_lines
 from agentic_qa.agents.execution import run_folder
@@ -46,6 +48,8 @@ from agentic_qa.state import (
     NodeEvent,
     WorkflowState,
 )
+
+log = logging.getLogger(__name__)
 
 NODE = "failure_analysis"
 MAX_ERROR_CHARS = 1000  # of a schema error, in the retry message
@@ -110,7 +114,14 @@ def diagnose(
     messages: list[BaseMessage] = [system, HumanMessage(shown)]
     usage: list[ModelUsage] = []
     for attempt in (1, 2):
-        out = cast(dict[str, Any], structured.invoke(messages))
+        try:
+            out = cast(dict[str, Any], structured.invoke(messages))
+        except ResponseError as exc:
+            # Ollama stopped the answer ("token repeat limit reached"). One test without a
+            # diagnosis must not end the run (SHOP-15, 2026-12-26): a person reviews it.
+            log.warning("%s: the model call failed: %s", facts.outcome.test_id, exc)
+            messages.append(HumanMessage("Your last answer was cut off. Answer again, shorter."))
+            continue
         raw = cast(AIMessage, out["raw"])
         usage.append(usage_from(raw, node=NODE, prompt_version=prompt.version_id))
         draft = out["parsed"]

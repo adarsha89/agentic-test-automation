@@ -6,7 +6,15 @@ import pytest
 from pydantic import HttpUrl, SecretStr, ValidationError
 
 from agentic_qa.config import Settings
-from agentic_qa.engine.config import SANDBOX_ROOT, EngineConfig, TargetUser, origin
+from agentic_qa.engine.compose import RunRequest, render_prompts
+from agentic_qa.engine.config import (
+    MODEL_AGENTS,
+    SANDBOX_ROOT,
+    WRITE_AGENT,
+    EngineConfig,
+    TargetUser,
+    origin,
+)
 from agentic_qa.execution.repo_runner import repo_env
 from agentic_qa.execution.runner import run_env, target_env
 
@@ -120,3 +128,45 @@ def test_a_team_repo_gets_the_variables_it_names() -> None:
 def test_every_secret_is_listed_for_masking() -> None:
     config = external(jira_api_token=SecretStr("jira"), automation_repo_token=SecretStr("ghs"))
     assert {"pw-admin", "jira", "ghs"} <= set(config.secret_values())
+
+
+# ---- the writing subgraph's own model ----------------------------------------------------------
+
+LOCAL = {"llm_provider": "ollama", "chat_model": "small", "explore_subgraph": True}
+CLAUDE = {"write_llm_provider": "anthropic", "write_chat_model": "claude-test"}
+
+
+def test_the_writer_has_the_automation_agents_model_unless_it_gets_its_own() -> None:
+    same = EngineConfig.model_validate(LOCAL)
+    assert same.model_for(WRITE_AGENT) == same.model_for("automation") == ("ollama", "small")
+    own = EngineConfig.model_validate(LOCAL | CLAUDE | {"anthropic_api_key": "k"})
+    assert own.model_for(WRITE_AGENT) == ("anthropic", "claude-test")
+    assert {own.model_for(a) for a in MODEL_AGENTS} == {("ollama", "small")}
+    assert own.uses_explore_subgraph and not own.uses_ollama(WRITE_AGENT)
+    prompts = render_prompts(own, RunRequest(run_id="r"))
+    assert prompts["automation_write"].version_id.startswith("automation_write_hosted@")
+    assert prompts["automation_explore"].version_id.startswith("automation_explore_scenario@")
+
+
+@pytest.mark.parametrize(
+    ("values", "why"),
+    [
+        ({"write_llm_provider": "ollama"}, "both"),
+        ({"write_chat_model": "m"}, "both"),
+        (CLAUDE, "APP_WRITE_LLM_PROVIDER=anthropic requires its API key"),
+        (CLAUDE | {"anthropic_api_key": "k", "explore_subgraph": False}, "subgraph's model"),
+    ],
+)
+def test_an_unusable_write_model_is_refused(values: dict[str, object], why: str) -> None:
+    with pytest.raises(ValidationError, match=why):
+        EngineConfig.model_validate(LOCAL | values)
+
+
+def test_the_terminal_reads_the_write_model_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_EXPLORE_SUBGRAPH", "true")
+    monkeypatch.setenv("APP_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("APP_WRITE_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("APP_WRITE_CHAT_MODEL", "coder")
+    assert Settings().model_for(WRITE_AGENT) == ("ollama", "coder")

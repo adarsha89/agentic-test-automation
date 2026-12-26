@@ -6,6 +6,7 @@ worker never executes generated or customer code (H5)."""
 import asyncio
 import hashlib
 import json
+import shutil
 import socket
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ from pydantic import ValidationError
 
 from agentic_qa.automation.gate import GateResult
 from agentic_qa.engine.config import SANDBOX_ROOT, EngineConfig
-from agentic_qa.execution.runner import RunOutput
+from agentic_qa.execution.runner import HTML_REPORT, RunOutput
 from agentic_qa.state import GeneratedScript, RepoSuite
 from agentic_qa.tools.playwright_mcp import SERVER_NAME, OneAtATime, guards, select_tools
 from agentic_qa_server.isolation.protocol import (
@@ -113,6 +114,8 @@ class IsolatedRunner:
             raise RunnerError(_detail(answer))
         results = folder / "test-results"
         results.mkdir(parents=True, exist_ok=True)
+        if kind == "run":  # never the report of an earlier run, if this one made none
+            shutil.rmtree(results / HTML_REPORT, ignore_errors=True)
         try:
             result = unpack(answer.content, RESULT, results, limit=MAX_OUT)
         except ProtocolError as exc:

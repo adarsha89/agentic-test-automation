@@ -26,6 +26,8 @@ export function NewRunPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [jira, setJira] = useState('');
   const [pages, setPages] = useState('');
+  const [focus, setFocus] = useState('');
+  const [most, setMost] = useState(String(workspace.default_scenarios));
   const [useRepo, setUseRepo] = useState(ok('repository'));
   const [pr, setPr] = useState(false);
   const [bugs, setBugs] = useState(false);
@@ -61,6 +63,8 @@ export function NewRunPage() {
               uploads,
               jira: jira.trim() || null,
               confluence: words(pages),
+              focus: focus.trim(),
+              max_scenarios: Number(most),
               use_repository: useRepo && !dry,
               open_pull_request: useRepo && pr && !dry,
               dry_run: dry,
@@ -115,6 +119,11 @@ export function NewRunPage() {
                 {(props) => <textarea {...props} style={{ minHeight: '4rem' }} value={pages} onChange={(e) => setPages(e.target.value)} />}
               </Field>
             )}
+            <Field label="What to cover (optional)" hint="Part of the story, for example: only the required-field errors. Empty: every acceptance criterion.">
+              {(props) => <textarea {...props} style={{ minHeight: '4rem' }} maxLength={500} value={focus} onChange={(e) => setFocus(e.target.value)} />}
+            </Field>
+            <Text label="Maximum test cases" hint={`1 to ${workspace.max_scenarios}. Each one adds to the time a run takes; every criterion chosen above is covered whatever the number.`}
+              type="number" required min={1} max={workspace.max_scenarios} step={1} value={most} onChange={setMost} />
             {ok('repository') && (
               <label className="check">
                 <input type="checkbox" checked={useRepo} onChange={(e) => setUseRepo(e.target.checked)} />

@@ -252,7 +252,8 @@ def test_a_run_failing_only_because_of_known_bugs_may_go_to_the_repository() -> 
     assert should_commit(known)
     assert known_bugs_text(known) == (
         "Known bugs: SC-1 (KAN-50), SC-2 (KAN-50) fail until the app is fixed, as the story"
-        " expects."
+        " expects. They are marked as expected to fail (test.fail): once the app is fixed they"
+        " are reported, and the mark can be removed."
     )
     one = KNOWN.model_copy(update={"test_ids": ("SC-1",)})
     other = state(execution=FAILED, filed_defects=(one,), diagnoses=BOTH)
@@ -273,10 +274,7 @@ def test_the_commit_names_the_known_bugs() -> None:
     draft = commit_draft(state(execution=FAILED, filed_defects=(KNOWN,), diagnoses=BOTH))
     assert draft is not None
     assert "0 of 2 passed in run 1" in draft.message
-    assert draft.message.endswith(
-        "Known bugs: SC-1 (KAN-50), SC-2 (KAN-50) fail until the app"
-        " is fixed, as the story expects."
-    )
+    assert "Known bugs: SC-1 (KAN-50), SC-2 (KAN-50) fail until the app" in draft.message
 
 
 def test_the_repository_review_lists_the_known_bugs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -291,3 +289,33 @@ def test_the_repository_review_lists_the_known_bugs(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(graph, "interrupt", answer)
     graph.approve_repo_changes(state(execution=FAILED, filed_defects=(KNOWN,), diagnoses=BOTH))
     assert asked[0]["known_bugs"] == {"SC-1": "KAN-50", "SC-2": "KAN-50"}
+
+
+def test_bugs_filed_after_the_run_need_the_tests_approved() -> None:
+    """D116. Filed at "Review the tests": approved knowing the bug, so nobody is asked again."""
+    from agentic_qa.graph import after_file_defects, after_repo_write
+    from agentic_qa.integrations.git import should_commit
+
+    yes = ApprovalDecision(approved=True, reviewer="qa")
+    late = {"execution": FAILED, "filed_defects": (KNOWN,), "defect_approval": yes}
+    asked = state(**late, diagnoses=BOTH)
+    assert after_file_defects(asked) == "approve_failing_tests" and not should_commit(asked)
+    approved = state(**late, diagnoses=BOTH, failing_tests_approval=yes)
+    assert should_commit(approved) and after_repo_write(approved) == "draft_commit"
+    no = ApprovalDecision(approved=False, reviewer="qa")
+    assert not should_commit(state(**late, diagnoses=BOTH, failing_tests_approval=no))
+    other = (BUG.model_copy(update={"test_id": "SC-1", "category": "ui_drift"}), BUG)
+    assert after_file_defects(state(**late, diagnoses=other)) == "draft_commit"
+
+
+def test_a_known_failure_leaves_the_run_marked_as_expected_to_fail() -> None:
+    from agentic_qa.integrations.git import approved_files, marked_scripts
+
+    known = state(execution=FAILED, filed_defects=(KNOWN,), diagnoses=BOTH)
+    line = "test.fail(true, 'Known bug KAN-50 (SC-1): fails until the app is fixed');"
+    code = approved_files(known)["kan-7/sc-1.spec.ts"]
+    assert code.splitlines()[1].strip() == line and line not in known.scripts[0].code
+    no = ApprovalDecision(approved=False, reviewer="qa")
+    yes = ApprovalDecision(approved=True, reviewer="qa")
+    refused = known.model_copy(update={"defect_approval": yes, "failing_tests_approval": no})
+    assert marked_scripts(refused) == [(s.path, s.code) for s in refused.scripts]

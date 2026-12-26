@@ -6,6 +6,7 @@ type Fixtures = {
   demoPassword: string;
   credentials: Credentials;
   sameOriginOnly: void;
+  emptyCart: void;
   pageRecorder: void;
 };
 
@@ -43,6 +44,25 @@ export const test = base.extend<Fixtures>({
           ? route.continue()
           : route.abort('blockedbyclient'),
       );
+      await use();
+    },
+    { auto: true },
+  ],
+
+  // Auto fixture: every test starts with an empty cart. ShopFlow keeps the cart of a user, and
+  // all tests of a run share one ShopFlow: "Add ... to cart" is gone when an earlier test left
+  // the product there. Not for your own app (E2E_BASE_URL). Has its own session, not the page's.
+  emptyCart: [
+    async ({ request }, use) => {
+      if (!process.env.E2E_BASE_URL) {
+        await request.post('/login', {
+          form: { username: 'standard_user', password: process.env.E2E_DEMO_PASSWORD ?? '' },
+        });
+        const cart = await (await request.get('/cart')).text();
+        for (const [, path] of cart.matchAll(/action="(\/cart\/[^"/]+\/remove)"/g)) {
+          await request.post(path, { form: { return_to: '/cart' } });
+        }
+      }
       await use();
     },
     { auto: true },

@@ -60,6 +60,9 @@ async def start(workspace_id: uuid.UUID, body: NewRun, a: Tester, s: S) -> dict[
             raise HTTPException(409, f"set up and test {what} in Settings first")
     if body.open_pull_request and not (config.repository and config.repository.installation_id):
         raise HTTPException(409, "install the GitHub App on the repository to open pull requests")
+    most = s.settings.max_scenarios
+    if body.max_scenarios is not None and body.max_scenarios > most:
+        raise HTTPException(422, f"at most {most} test cases per run are allowed")
     org = await a.db.get_one(Org, a.org_id, with_for_update=True)  # one start at a time
     if await tokens_this_month(a.db) >= org.monthly_token_budget:
         raise HTTPException(409, "this month's token budget is used up: an admin can raise it")
@@ -204,6 +207,17 @@ async def decide(run_id: uuid.UUID, body: Decision, a: Tester, s: S) -> None:
         answer: dict[str, Any] = {"answer": body.answer, "reviewer": a.me.email}
     elif body.file_bugs:
         answer = _bugs_answer(r, body, a.me.email)
+    elif body.try_healing:
+        if question != "review_failures" or body.approved or body.request_changes:
+            raise HTTPException(422, "a repair can be tried only when reviewing a failed run")
+        if not r.question.get("healable"):
+            raise HTTPException(409, "no repair can be tried for these failures")
+        answer = {
+            "approved": False,
+            "try_healing": True,
+            "reviewer": a.me.email,
+            "comment": body.comment,
+        }
     elif body.request_changes:
         if question not in ("approve_scripts", "review_failures"):
             raise HTTPException(
@@ -231,6 +245,8 @@ async def decide(run_id: uuid.UUID, body: Decision, a: Tester, s: S) -> None:
         if question == "clarify_requirement"
         else "run.bugs_approved"
         if body.file_bugs
+        else "run.repair_requested"
+        if body.try_healing
         else "run.changes_requested"
         if body.request_changes
         else "run.decided",

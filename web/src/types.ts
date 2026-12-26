@@ -58,6 +58,8 @@ export type Workspace = {
   proof: { token: string; required: boolean };
   github: { available: boolean };
   sample: { repository: string };
+  max_scenarios: number;
+  default_scenarios: number;
 };
 export type Summary = {
   id: string;
@@ -74,7 +76,7 @@ export type Summary = {
   result: string | null;
   dry_run: boolean;
 };
-export type Scenario = { id: string; title?: string; steps?: string[]; expected?: string[] };
+export type Scenario = { id: string; title?: string; relative_priority?: number | null; steps?: string[]; expected?: string[] };
 export type Question = {
   kind: string;
   question?: string;
@@ -107,7 +109,7 @@ export type Question = {
   branch?: string;
   // approve_repo_changes: the draft pull request opened for this review
   pull_request?: { url: string; title: string; draft: boolean };
-  // approve_repo_changes: tests that fail only because of bugs filed at "Review the tests"
+  // approve_repo_changes: tests that fail only because of bugs that are filed
   known_bugs?: Record<string, string>;
   // approve_change_plan: every test the plan adds or ports carries it
   story_tag?: string;
@@ -124,12 +126,32 @@ export type Question = {
     root_cause: string;
     suggested_fix: string;
   }[];
+  // review_failures: the tests a repair may be tried for, and what the last try could not repair
+  healable?: string[];
+  heal_failures?: { test_id: string; stage: string; reason: string }[];
+  repair_tried?: boolean;
+  // approve_failing_tests: every failure with the bug filed for it, and whether a repository follows
+  // approve_repo_changes: the ids of the tests approved although they fail
+  failing_tests?: ({ test_id: string; title: string; error: string; root_cause: string; bug: string } | string)[];
+  to_repository?: boolean;
   // approve_scripts / review_failures: change requests still allowed, and those sent so far
   changes_left?: number;
   change_requests?: string[];
+  // approve_scripts: tests of an earlier run or of the repository, run again: never rewritten
+  rerun?: boolean;
   // approve_scripts: a page contradicted a value the story expects (the test checks the story's)
   mismatches?: { scenario_id: string; expected: string; observed: string }[];
-  // approve_scripts: the bugs filed for them from this screen, and Jira's answer if filing failed
+  // approve_scripts: test cases whose steps use a page the test is not on
+  step_problems?: { scenario_id: string; problems: string[] }[];
+  // approve_scripts: exploring ended early, so these tests leave out the rest of their scenario
+  not_reached?: { scenario_id: string; steps: string[] }[];
+  // approve_scripts: checks of the test cases that match nothing exploring captured
+  unproven_checks?: { scenario_id: string; steps: string[] }[];
+  // approve_scripts: what exploring did in the app on the way and the test case does not say
+  left_out?: { scenario_id: string; steps: string[] }[];
+  // approve_change_plan / approve_scripts: criteria that "What to cover" left out
+  not_covered?: string[];
+  // approve_scripts: the bugs filed for the mismatches from this screen, and Jira's answer if filing failed
   filed_bugs?: { scenario_ids?: string[]; scenario_id?: string; key: string; created: boolean }[];
   bug_error?: string;
   // approve_scripts: the Jira story a filed bug is linked to (null: not from Jira)
@@ -163,7 +185,7 @@ export type Outcome = {
 export type Run = Summary & {
   workspace_id: string;
   // what the run was started with (only what the page reads)
-  request?: { file_bugs?: boolean; dry_run?: boolean; jira?: string | null };
+  request?: { file_bugs?: boolean; dry_run?: boolean; open_pull_request?: boolean; jira?: string | null };
   question: Question | null;
   question_id: string | null;
   content_hash: string | null;

@@ -25,6 +25,7 @@ from agentic_qa.agents.evaluation import make_evaluation_node
 from agentic_qa.agents.execution import make_execution_node
 from agentic_qa.agents.explore_cli import make_cli_explorer
 from agentic_qa.agents.failure_analysis import make_failure_analysis_node
+from agentic_qa.agents.flat_writer import make_flat_writer_node
 from agentic_qa.agents.integrations import (
     make_commit_tests_node,
     make_draft_commit_node,
@@ -33,7 +34,12 @@ from agentic_qa.agents.integrations import (
     make_file_mismatch_bugs_node,
     make_seed_facts_node,
 )
-from agentic_qa.agents.repo_analysis import make_repo_analysis_node
+from agentic_qa.agents.orchestrator_worker import make_explore_scenarios_node
+from agentic_qa.agents.repo_analysis import (
+    MAX_ATTEMPTS,
+    OLLAMA_MAX_ATTEMPTS,
+    make_repo_analysis_node,
+)
 from agentic_qa.agents.repo_write import (
     make_apply_repo_changes_node,
     make_check_repo_changes_node,
@@ -44,12 +50,13 @@ from agentic_qa.agents.requirement import make_requirement_node
 from agentic_qa.agents.self_healing import make_apply_heal_node, make_self_healing_node
 from agentic_qa.agents.stubs import stub_nodes
 from agentic_qa.agents.test_design import make_test_design_node
+from agentic_qa.agents.write_orchestrator_worker import make_write_scenarios_node
 from agentic_qa.automation.gate import GateResult, run_gate
 from agentic_qa.automation_repo import PreparedRepo, RepoError, reopen
 from agentic_qa.automation_repo import open_retriever as open_repo_retriever
 from agentic_qa.automation_repo import prepare as prepare_repo
 from agentic_qa.automation_repo.suite import SuiteError
-from agentic_qa.engine.config import MODEL_AGENTS, EngineConfig
+from agentic_qa.engine.config import MODEL_AGENTS, WRITE_AGENT, EngineConfig
 from agentic_qa.engine.inputs import (
     ConfluenceReader,
     JiraReader,
@@ -98,6 +105,7 @@ class RunRequest:
     story_key: str | None = None  # the Jira issue the story came from
     jira: str | None = None  # read before the graph starts
     confluence: tuple[str, ...] = ()
+    focus: str = ""  # "What to cover": the part of the story to test; "": all of it
     sources: tuple[SourceText, ...] = ()  # typed text and files, already read
     automation_repo: bool = False  # plan against, and write to, the team's repo
     execute: str | None = None  # re-run the tests of this earlier run
@@ -180,13 +188,16 @@ def render_prompt(
     """values win over what the configuration says about the application. Raises
     PromptVariableError when a required value is missing or a value is not allowed."""
     external = config is not None and config.target_kind == "external"
-    spec = get_prompt(prompt_name(agent, ollama=ollama, external=external))
+    subgraph = config is not None and config.uses_explore_subgraph
+    spec = get_prompt(
+        prompt_name(agent, ollama=ollama, external=external, explore_subgraph=subgraph)
+    )
     resolved = dict(values)
     declared = {v.name for v in spec.variables}
     if config is not None:
-        for name in ("target_app_description", "target_app_name"):
+        for name in ("target_app_description", "target_app_name", "max_scenarios"):
             if name in declared:
-                resolved.setdefault(name, getattr(config, name))
+                resolved.setdefault(name, str(getattr(config, name)))
     return spec.render(resolved)
 
 
@@ -206,6 +217,14 @@ def render_prompts(
         }
     except PromptVariableError as exc:
         raise EngineError("prompt", str(exc)) from exc
+
+
+def flat_prompts(config: EngineConfig) -> tuple[RenderedPrompt, RenderedPrompt]:
+    """The flat writer's own (uses_flat_tests): the test, and the names of its methods."""
+    external = config.target_kind == "external"
+    spec = get_prompt(f"automation_flat_test{'_external' if external else ''}")
+    app = {n: getattr(config, n) for n in ("target_app_name", "target_app_description")}
+    return spec.render(app), get_prompt("automation_group_methods").render()
 
 
 # ---- a run that starts with existing tests -----------------------------------------------------
@@ -373,6 +392,9 @@ def _real_nodes(
             top_k=config.automation_top_k,
             max_chunks=config.automation_max_chunks,
             max_details=config.automation_max_details,
+            max_attempts=(
+                OLLAMA_MAX_ATTEMPTS if config.uses_ollama("repo_analysis") else MAX_ATTEMPTS
+            ),
         )
         wired["repo_write"] = make_repo_write_node(
             models["repo_write"],
@@ -380,6 +402,12 @@ def _real_nodes(
             root=repo.root,
             profile=repo.profile,
             secrets=tuple(s.get_secret_value() for s in config.typed_secrets().values()),
+            # D118: a small local model ends its answer after the first of several files
+            file_prompt=(
+                get_prompt("repo_write_file").render({"target_app_name": config.target_app_name})
+                if config.uses_ollama("repo_write")
+                else None
+            ),
         )
     if retriever is not None:  # --execute never reaches these: they stay stubs
         wired["requirement"] = make_requirement_node(
@@ -392,24 +420,51 @@ def _real_nodes(
             top_k=config.knowledge_top_k,
             max_chunks=config.knowledge_max_chunks,
         )
+        if config.uses_explore_subgraph:  # server runs on Ollama: explore before writing
+            wired["explore_scenarios"] = make_explore_scenarios_node(
+                models["automation"],
+                prompts["automation_explore"],
+                settings=config,
+                tools_factory=lambda text: deps.browser(config, text, ollama=on_ollama),
+            )
+        # with the subgraph this node only writes, so it can have a model of its own
+        write_model = (
+            deps.chat_model(config, WRITE_AGENT)
+            if config.write_llm_provider is not None
+            else models["automation"]
+        )
         wired["automation"] = make_automation_node(
-            models["automation"],
+            write_model,
             prompts["automation_explore"],
             prompts["automation_write"],
             settings=config,
             tools_factory=lambda plan_text: deps.browser(config, plan_text, ollama=on_ollama),
             gate=deps.gate,
             retriever=retriever,
-            ollama=on_ollama,
+            ollama=config.uses_ollama(WRITE_AGENT),
             explorer=(  # D97: the claude CLI explores only when the switch is on
                 deps.cli_explorer(config, prompts["automation_explore"])
                 if config.use_claude_cli_model
                 else None
             ),
+            explored_before=config.uses_explore_subgraph,
             # The writer checks doubtful locators in the browser (2026-12-19). Not the claude
             # CLI model: it runs its own loop and never returns a LangChain tool call (llm_cli).
             write_tools=config.max_write_tool_calls > 0 and not config.use_claude_cli_model,
         )
+        if config.uses_flat_tests:  # the same worker, another way of writing
+            wired["automation"] = make_flat_writer_node(
+                write_model,
+                *flat_prompts(config),
+                settings=config,
+                gate=deps.gate,
+                retriever=retriever,
+                ollama=config.uses_ollama(WRITE_AGENT),
+            )
+        if config.uses_explore_subgraph:  # one worker per test case, then one merged suite
+            wired["automation"] = make_write_scenarios_node(
+                wired["automation"], settings=config, gate=deps.gate
+            )
     nodes = dataclasses.replace(
         stub_nodes(),
         **wired,
@@ -496,6 +551,7 @@ def compose(
         run_id=request.run_id,
         story_id=story_id,
         story=story,
+        focus=request.focus,
         story_key=request.story_key or request.jira,
         sources=tuple(p.source for p in parts),
         prompt_versions=versions,

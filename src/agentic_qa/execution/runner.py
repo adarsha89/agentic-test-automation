@@ -8,6 +8,7 @@
 import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import time
@@ -21,6 +22,7 @@ from agentic_qa.state import GeneratedPage, GeneratedScript
 
 BIN = PROJECT_ROOT / "node_modules" / ".bin"
 REPORT_NAME = "report.json"
+HTML_REPORT = "html-report"  # in test-results/: Playwright's own report, for people
 MAX_STDERR_CHARS = 1500
 
 
@@ -96,6 +98,8 @@ def run_env(folder: Path, report_file: Path, settings: EngineConfig) -> dict[str
         "E2E_SHOPFLOW_UI_VARIANT": settings.target_ui_variant,
         "E2E_CAPTURE_SNAPSHOTS": "1" if settings.capture_snapshots else "0",  # D86
         "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_file),
+        "PLAYWRIGHT_HTML_OUTPUT_DIR": str(folder / "playwright-report"),
+        "PLAYWRIGHT_HTML_OPEN": "never",
         "NO_COLOR": "1",
         "CI": "1",  # forbidOnly in playwright.config.ts
         **target_env(settings),
@@ -106,11 +110,14 @@ def run_playwright(folder: Path, settings: EngineConfig) -> RunOutput:
     results = folder / "test-results"
     report_file = results / REPORT_NAME
     report_file.unlink(missing_ok=True)  # never read a previous run's report
+    html = folder / "playwright-report"  # moved below: inside --output Playwright warns
+    for old in (html, results / HTML_REPORT):
+        shutil.rmtree(old, ignore_errors=True)
     argv = [
         str(BIN / "playwright"),
         "test",
         "--project=generated",
-        "--reporter=json",
+        "--reporter=json,html",
         f"--output={results}",
     ]
     start = time.monotonic()
@@ -128,6 +135,9 @@ def run_playwright(folder: Path, settings: EngineConfig) -> RunOutput:
     except subprocess.TimeoutExpired:
         code, stderr = 124, f"timed out after {settings.execution_timeout_s} s"
     duration_ms = int((time.monotonic() - start) * 1000)
+    if html.is_dir():
+        results.mkdir(exist_ok=True)
+        shutil.move(html, results / HTML_REPORT)
     try:
         report = json.loads(report_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):

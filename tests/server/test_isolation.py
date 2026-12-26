@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from agentic_qa.config import Settings
-from agentic_qa_server.isolation import egress
+from agentic_qa_server.isolation import egress, job
 from agentic_qa_server.isolation.egress import Policy, Refused, serve
 from agentic_qa_server.isolation.launcher import Launcher, LauncherSettings, create_app
 from agentic_qa_server.isolation.protocol import FILES, RESULT, ProtocolError, pack, unpack
@@ -252,3 +252,13 @@ def test_an_exploring_browser_stays_until_the_worker_is_done() -> None:
     with pytest.raises(Exception, match="only a worker"):
         launcher.browser("a" * 32, [], 60, b"x", "postgres")
     assert len(removed) == 1
+
+
+def test_the_browser_waits_a_minute_for_a_busy_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """5 s, its default, ended a run on a busy machine (2026-12-24)."""
+    started: list[dict[str, Any]] = []
+    monkeypatch.setattr(job.subprocess, "run", lambda argv, **kw: started.append(kw))
+    monkeypatch.setenv("SOME_SECRET", "x")
+    job.browser(external())
+    assert started[0]["env"].keys() == {"PATH", "HOME", "PLAYWRIGHT_MCP_PING_TIMEOUT_MS"}
+    assert started[0]["env"]["PLAYWRIGHT_MCP_PING_TIMEOUT_MS"] == "60000"

@@ -54,7 +54,7 @@ export default defineConfig(
           message: 'Generated tests use the page and demoPassword fixtures only.',
         },
         {
-          selector: "CallExpression[callee.object.name='test'][callee.property.name=/^(only|skip|fixme|describe|use|beforeAll|beforeEach|afterAll|afterEach)$/]",
+          selector: "CallExpression[callee.object.name='test'][callee.property.name=/^(only|skip|fixme|fail|describe|use|beforeAll|beforeEach|afterAll|afterEach)$/]",
           message: 'One plain test(...) per file.',
         },
         // Page Object Model (D47, D53): locators live only in page objects.

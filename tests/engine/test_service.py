@@ -10,9 +10,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from agentic_qa.config import Settings
 from agentic_qa.engine.compose import EngineDeps, EngineError, RunRequest, compose
+from agentic_qa.engine.config import MODEL_AGENTS, EngineConfig
 from agentic_qa.engine.service import RunService
 from agentic_qa.graph import make_checkpointer
 from agentic_qa.integrations.sources import make_source
+from tests.fakes import fake_model
 
 YES = {"approved": True, "reviewer": "qa"}
 
@@ -81,3 +83,40 @@ async def test_two_runs_at_once_share_no_file(sandbox_settings: Settings) -> Non
     a, b = await asyncio.gather(one("a"), one("b"))
     assert "SC-1: a " in (a / "sc-1.spec.ts").read_text()
     assert "SC-1: b " in (b / "sc-1.spec.ts").read_text()
+
+
+@pytest.mark.parametrize("flat", [False, True])
+@pytest.mark.parametrize("own", [False, True])
+def test_only_the_writer_gets_the_write_model(
+    own: bool, flat: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: dict[str, Any] = {}
+    seen: dict[str, Any] = {}
+
+    def chat_model(config: EngineConfig, agent: str) -> Any:
+        return built.setdefault(agent, fake_model())
+
+    def explore(model: Any, *_: Any, **__: Any) -> Any:
+        seen["explore"] = model
+
+    def write(model: Any, *_: Any, **kwargs: Any) -> Any:
+        seen["write"], seen["ollama"] = model, kwargs["ollama"]
+
+    monkeypatch.setattr("agentic_qa.engine.compose.make_explore_scenarios_node", explore)
+    writer = "make_flat_writer_node" if flat else "make_automation_node"
+    monkeypatch.setattr(f"agentic_qa.engine.compose.{writer}", write)
+    values: dict[str, Any] = {"llm_provider": "ollama", "chat_model": "m", "explore_subgraph": True}
+    values["flat_tests"] = flat
+    if own:
+        values |= {"write_llm_provider": "openai", "write_chat_model": "w", "openai_api_key": "k"}
+    source = make_source("text", "inline", "As a user I can log in")
+    compose(
+        EngineConfig.model_validate(values),
+        RunRequest(run_id="f" * 32, story_id="S1", sources=(source,)),
+        EngineDeps(chat_model=chat_model, target_problem=lambda _c: None),
+        run_async=asyncio.run,
+    )
+    assert seen["explore"] is built["automation"]
+    assert seen["write"] is built["automation_write" if own else "automation"]
+    assert seen["ollama"] is not own
+    assert set(built) == {*MODEL_AGENTS, *(("automation_write",) if own else ())}

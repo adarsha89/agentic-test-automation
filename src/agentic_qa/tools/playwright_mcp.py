@@ -162,6 +162,26 @@ def _error(message: str) -> CallToolResult:
 Handler = Callable[[MCPToolCallRequest], Awaitable[MCPToolCallResult]]
 
 
+class WholeSnapshots:
+    """MCP tool-call interceptor: browser_snapshot shows the whole page, or the element of a ref.
+
+    gpt-oss fills in every optional argument: filename "" and target "body" were blocked (4 of 5
+    snapshots of a run), depth 3 hid the buttons of a table (SHOP-15, 2026-12-24). They are taken
+    out, not refused: nothing is saved, and the model sees the page the first time. Runs before
+    OriginGuard, which still refuses a file name of any other tool and every other target.
+    """
+
+    async def __call__(self, request: MCPToolCallRequest, handler: Handler) -> MCPToolCallResult:
+        if request.name == "browser_snapshot":
+            args = {k: v for k, v in request.args.items() if k not in {*FILE_ARGS, "depth"}}
+            target = args.get("target")
+            if not (isinstance(target, str) and _REF.fullmatch(target)):
+                args.pop("target", None)
+            if args != request.args:
+                request = request.override(args=args)
+        return await handler(request)
+
+
 class OriginGuard:
     """MCP tool-call interceptor: runs in code for every call, whatever the model asked for."""
 
@@ -363,6 +383,7 @@ def guards(settings: EngineConfig, plan_text: str) -> list[ToolCallInterceptor]:
     known = KnownPagesOnly(start, plan_text)
     known.known.add(path_of(settings.target_start_url))
     return [
+        WholeSnapshots(),
         OriginGuard(start, settings.target_origins[1:]),
         known,
         SecretFiller(settings.typed_secrets()),

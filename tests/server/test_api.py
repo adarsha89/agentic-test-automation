@@ -260,3 +260,24 @@ async def test_no_token_and_a_forged_token(http: Any, settings: Any) -> None:
     app = http._transport.app
     app.dependency_overrides.clear()
     assert (await http.get("/api/me")).status_code == 401
+
+
+async def test_a_run_says_how_many_test_cases_it_may_have(ann: Client) -> None:
+    body = {"mode": "create", "story": "As a user I can log in", "dry_run": True}
+    workspace = await ann.ok("GET", ann.at)
+    assert (workspace["default_scenarios"], workspace["max_scenarios"]) == (4, 20)
+    for bad in (0, 21):
+        answer = await ann.call("POST", f"{ann.at}/runs", json={**body, "max_scenarios": bad})
+        assert answer.status_code == 422, bad
+    await ann.ok("POST", f"{ann.at}/runs", json={**body, "max_scenarios": 12})
+    await ann.ok("POST", f"{ann.at}/runs", json=body)  # not given: the default
+
+
+async def test_what_to_cover_belongs_to_a_run_that_creates_tests(ann: Client) -> None:
+    body = {"mode": "create", "story": "As a user I can log in", "dry_run": True}
+    run = await ann.ok("POST", f"{ann.at}/runs", json={**body, "focus": "only the errors"})
+    assert (await ann.ok("GET", f"/orgs/{ann.org}/runs/{run['id']}"))["request"][
+        "focus"
+    ] == "only the errors"
+    for bad in ({**body, "focus": "x" * 501}, {"mode": "repo_tests", "focus": "x"}):
+        assert (await ann.call("POST", f"{ann.at}/runs", json=bad)).status_code == 422

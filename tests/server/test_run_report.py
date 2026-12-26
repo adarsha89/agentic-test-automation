@@ -122,3 +122,13 @@ async def test_a_report_that_fails_does_not_stop_the_ending(
     w, kept = worker(settings, None)
     await w._end(run(), Meter(1), "failed", "x")
     assert kept.values["status"] == "failed" and "outcome" not in kept.values
+
+
+def test_a_refused_repository_plan_is_explained_to_the_customer() -> None:
+    from agentic_qa.agents.repo_analysis import RepoAnalysisError
+    from agentic_qa_server.worker.runs import _evidence, _plain
+
+    exc = RepoAnalysisError("no plan", problems="item 2: x", attempts=[{"attempt": 1}] * 3)
+    assert "after 3 attempts" in _plain(exc) and "Why it was refused: item 2: x" in _plain(exc)
+    assert _evidence(exc)[0][1] == "rejected-change-plan.json"
+    assert _evidence(ValueError("x")) == []

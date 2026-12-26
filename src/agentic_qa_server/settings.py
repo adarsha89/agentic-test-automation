@@ -2,10 +2,19 @@
 a customer's run never reads them (H2): worker/config.py copies over exactly what it needs."""
 
 from functools import lru_cache
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from agentic_qa.state import DEFAULT_PLAN_SCENARIOS, MAX_PLAN_SCENARIOS
+
+RUN_TIMEOUT_S = 3600
+OLLAMA_RUN_TIMEOUT_S = 3 * 3600  # a local model needs 20-30 min to explore and write one test
+
+
+def _run_timeout(values: dict[str, Any]) -> int:
+    return OLLAMA_RUN_TIMEOUT_S if values.get("llm_provider") == "ollama" else RUN_TIMEOUT_S
 
 
 class ServerSettings(BaseSettings):
@@ -40,9 +49,19 @@ class ServerSettings(BaseSettings):
     # The model every run uses. The claude CLI is refused: it is a personal login (H12).
     llm_provider: Literal["ollama", "anthropic", "openai"] = "ollama"
     chat_model: str = "qwen2.5:14b-instruct"
+    # The model that writes the tests (the worker of build_write_graph); unset: the one above.
+    # Both or neither, and only with llm_provider=ollama: otherwise that subgraph is not used.
+    write_llm_provider: Literal["ollama", "anthropic", "openai"] | None = None
+    write_chat_model: str = ""
+    # true: a flat test first, its page objects by code (agentic_qa.agents.flat_writer). Only used
+    # with llm_provider=ollama, as the subgraph it belongs to
+    flat_tests: bool = False
     ollama_base_url: str = "http://host.docker.internal:11434"
-    ollama_num_ctx: int = 16_384
+    # room for the write prompt, a refused answer and a new one
+    ollama_num_ctx: int = 20_480
     ollama_num_predict: int = 4_000
+    # page objects and a test are long; an answer was cut off at 6000 (SHOP-15, 2026-12-25)
+    ollama_write_num_predict: int = 10_000
     request_timeout_s: float = 600.0
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
@@ -80,7 +99,12 @@ class ServerSettings(BaseSettings):
     smtp_port: int = 25
     mail_from: str = "agentic-qa@localhost"
 
-    run_timeout_s: int = 3600  # of work, not of waiting for a person
+    # Of work, not of waiting for a person: it starts again after every answer. Unset: 3 hours
+    # with Ollama, else 1 hour.
+    run_timeout_s: int = Field(default_factory=_run_timeout)
+    # most test cases in the plan of one run: when it does not say, and the most it may ask for
+    default_scenarios: int = Field(default=DEFAULT_PLAN_SCENARIOS, ge=1, le=MAX_PLAN_SCENARIOS)
+    max_scenarios: int = Field(default=MAX_PLAN_SCENARIOS, ge=1, le=MAX_PLAN_SCENARIOS)
     lease_s: int = 90
     worker_concurrency: int = Field(default=1, ge=1, le=16)
     max_attempts: int = 3  # a run whose worker keeps dying is failed, not retried for ever
@@ -100,6 +124,18 @@ class ServerSettings(BaseSettings):
                 "SERVER_TRACING_ENABLED=true needs SERVER_LANGFUSE_PUBLIC_KEY and "
                 "SERVER_LANGFUSE_SECRET_KEY"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _write_model_is_complete_and_used(self) -> Self:
+        """At start-up, not in the middle of a customer's run. Its API key is checked per run:
+        only the worker has it."""
+        if (self.write_llm_provider is None) != (not self.write_chat_model):
+            raise ValueError(
+                "set both SERVER_WRITE_LLM_PROVIDER and SERVER_WRITE_CHAT_MODEL, or neither"
+            )
+        if self.write_llm_provider is not None and self.llm_provider != "ollama":
+            raise ValueError("SERVER_WRITE_LLM_PROVIDER needs SERVER_LLM_PROVIDER=ollama")
         return self
 
     @property

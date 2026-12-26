@@ -39,6 +39,14 @@ def test_the_zip_has_everything_the_tests_import() -> None:
     assert "@playwright/test" in json.loads(files["package.json"])["devDependencies"]
 
 
+def test_the_report_of_the_run_is_in_its_own_folder() -> None:
+    files = unzip(zip_of_tests(state(), {"index.html": b"<html>", "data/a.png": b"png"}))
+    assert files["execution-report/index.html"] == "<html>"
+    assert files["execution-report/data/a.png"] == "png"
+    assert "execution-report/index.html" in files["README.md"]
+    assert "execution-report" not in unzip(zip_of_tests(state()))["README.md"]
+
+
 def test_env_example_has_names_only() -> None:
     lines = unzip(zip_of_tests(state()))[".env.example"].splitlines()
     assert [x for x in lines if not x.startswith("#")] == ["E2E_BASE_URL=", "E2E_DEMO_PASSWORD="]

@@ -2,6 +2,7 @@ from typing import Any
 
 import pytest
 from ai_qe_core.prompts import RenderedPrompt
+from pydantic import ValidationError
 
 from agentic_qa.agents.test_design import (
     TestDesignAgentError,
@@ -17,10 +18,17 @@ from tests.fakes import fake_model, plan_call
 from tests.knowledge.fakes import FakeRetriever, chunk
 
 
-def _sc(title: str, kind: str, ids: list[str], expected: str = "result shown") -> dict[str, Any]:
+def _sc(
+    title: str,
+    kind: str,
+    ids: list[str],
+    expected: str = "result shown",
+    relative_priority: int = 1,
+) -> dict[str, Any]:
     return {
         "title": title,
         "kind": kind,
+        "relative_priority": relative_priority,
         "criterion_ids": ids,
         "steps": ["open the login page", "submit the form"],
         "expected": [expected],
@@ -79,6 +87,48 @@ def test_duplicates_are_dropped(prompt: RenderedPrompt) -> None:
     assert update["events"][0].detail.endswith("dropped=2")
 
 
+def _plan(*scenarios: dict[str, Any]) -> TestPlan:
+    return to_plan(LOGIN, TestDesignDraft.model_validate({"scenarios": scenarios}))[0]
+
+
+def test_the_most_important_scenario_comes_first() -> None:
+    plan = _plan(
+        _sc("Long name", "boundary", ["AC-3"], "a", relative_priority=3),
+        _sc("Login works", "positive", ["AC-1"], "b", relative_priority=1),
+        _sc("Wrong password", "negative", ["AC-2"], "c", relative_priority=2),
+    )
+    assert [(s.id, s.relative_priority, s.title) for s in plan.scenarios] == [
+        ("SC-1", 1, "Login works"),
+        ("SC-2", 2, "Wrong password"),
+        ("SC-3", 3, "Long name"),
+    ]
+
+
+def test_priorities_are_unique_whatever_the_model_sends() -> None:
+    plan = _plan(
+        _sc("Rare case", "boundary", ["AC-3"], "a", relative_priority=9),
+        _sc("First of two", "positive", ["AC-1"], "b", relative_priority=2),
+        _sc("Second of two", "negative", ["AC-2"], "c", relative_priority=2),
+    )
+    assert [s.relative_priority for s in plan.scenarios] == [1, 2, 3]
+    assert [s.title for s in plan.scenarios] == ["First of two", "Second of two", "Rare case"]
+
+
+def test_the_more_important_duplicate_stays() -> None:
+    plan = _plan(
+        _sc("Login works", "positive", ["AC-1"], "less", relative_priority=5),
+        _sc("Login works", "positive", ["AC-1"], "more", relative_priority=1),
+    )
+    assert [(s.relative_priority, s.expected) for s in plan.scenarios] == [(1, ("more",))]
+
+
+def test_a_plan_without_priorities_is_sent_back(prompt: RenderedPrompt) -> None:
+    without = {k: v for k, v in GOOD["scenarios"][0].items() if k != "relative_priority"}
+    model = fake_model(plan_call({"scenarios": [without]}), plan_call(GOOD))
+    make_test_design_node(model, prompt)(_state())
+    assert "relative_priority" in str(model.calls[1][-1].content)
+
+
 def test_coverage_gap_then_fix(prompt: RenderedPrompt) -> None:
     model = fake_model(plan_call(GAP), plan_call(GOOD))
     update = make_test_design_node(model, prompt)(_state())
@@ -106,6 +156,36 @@ def test_two_bad_answers_raise(prompt: RenderedPrompt) -> None:
     with pytest.raises(TestDesignAgentError, match="KAN-1 after 2 attempts"):
         make_test_design_node(model, prompt)(_state())
     assert len(model.calls) == 2  # no third call
+
+
+def test_a_plan_over_the_limit_is_sent_back() -> None:
+    two = {
+        "scenarios": [
+            _sc("Valid login shows Products", "positive", ["AC-1"]),
+            _sc("Wrong password is refused", "negative", ["AC-2", "AC-3"]),
+        ]
+    }
+    model = fake_model(plan_call(GOOD), plan_call(two))
+    limited = get_prompt("test_design").render({"max_scenarios": "2"})
+    update = make_test_design_node(model, limited)(_state())
+
+    retry = model.calls[1][-1].content
+    assert isinstance(retry, str) and "3 scenarios, but at most 2 are allowed" in retry
+    assert len(update["plan"].scenarios) == 2
+
+
+def test_duplicates_do_not_count_against_the_limit() -> None:
+    twice = {"scenarios": [*GOOD["scenarios"], GOOD["scenarios"][0]]}
+    limited = get_prompt("test_design").render({"max_scenarios": "3"})
+    update = make_test_design_node(fake_model(plan_call(twice)), limited)(_state())
+    assert len(update["plan"].scenarios) == 3
+
+
+def test_a_story_that_does_not_fit_the_limit_says_so() -> None:
+    model = fake_model(plan_call(GOOD), plan_call(GOOD))
+    limited = get_prompt("test_design").render({"max_scenarios": "2"})
+    with pytest.raises(TestDesignAgentError, match="limit of 2 test cases: raise the limit"):
+        make_test_design_node(model, limited)(_state())
 
 
 def test_requirement_is_delimited_untrusted_data(prompt: RenderedPrompt) -> None:
@@ -170,6 +250,22 @@ def test_plan_needs_a_scenario_and_story_id() -> None:
         expected=("e",),
     )
     assert TestPlan(story_id="K", scenarios=(sc,)).coverage() == {"AC-1": ("SC-1",)}
+
+
+def test_a_plan_has_no_two_equal_priorities_and_old_plans_have_none() -> None:
+    old = {
+        "id": "SC-1",
+        "title": "t",
+        "kind": "positive",
+        "criterion_ids": ["AC-1"],
+        "steps": ["s"],
+        "expected": ["e"],
+    }
+    plan = TestPlan.model_validate({"story_id": "K", "scenarios": [old, {**old, "id": "SC-2"}]})
+    assert [s.relative_priority for s in plan.scenarios] == [None, None]  # saved before 2026-12-24
+    same = [{**old, "relative_priority": 1}, {**old, "id": "SC-2", "relative_priority": 1}]
+    with pytest.raises(ValidationError, match="same relative_priority"):
+        TestPlan.model_validate({"story_id": "K", "scenarios": same})
 
 
 # ---- RAG: background about the application area (plug and play) --------------------------

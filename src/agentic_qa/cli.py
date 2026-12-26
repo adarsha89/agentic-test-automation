@@ -145,6 +145,32 @@ def debug_command(settings: Settings, run_id: str) -> str:
     )
 
 
+def ask_about_failures(payload: Any, reviewer: str) -> dict[str, Any]:
+    """D117: approve the failing tests, try a repair, send them back, or none of these."""
+    left, healable = payload["changes_left"], payload["healable"]
+    choices = ["y = approve the failing tests"]
+    if healable:
+        choices.append(f"h = try a repair ({', '.join(healable)})")
+    if left:
+        choices.append(f"any other text = what to change in the tests ({left} left)")
+    choices.append("empty = go on without them")
+    while True:
+        answer = input(f"{'; '.join(choices)}: ").strip()
+        if answer.lower() == "y":
+            return {"approved": True, "reviewer": reviewer}
+        if healable and answer.lower() == "h":
+            return {"approved": False, "try_healing": True, "reviewer": reviewer}
+        if not answer:
+            return {"approved": False, "reviewer": reviewer}
+        if left and len(answer) > 1:  # one letter is a typing mistake, not a change request
+            return {
+                "approved": False,
+                "change_requested": True,
+                "reviewer": reviewer,
+                "comment": answer,
+            }
+
+
 def ask_human(payload: Any, reviewer: str, settings: Settings | None = None) -> dict[str, Any]:
     if payload["kind"] == "clarify_requirement":
         print(f"Question {payload['index']}/{payload['total']}: {payload['question']}")
@@ -158,20 +184,8 @@ def ask_human(payload: Any, reviewer: str, settings: Settings | None = None) -> 
         print(debug_command(settings, payload["run_id"]))
     text = describe_approval(payload, settings)  # D103: last, so long details can't hide it
     print(text.block())
-    if payload["kind"] == "review_failures":  # go on, or send the tests back with a comment
-        left = payload["changes_left"]
-        comment = input(
-            f"What should change in the tests ({left} change request(s) left)? "
-            "Leave empty to go on: "
-        ).strip()
-        if comment:
-            return {
-                "approved": False,
-                "change_requested": True,
-                "reviewer": reviewer,
-                "comment": comment,
-            }
-        return {"approved": True, "reviewer": reviewer}
+    if payload["kind"] == "review_failures":
+        return ask_about_failures(payload, reviewer)
     answer = input(text.prompt()).strip().lower()  # anything but "y" = reject
     return {"approved": answer == "y", "reviewer": reviewer}
 
@@ -189,10 +203,12 @@ def decide(
     # "scripts" also accepts the change plan (advice to the Automation Agent, whose scripts
     # are still gated) and the repo changes (written to the clone's working tree only: the
     # person reviews, commits and pushes them)
-    # review_failures only decides whether to go on: a policy always goes on
-    approved = payload["kind"] == "review_failures" or (
-        policy == "scripts" and payload["kind"] in SCRIPT_POLICY_GATES
-    )
+    if payload["kind"] == "review_failures":
+        # no person looked: repair what can be repaired, but never accept failing tests
+        heal = bool(payload["healable"])
+        print(f"review_failures: {'try a repair' if heal else 'go on'} by policy {policy}")
+        return {"approved": False, "try_healing": heal, "reviewer": f"policy:{policy}"}
+    approved = policy == "scripts" and payload["kind"] in SCRIPT_POLICY_GATES
     print(f"{payload['kind']}: {'approved' if approved else 'rejected'} by policy {policy}")
     return {"approved": approved, "reviewer": f"policy:{policy}"}
 
@@ -575,6 +591,11 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_NO_TEST_PLAN
     except RepoAnalysisError as exc:
         print(f"no change plan: {exc}", file=sys.stderr)
+        if rejected := exc.rejected_plans():
+            kept = settings.sandbox_dir.resolve() / "_failed" / run_id / "rejected-change-plan.json"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text(rejected, encoding="utf-8")
+            print(f"the refused plans: {kept}", file=sys.stderr)
         return EXIT_NO_CHANGE_PLAN
     except AutomationAgentError as exc:
         print(f"no scripts: {exc}", file=sys.stderr)

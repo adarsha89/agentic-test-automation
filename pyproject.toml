@@ -20,6 +20,7 @@ dependencies = [
     "langchain-ollama>=1.2.0",
     "langfuse>=5.3.0",
     "langgraph>=1.2.25",
+    "langmem>=0.0.30",
     "mcp>=1.30.0,<2",
     "ollama>=0.6.5",
     "pydantic>=2.14.4",
@@ -85,7 +86,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
 "utils/generate_*report.py" = ["E501"]     # HTML and CSS templates
 
 [[tool.mypy.overrides]]
-module = ["boto3.*", "botocore.*", "docker.*", "moto.*"]   # no type information
+module = ["boto3.*", "botocore.*", "docker.*", "langmem.*", "moto.*"]   # no type information
 ignore_missing_imports = true
 
 [tool.mypy]

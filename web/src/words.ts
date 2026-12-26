@@ -7,6 +7,7 @@ export const STEP: Record<string, string> = {
   test_design: 'Planned the test scenarios',
   repo_analysis: 'Compared the plan with your repository',
   approve_change_plan: 'Change plan reviewed',
+  explore_scenarios: 'Tried each scenario in the app and wrote its steps',
   automation: 'Explored the app and wrote the tests',
   approve_scripts: 'Tests reviewed',
   file_mismatch_bugs: 'Filed bugs in Jira from the test review',
@@ -27,6 +28,7 @@ export const STEP: Record<string, string> = {
   draft_defects: 'Drafted bugs',
   approve_defects: 'Bugs reviewed',
   file_defects: 'Filed bugs in Jira',
+  approve_failing_tests: 'Failing tests reviewed',
   draft_commit: 'Prepared the pull request',
   approve_pull_request: 'Pull request reviewed',
   approve_commit: 'Commit reviewed',
@@ -50,16 +52,18 @@ export const NEXT: Record<string, string> = {
   approve_scripts: 'Going on as you decided: running the tests, or filing the bugs you approved',
   file_mismatch_bugs: 'Asking you to review the tests again',
   execution: 'Looking at the results',
-  failure_analysis: 'Trying to repair locators',
+  failure_analysis: 'Asking you what to do about the failures',
+  self_healing: 'Asking you to review the result',
   approve_heal: 'Applying the repair',
   apply_heal: 'Running the tests again',
-  review_failures: 'Going on, or rewriting the tests as asked',
+  review_failures: 'Going on as you decided about the failed run',
   evaluation: 'Preparing the result',
   repo_write: 'Opening a draft pull request',
   approve_repo_changes: 'Updating the draft pull request',
   settle_pull_request: 'Writing to a copy of your repository',
   apply_repo_changes: 'Running the changed tests in your repository',
   approve_defects: 'Filing bugs in Jira',
+  approve_failing_tests: 'Going on as you decided about the failing tests',
   approve_pull_request: 'Opening the pull request',
 };
 
@@ -82,8 +86,8 @@ export const GATE: Record<string, { title: string; approve: string; effect: stri
   },
   review_failures: {
     title: 'Review the failed run',
-    approve: 'Continue',
-    effect: 'Continue keeps these results: the report and bugs follow.',
+    approve: 'Approve failing tests',
+    effect: '',
   },
   approve_repo_changes: {
     title: 'Review the repository changes',
@@ -94,6 +98,11 @@ export const GATE: Record<string, { title: string; approve: string; effect: stri
     title: 'Review the bugs',
     approve: 'File in Jira',
     effect: 'Each bug is created in your Jira project exactly as shown.',
+  },
+  approve_failing_tests: {
+    title: 'Review the failing tests',
+    approve: 'Approve tests',
+    effect: 'Rejecting keeps the tests out of your repository. The bugs stay filed either way.',
   },
   approve_pull_request: {
     title: 'Review the pull request',
@@ -150,5 +159,7 @@ export const ACTION: Record<string, string> = {
   'run.started': 'Started a run',
   'run.answered': 'Answered a question',
   'run.decided': 'Reviewed a run',
+  'run.repair_requested': 'Asked for a repair',
+  'run.changes_requested': 'Asked for changes to the tests',
   'run.cancelled': 'Cancelled a run',
 };

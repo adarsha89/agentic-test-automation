@@ -25,6 +25,9 @@ from agentic_qa_server.isolation.protocol import JOB, MAX_IN, MAX_OUT, RESULT, p
 
 TRANSFER = SANDBOX_ROOT / "transfer"  # on the job's volume
 BROWSER_PORT = 8931
+# Playwright MCP closes the session when the worker does not answer a ping in time: 5 s unless
+# told otherwise. A busy machine was slower, and the run failed (SHOP-15, 2026-12-24).
+PING_TIMEOUT_MS = 60_000
 
 
 def home() -> None:
@@ -95,7 +98,11 @@ def browser(config: EngineConfig) -> None:
         subprocess.run(  # noqa: S603 (fixed argv)
             [str(connection["command"]), *connection["args"], *extra],
             cwd=connection.get("cwd"),
-            env={"PATH": os.environ["PATH"], "HOME": str(Path.home())},
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(Path.home()),
+                "PLAYWRIGHT_MCP_PING_TIMEOUT_MS": str(PING_TIMEOUT_MS),
+            },
             check=False,
         )
 

@@ -20,6 +20,12 @@ const GENERATED_DIR = path.resolve(
 if (!GENERATED_DIR.startsWith(SANDBOX + path.sep)) {
   throw new Error(`E2E_GENERATED_DIR must be inside ${SANDBOX}`);
 }
+// One run: only the specs in the folder itself. Its subfolder final/ holds the same tests
+// (agents/write_orchestrator_worker.py), which would then run twice.
+const ONE_RUN = path.join(GENERATED_DIR, path.sep).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const GENERATED_SPECS = process.env.E2E_GENERATED_DIR
+  ? new RegExp(`^${ONE_RUN}[^\\/\\\\]+\\.spec\\.ts$`)
+  : '**/*.spec.ts';
 // E2E_BASE_URL: your own app (APP_TARGET_KIND=external). It must already run: nothing is
 // started for it. Unset: a fresh ShopFlow per run, as below.
 const EXTERNAL_URL = process.env.E2E_BASE_URL;
@@ -35,12 +41,14 @@ export default defineConfig({
     ...devices['Desktop Chrome'],
     baseURL: BASE_URL, // page.goto('/login') works
     ...(PROXY ? { proxy: { server: PROXY } } : {}),
+    // One click or fill. Without it a missing button waits until the whole test's 30 s are over
+    actionTimeout: 10_000,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
   projects: [
     { name: 'smoke', testDir: './e2e' },
-    { name: 'generated', testDir: GENERATED_DIR },
+    { name: 'generated', testDir: GENERATED_DIR, testMatch: GENERATED_SPECS },
   ],
   webServer: EXTERNAL_URL ? undefined : {
     command:

@@ -1,9 +1,10 @@
 """Typed artifacts passed between agents, and the workflow state that carries them."""
 
+import json
 import operator
 import re
 from collections.abc import Sequence
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import (
     AfterValidator,
@@ -11,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 
@@ -53,6 +55,8 @@ class RequirementSpec(Artifact):
     actors: tuple[str, ...] = ()
     preconditions: tuple[str, ...] = ()
     acceptance_criteria: tuple[AcceptanceCriterion, ...] = Field(min_length=1)
+    # of the story, but not asked for in "What to cover" (WorkflowState.focus): not tested
+    not_covered: tuple[AcceptanceCriterion, ...] = ()
     questions: tuple[Question, ...] = ()
     out_of_scope: tuple[str, ...] = ()
 
@@ -72,6 +76,9 @@ class ScenarioDraft(Artifact):
 
     title: str = Field(min_length=1, max_length=120)
     kind: ScenarioKind
+    # Among the scenarios of this plan, 1 = most important. Code sorts by it and numbers the
+    # plan 1, 2, 3 … (agents.test_design)
+    relative_priority: int = Field(ge=1)
     criterion_ids: tuple[CriterionId, ...] = Field(min_length=1)
     preconditions: tuple[Line, ...] = ()
     steps: tuple[Line, ...] = Field(min_length=1, max_length=12)
@@ -79,17 +86,23 @@ class ScenarioDraft(Artifact):
     test_data: tuple[Line, ...] = ()
 
 
+DEFAULT_PLAN_SCENARIOS = 4  # most test cases of a plan when no limit is set
+MAX_PLAN_SCENARIOS = 20  # one plan, whatever the limit
+
+
 class TestDesignDraft(Artifact):
     """What the MODEL returns: the scenarios of one plan."""
 
     __test__ = False  # pytest: this is not a test class
-    scenarios: tuple[ScenarioDraft, ...] = Field(min_length=1, max_length=20)
+    scenarios: tuple[ScenarioDraft, ...] = Field(min_length=1, max_length=MAX_PLAN_SCENARIOS)
 
 
 class Scenario(Artifact):
     id: str = Field(pattern=r"^SC-\d+$")
     title: str
     kind: ScenarioKind
+    # 1 = most important, unique in the plan. None: a plan saved before 2026-12-24
+    relative_priority: int | None = Field(default=None, ge=1)
     criterion_ids: tuple[str, ...] = Field(min_length=1)  # traceability: scenario → AC
     preconditions: tuple[str, ...] = ()
     steps: tuple[str, ...] = Field(min_length=1)
@@ -102,6 +115,14 @@ class TestPlan(Artifact):
     story_id: str
     scenarios: tuple[Scenario, ...] = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def _priorities_are_unique(self) -> Self:
+        ranks = (s.relative_priority for s in self.scenarios)
+        given = [r for r in ranks if r is not None]
+        if len(given) != len(set(given)):
+            raise ValueError("two scenarios of a plan have the same relative_priority")
+        return self
+
     def coverage(self) -> dict[str, tuple[str, ...]]:
         """AC id -> ids of the scenarios that check it (the traceability matrix)."""
         out: dict[str, list[str]] = {}
@@ -112,6 +133,31 @@ class TestPlan(Artifact):
 
 
 ScenarioId = Annotated[str, StringConstraints(pattern=r"^SC-\d+$")]
+
+
+class AutomationTestCase(Artifact):
+    """One planned scenario, walked through in the real app by the exploration subgraph
+    (agents/orchestrator_worker.py): steps exact enough to automate. The plan's scenario stays
+    what is tested; this says how."""
+
+    scenario_id: ScenarioId
+    title: str
+    # copied from the scenario by code: its place among the plan's scenarios, 1 = most important
+    relative_priority: int | None = Field(default=None, ge=1)
+    description: str
+    steps: tuple[str, ...] = Field(min_length=1)  # one browser action or check each
+    # found by code (automation/page_path.py): steps that use a page the test is not on
+    step_problems: tuple[str, ...] = ()
+    # exploring ended early: what of the scenario the browser never got to. Not in `steps`,
+    # nobody saw how the app does it
+    not_reached: tuple[str, ...] = ()
+    # "Verify ..." steps that match nothing exploring captured: the reviewer looks at them
+    unproven_checks: tuple[str, ...] = ()
+    # what exploring did in the app on the way and the steps don't say (automation/left_out.py)
+    left_out: tuple[str, ...] = ()
+
+    def numbered_steps(self) -> str:
+        return "\n".join(f"{i}. {step}" for i, step in enumerate(self.steps, start=1))
 
 
 class ScriptDraft(Artifact):
@@ -238,8 +284,9 @@ class PageElement(Artifact):
 
 class ActionStep(Artifact):
     element: Member  # an element of the same page
-    op: Literal["click", "fill", "check", "uncheck", "select_option"]
-    arg: Member | None = None  # a parameter of the action; required for fill/select_option
+    op: Literal["click", "fill", "check", "uncheck", "select_option", "press"]
+    # A parameter of the action; required for fill/press/select_option without option.
+    arg: Member | None = None
     # select_option only, instead of arg (D96): a fixed option, the label exactly as the
     # snapshot lists it (`- option "..."`); pages.page_problems checks it is there.
     # SHOP-20 (2026-12-11): Claude built a fixed sort option into an action on every try.
@@ -340,7 +387,7 @@ def _check_page(
                 )
             if selects and step.option is not None and step.arg is not None:
                 raise ValueError(f"{where}: select_option takes an arg or an option, not both")
-            needs_arg = step.op == "fill" or (selects and step.option is None)
+            needs_arg = step.op in ("fill", "press") or (selects and step.option is None)
             if needs_arg and step.arg is None:
                 either = (
                     "an option, the label exactly as the snapshot lists it, or an arg, the name "
@@ -466,6 +513,30 @@ class OllamaLocatorSpec(LocatorSpec):
 class OllamaPageElement(PageElement):
     locator: OllamaLocatorSpec
 
+    @model_validator(mode="before")
+    @classmethod
+    def _notes_belong_to_the_locator(cls, data: Any) -> Any:
+        """confidence, validated and reason next to `locator` instead of in it: move them (54
+        errors in one answer, SHOP-15, 2026-12-24, gpt-oss). What the locator has itself stays."""
+        if not isinstance(data, dict) or not isinstance(data.get("locator"), dict):
+            return data
+        notes = {k: data[k] for k in ("confidence", "validated", "reason") if k in data}
+        rest = {k: v for k, v in data.items() if k not in notes}
+        return {**rest, "locator": {**notes, **data["locator"]}}
+
+
+def _without_click_args(action: Any) -> Any:
+    steps = action.get("steps") if isinstance(action, dict) else None
+    if not isinstance(steps, list | tuple) or not all(isinstance(s, dict) for s in steps):
+        return action
+    kept = [
+        {**s, "arg": None} if s.get("op") in ("click", "check", "uncheck") else s for s in steps
+    ]
+    if any(s.get("op") == "fill" and s.get("arg") is None for s in kept):
+        return {**action, "steps": kept}  # the unused parameter is the one it forgot to use
+    used = [s.get("arg") for s in kept]
+    return {**action, "steps": kept, "params": [p for p in action.get("params") or () if p in used]}
+
 
 class OllamaPageModel(PageModel):
     elements: tuple[OllamaPageElement, ...] = Field(min_length=1, max_length=30)
@@ -482,6 +553,16 @@ class OllamaPageModel(PageModel):
             a for a in data["actions"] if not (isinstance(a, dict) and a.get("steps") in ([], ()))
         ]
         return {**data, "actions": kept}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_args_of_clicks(cls, data: Any) -> Any:
+        """{"op": "click", "arg": "productName"} -> {"op": "click"}: a click passes no value on.
+        A parameter no step uses goes too (SHOP-15, 2026-12-23, gpt-oss). If a spec still
+        passes it, the gate's typecheck says so."""
+        if not isinstance(data, dict) or not isinstance(data.get("actions"), list | tuple):
+            return data
+        return {**data, "actions": [_without_click_args(a) for a in data["actions"]]}
 
     @model_validator(mode="before")
     @classmethod
@@ -540,11 +621,67 @@ class OllamaPageModel(PageModel):
         return self
 
 
+_CALL_ARG = re.compile(r"""\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|[\w.]+)\s*(?:,|$)""")
+
+
+def _drop_call_args(code: str, page: dict[str, Any], action: dict[str, Any]) -> str:
+    """The calls of an action whose params `_without_click_args` leaves out: without those
+    values too (tsc: "Expected 0 arguments, but got 1", SHOP-15, 2026-12-24, gpt-oss). Only a
+    value the clicked elements name anyway: addToCart('Baseball Cap') that clicks "Add Baseball
+    Cap to cart". Any other value would silently be ignored, so the check must refuse it."""
+    params = list(action.get("params") or ())
+    kept = list(_without_click_args(action).get("params") or ())
+    gone = {i for i, p in enumerate(params) if p not in kept}
+    if not gone:
+        return code
+    clicked = {s.get("element") for s in action["steps"] if s.get("op") == "click"}
+    shown = " ".join(
+        json.dumps(e.get("locator"), ensure_ascii=False)
+        for e in page["elements"]
+        if e.get("name") in clicked
+    )
+
+    def fewer(call: re.Match[str]) -> str:
+        found = list(_CALL_ARG.finditer(call[2]))
+        if "".join(m[0] for m in found) != call[2] or len(found) != len(params):
+            return call[0]  # not simple values, or not one per param
+        for i in gone:
+            value = found[i][1] or found[i][2]
+            if not value or value not in shown:
+                return call[0]
+        left = [m[0].strip().rstrip(",").strip() for i, m in enumerate(found) if i not in gone]
+        return f"{call[1]}({', '.join(left)})"
+
+    name = page["name"]
+    target = re.escape(f"{name[:1].lower()}{name[1:]}.{action['name']}")
+    return re.sub(rf"(\b{target})\(([^()]*)\)", fewer, code)
+
+
+def _calls_fit(data: Any) -> Any:
+    """The specs' calls without the arguments that OllamaPageModel drops from the actions."""
+    try:
+        scripts = []
+        for script in data["scripts"]:
+            code = script["code"]
+            for page in data["pages"]:
+                for action in page.get("actions") or ():
+                    code = _drop_call_args(code, page, action)
+            scripts.append({**script, "code": code})
+    except (AttributeError, KeyError, TypeError):  # not the right shape: reported as such
+        return data
+    return {**data, "scripts": scripts}
+
+
 class OllamaAutomationDraft(AutomationDraft):
     # the tool name the model sees and answers with stays AutomationDraft
     model_config = ConfigDict(title="AutomationDraft")
 
     pages: tuple[OllamaPageModel, ...] = Field(min_length=1, max_length=10)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _calls_fit_the_actions(cls, data: Any) -> Any:
+        return _calls_fit(data)
 
     def to_draft(self) -> AutomationDraft:
         return AutomationDraft.model_validate(self.model_dump())
@@ -648,13 +785,54 @@ class HostedAutomationDraft(Artifact):
 
 
 class ScriptRepair(Artifact):
-    """A repair round's answer: only the specs the gate rejected, each one whole. The page
-    objects and the specs that passed are not sent again, so a repair can't break them
-    (SHOP-11, 2026-12-17)."""
+    """A repair round's answer: only the specs the gate rejected, each one whole. The specs
+    that passed are not sent again, so a repair can't break them (SHOP-11, 2026-12-17). `pages`
+    (in the subclasses): page objects to add or change. Without them a spec that needed a page
+    object nobody wrote could not be repaired at all (SHOP-15, 2026-12-25)."""
 
-    model_config = ConfigDict(title="ScriptRepair")
+    model_config = ConfigDict(title="ScriptRepair")  # the same name for every model
 
     scripts: tuple[ScriptDraft, ...] = Field(min_length=1, max_length=20)
+
+    def page_models(self) -> tuple[PageModel, ...]:
+        return ()
+
+
+def _without_broken_actions(page: Any) -> Any:
+    """gpt-oss:20b sent a good LoginPage and, unasked, two known pages again with an action on
+    an element 'page' (2026-12-25). A spec that calls a dropped action fails in the gate, which
+    names it; the rest of the answer is kept."""
+    try:
+        names = {e["name"] for e in page["elements"]}
+        kept = [a for a in page["actions"] if all(s["element"] in names for s in a["steps"])]
+    except (KeyError, TypeError):  # not the right shape: reported as such
+        return page
+    return {**page, "actions": kept}
+
+
+class OllamaScriptRepair(ScriptRepair):
+    model_config = ConfigDict(title="ScriptRepair")
+
+    pages: tuple[OllamaPageModel, ...] = Field(default=(), max_length=10)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _calls_fit_the_actions(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("pages"), list | tuple):
+            data = {**data, "pages": [_without_broken_actions(p) for p in data["pages"]]}
+        return _calls_fit(data)
+
+    def page_models(self) -> tuple[PageModel, ...]:
+        return tuple(PageModel.model_validate(p.model_dump()) for p in self.pages)
+
+
+class HostedScriptRepair(ScriptRepair):
+    model_config = ConfigDict(title="ScriptRepair")
+
+    pages: tuple[HostedPageModel, ...] = Field(default=(), max_length=10)
+
+    def page_models(self) -> tuple[PageModel, ...]:
+        return tuple(p.to_page() for p in self.pages)
 
 
 class ToolCall(Artifact):
@@ -878,8 +1056,7 @@ class FiledDefect(Artifact):
     key: str  # KAN-41
     created: bool  # False: an issue with this fingerprint label existed already (dedup)
     linked_to: str | None = None
-    # the scenarios the bug covers (set for bugs filed at "Review the tests", and for merged
-    # drafts); a scenario listed here is never drafted again
+    # the scenarios the bug covers; a scenario listed here is never drafted again
     test_ids: tuple[str, ...] = ()
 
 
@@ -1019,7 +1196,15 @@ class RepoProfile(Artifact):
 DETAILS_CEILING = 10_000  # chars; APP_AUTOMATION_MAX_DETAILS may not exceed it
 
 
+def _ask_for_scenario_ids(schema: dict[str, Any]) -> None:
+    """A model that builds its answer from the schema (Ollama) leaves out what is optional
+    there: qwen2.5 linked no scenario to any spec (SHOP-15, 2026-12-21). An empty list is fine."""
+    schema["required"] = [*schema["required"], "scenario_ids"]
+
+
 class ChangeItem(Artifact):
+    model_config = ConfigDict(json_schema_extra=_ask_for_scenario_ids)
+
     action: ChangeAction
     kind: ChangeKind
     path: RepoPath  # existing file for reuse / extend, proposed file for create
@@ -1030,6 +1215,14 @@ class ChangeItem(Artifact):
     details: str = Field(default="", max_length=DETAILS_CEILING)
     reason: str = Field(min_length=1, max_length=400)
     evidence: tuple[str, ...] = Field(default=(), max_length=8)  # chunk ids it relies on
+
+    @field_validator("evidence")
+    @classmethod
+    def _ids_without_brackets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """<repo> shows a chunk as "[id]", and gpt-oss copied the brackets three times in a row
+        (SHOP-15, 2026-12-23). The id itself is still checked."""
+        ids = (e.strip() for e in value)
+        return tuple(e[1:-1].strip() if e[:1] == "[" and e[-1:] == "]" else e for e in ids)
 
 
 class ChangePlanDraft(Artifact):
@@ -1068,6 +1261,14 @@ class RepoChangesDraft(Artifact):
 
     files: tuple[RepoFileDraft, ...] = Field(min_length=1, max_length=20)
     notes: str = Field(default="", max_length=1000)  # anything the reviewer should know
+
+
+class RepoFileText(Artifact):
+    """What the MODEL answers when the files are written one at a time (D118): code already
+    knows which file it asked for, so the answer has no path."""
+
+    content: str = Field(min_length=1, max_length=MAX_REPO_FILE_CHARS)  # the WHOLE new file
+    notes: str = Field(default="", max_length=1000)
 
 
 class RepoFileChange(Artifact):
@@ -1151,6 +1352,8 @@ class ApprovalDecision(Artifact):  # what a human sends to resume
     comment: str = ""
     # approve_scripts / review_failures only: not approved, but rewritten as the comment asks
     change_requested: bool = False
+    # review_failures only: look for a repair, then ask again (D117)
+    try_healing: bool = False
     # approve_scripts only: file these bugs now, then ask "Review the tests" again
     file_bugs: tuple[MismatchBug, ...] = Field(default=(), max_length=20)
 
@@ -1158,6 +1361,8 @@ class ApprovalDecision(Artifact):  # what a human sends to resume
     def _a_change_request_says_what_to_change(self) -> "ApprovalDecision":
         if self.change_requested and (self.approved or not self.comment.strip()):
             raise ValueError("a change request is not an approval and says what to change")
+        if self.try_healing and (self.approved or self.change_requested or self.file_bugs):
+            raise ValueError("trying a repair neither approves the tests nor requests changes")
         if self.file_bugs and (self.approved or self.change_requested):
             raise ValueError("filing bugs neither approves the tests nor requests changes")
         ids = [i for b in self.file_bugs for i in b.scenario_ids]
@@ -1197,6 +1402,7 @@ class WorkflowState(BaseModel):
     run_id: str
     story_id: str
     story: str
+    focus: str = ""  # "What to cover": the part of the story to test; "": all of it
     # "execution": the run started at the execution node (--execute); the page before a
     # failure then comes from the snapshot store (D85), not the run's exploration snapshots
     entry: Literal["story", "execution"] = "story"
@@ -1214,6 +1420,9 @@ class WorkflowState(BaseModel):
     repo_changes_approval: ApprovalDecision | None = None
     repo_write: RepoWriteResult | None = None
     repo_check: RepoCheck | None = None  # the written tests, run before the commit
+    # the exploration subgraph's drafts, in the plan's order; empty when it is off. A scenario
+    # it could not draft is missing: the tests are then written from the plan alone
+    test_cases: tuple[AutomationTestCase, ...] = ()
     scripts: tuple[GeneratedScript, ...] = ()
     pages: tuple[GeneratedPage, ...] = ()  # page objects the scripts use (approved with them)
     repo_suite: RepoSuite | None = None  # --repo-tests: the team repo's tests instead
@@ -1224,6 +1433,7 @@ class WorkflowState(BaseModel):
     script_change_requests: tuple[str, ...] = ()
     # the ones of them sent from "Review the failed run" (review_failures), oldest first
     failure_change_requests: tuple[str, ...] = ()
+    # approved: the failing tests go on to the repository steps as they are (D117)
     failure_review: ApprovalDecision | None = None
     # pages that contradicted a value the plan expects, as the writer reported them
     expectation_mismatches: tuple[ExpectationMismatch, ...] = ()
@@ -1244,6 +1454,9 @@ class WorkflowState(BaseModel):
     defect_drafts: tuple[DefectDraft, ...] = ()
     defect_approval: ApprovalDecision | None = None
     filed_defects: tuple[FiledDefect, ...] = ()
+    # "Review the failing tests" (D116): the bugs were filed after the run; may the tests that
+    # fail because of them go on to the repository? None: not asked
+    failing_tests_approval: ApprovalDecision | None = None
     commit_draft: CommitDraft | None = None
     commit_approval: ApprovalDecision | None = None
     commit: CommitResult | None = None
@@ -1277,6 +1490,7 @@ STATE_TYPES: tuple[type[BaseModel], ...] = (
     TestDesignDraft,
     Scenario,
     TestPlan,
+    AutomationTestCase,
     RepoPageObject,
     RepoFixture,
     RepoSpec,
@@ -1326,6 +1540,7 @@ STATE_TYPES: tuple[type[BaseModel], ...] = (
 # What a model ANSWERS in, never stored: to_draft() converts it before it enters the state,
 # so these are not checkpoint types.
 ANSWER_FORMATS: tuple[type[BaseModel], ...] = (
+    RepoFileText,  # repo_write, one file at a time: becomes a RepoFileDraft
     RepoFileDraft,  # repo_write: checked and hashed into RepoChanges, never stored
     RepoChangesDraft,
     OllamaLocator,
@@ -1334,6 +1549,8 @@ ANSWER_FORMATS: tuple[type[BaseModel], ...] = (
     OllamaPageModel,
     OllamaAutomationDraft,
     ScriptRepair,  # automation repair rounds: merged into the draft, never stored
+    OllamaScriptRepair,
+    HostedScriptRepair,
     HostedLocator,
     HostedLocatorSpec,
     HostedPageElement,

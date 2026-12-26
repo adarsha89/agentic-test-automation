@@ -27,6 +27,8 @@ _NOT_FOUND = re.compile(r"element\(s\) not found|resolved to 0 elements", re.I)
 # Every call log says "waiting for getBy…", found or not: only a wait that never resolved
 # to an element means "missing" (recorded 2026-12-08: a toHaveText mismatch has both lines).
 _WAITING = re.compile(r"waiting for (get_?by|locator)", re.I)
+# the test's own limit, or that of one click or fill (actionTimeout, playwright.config.ts)
+_TIMEOUT = re.compile(r"Test timeout of|\bTimeout \d+ms exceeded")
 _RESOLVED = re.compile(r"resolved to \d+ elements?|locator resolved to", re.I)
 # "Expected: …\nReceived: …", or the diff form of an array/object ("- Expected  - 4\n
 # + Received  + 4", recorded 2026-12-08 for toHaveText([...])).
@@ -190,7 +192,7 @@ def signal(outcome: TestOutcome) -> Signal:
         # A click on a renamed button waits until the TEST times out: the status is then
         # timedOut, but the fact that matters is that the locator matched nothing.
         return "element_missing"
-    if outcome.status == "timedOut" or "Test timeout of" in text:
+    if outcome.status == "timedOut" or _TIMEOUT.search(text):
         return "timeout"
     return "other"
 

@@ -9,9 +9,10 @@ from pathlib import Path
 
 from agentic_qa.engine.config import SANDBOX_ROOT
 from agentic_qa_server.aws import Aws, prefix
-from agentic_qa_server.worker.config import work_root
+from agentic_qa_server.worker.config import EXPLORE_MEMORY, work_root
 
 MAX_BYTES = 500_000_000
+MAX_MEMORY_BYTES = 5_000_000
 SKIP = {"node_modules", "mcp-output"}
 
 
@@ -45,6 +46,9 @@ class WorkFolder:
         self._runs = f"{prefix(org, workspace)}runs/"
         self._key = f"{self._runs}{run_id}/work.tar.gz"
         self._results = f"{self._runs}{run_id}/results/"
+        # one per workspace, deleted with it: no customer's facts reach another workspace
+        self._memory_key = f"{prefix(org, workspace)}memory/{EXPLORE_MEMORY}"
+        self._memory: bytes | None = None  # as it was before this run
 
     async def save(self) -> None:
         if self.root.is_dir():
@@ -56,6 +60,21 @@ class WorkFolder:
         if await self.aws.size(self._key) is not None:
             data = await self.aws.get(self._key, MAX_BYTES)
             await asyncio.to_thread(_unpack, data, self.root)
+
+    async def restore_memory(self) -> None:
+        """What earlier runs of the workspace learnt about its app. The newest, not the one in
+        the run's own work folder. Two runs at once: the last to finish wins."""
+        size = await self.aws.size(self._memory_key)
+        if size is None or size > MAX_MEMORY_BYTES:
+            return
+        self._memory = await self.aws.get(self._memory_key, MAX_MEMORY_BYTES)
+        self.root.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread((self.root / EXPLORE_MEMORY).write_bytes, self._memory)
+
+    async def save_memory(self) -> None:
+        data = await asyncio.to_thread(_read_inside, self.root, EXPLORE_MEMORY)
+        if data is not None and data != self._memory:
+            await self.aws.put(self._memory_key, data, "application/json")
 
     async def copy_tests_of(self, source: uuid.UUID) -> None:
         """Run tests again: the earlier run's test folder and page snapshots, as a copy."""

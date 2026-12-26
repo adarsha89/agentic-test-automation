@@ -13,6 +13,7 @@ from agentic_qa_server.settings import ServerSettings
 
 # What the sample repository's config/env.ts reads (it was written for the demo shop)
 SAMPLE_USERNAME, SAMPLE_PASSWORD = "SHOPFLOW_USERNAME", "SHOPFLOW_PASSWORD"
+EXPLORE_MEMORY = "explore-memory.json"  # what exploring learnt about the workspace's app
 DEMO_PORT = 8000  # of ShopFlow inside the runner that explores it
 
 
@@ -43,6 +44,7 @@ def engine_config(
     run_id: uuid.UUID,
     branch_commit: str | None = None,
     repository_token: str | None = None,
+    max_scenarios: int | None = None,
 ) -> EngineConfig:
     """Only named values are passed on. EngineConfig reads no environment, so a server variable
     can't end up in a customer's run."""
@@ -50,9 +52,14 @@ def engine_config(
     values: dict[str, Any] = {
         "llm_provider": settings.llm_provider,
         "chat_model": settings.chat_model,
+        "write_llm_provider": settings.write_llm_provider,
+        "write_chat_model": settings.write_chat_model,
+        "explore_subgraph": settings.llm_provider == "ollama",
+        "flat_tests": settings.flat_tests,
         "ollama_base_url": settings.ollama_base_url,
         "ollama_num_ctx": settings.ollama_num_ctx,
         "ollama_num_predict": settings.ollama_num_predict,
+        "ollama_write_num_predict": settings.ollama_write_num_predict,
         "request_timeout_s": settings.request_timeout_s,
         "anthropic_api_key": settings.anthropic_api_key,
         "openai_api_key": settings.openai_api_key,
@@ -63,6 +70,8 @@ def engine_config(
         "target_app_description": t.description,
         "target_start_path": t.start_path,
         "capture_snapshots": True,  # self-healing of later runs needs them
+        # never over the server's limit, which may be lower than its default
+        "max_scenarios": min(max_scenarios or settings.default_scenarios, settings.max_scenarios),
         "max_heal_rounds": workspace.max_heal_rounds,
         "max_clarification_rounds": workspace.max_clarification_rounds,
         "atlassian_server": "mcp-atlassian",  # installed in the image, never downloaded
@@ -111,4 +120,6 @@ def engine_config(
             "automation_repo_token": SecretStr(repository_token) if repository_token else None,
             "repo_project": workspace.repository.project,
         }
+    if settings.llm_provider == "ollama":
+        values["explore_memory_file"] = work_root(run_id) / EXPLORE_MEMORY
     return EngineConfig.model_validate(values).in_work_dir(work_root(run_id))

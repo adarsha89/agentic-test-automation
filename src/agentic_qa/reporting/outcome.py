@@ -154,6 +154,8 @@ def _no_pull_request(state: WorkflowState, *, wanted: bool, off: str, status: st
         return f"The pull request was {why}."
     if why := _rejected(state.repo_changes_approval):
         return f"The repository changes were {why}."
+    if why := _rejected(state.failing_tests_approval):
+        return f"The failing tests were {why}."
     if state.repo_changes is None:
         detail = _last(state, "repo_write")
         if why := _error(detail) or _skipped(detail):

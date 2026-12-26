@@ -22,7 +22,7 @@ from agentic_qa.config import Settings
 from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.report import parse_report
 from agentic_qa.execution.runner import RunOutput, run_playwright
-from agentic_qa.graph import after_self_healing, make_after_failure_analysis
+from agentic_qa.graph import after_self_healing, healable_tests
 from agentic_qa.prompts.registry import get_prompt
 from agentic_qa.state import (
     ApprovalDecision,
@@ -131,7 +131,7 @@ def test_both_wrong_assertions_are_repaired_and_applied_after_approval(
     state, _ = _analyse(_state(settings), settings)
     (d,) = state.diagnoses
     assert (d.category, d.model_category, d.grounded) == ("script_logic", "product_bug", False)
-    assert make_after_failure_analysis(1)(state) == "self_healing"  # proven: confidence ignored
+    assert healable_tests(state, 1)  # proven: confidence ignored
 
     runner = Runner()
     update = make_self_healing_node(settings, run=runner, gate=_gate)(state)
@@ -158,7 +158,7 @@ def test_both_wrong_assertions_are_repaired_and_applied_after_approval(
 def test_a_wrong_selection_stays_a_product_bug(settings: EngineConfig) -> None:
     state, shown = _analyse(_state(settings, selected="Name (A to Z)"), settings)
     assert state.diagnoses[0].category == "product_bug" and "Snapshot check:" not in shown
-    assert make_after_failure_analysis(1)(state) == "evaluation"
+    assert healable_tests(state, 1) == []
 
 
 def test_a_product_bug_behind_the_first_assertion_stops_the_repair(settings: EngineConfig) -> None:

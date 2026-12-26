@@ -18,14 +18,16 @@ from agentic_qa.graph import (
     after_repo_write,
     after_script_approval,
     after_self_healing,
+    approve_scripts,
     build_graph,
-    make_after_failure_analysis,
+    healable_tests,
     make_after_requirement,
     make_checkpointer,
     run_config,
 )
 from agentic_qa.state import (
     ApprovalDecision,
+    AutomationTestCase,
     ChangeItem,
     ChangePlan,
     ExecutionResult,
@@ -43,6 +45,7 @@ from agentic_qa.state import (
 
 APPROVE = {"approved": True, "reviewer": "qa"}
 REJECT = {"approved": False, "reviewer": "qa"}
+HEAL = {"approved": False, "try_healing": True, "reviewer": "qa"}
 CONFIG: RunnableConfig = {"configurable": {"thread_id": "run-1"}}
 
 PREFIX = ["requirement", "test_design", "automation", "approve_scripts"]
@@ -99,49 +102,40 @@ def test_execution_router() -> None:
 
 
 @pytest.mark.parametrize("category", get_args(FailureCategory))
-def test_only_healable_categories_reach_self_healing(category: str) -> None:
-    route = make_after_failure_analysis(max_heal_rounds=3)
-    expected = "self_healing" if category in {"locator_issue", "ui_drift"} else "evaluation"
-    assert route(_state(diagnoses=[_diag(category)])) == expected
+def test_only_healable_categories_are_offered_a_repair(category: str) -> None:
+    expected = ["SC-1"] if category in {"locator_issue", "ui_drift"} else []
+    assert healable_tests(_state(diagnoses=[_diag(category)]), 3) == expected
 
 
-def test_heal_limit_stops_the_loop() -> None:
+def test_the_heal_limit_ends_the_offer() -> None:
     drift = [_diag("ui_drift")]
-    assert make_after_failure_analysis(0)(_state(diagnoses=drift)) == "evaluation"
-    assert make_after_failure_analysis(2)(_state(diagnoses=drift, heal_rounds=1)) == (
-        "self_healing"
-    )
-    assert make_after_failure_analysis(2)(_state(diagnoses=drift, heal_rounds=2)) == "evaluation"
-
-
-def test_mixed_diagnoses_heal_when_any_is_healable() -> None:
-    route = make_after_failure_analysis(1)
-    assert route(_state(diagnoses=[_diag("product_bug"), _diag("ui_drift")])) == "self_healing"
+    assert healable_tests(_state(diagnoses=drift), 0) == []
+    assert healable_tests(_state(diagnoses=drift, heal_rounds=1), 2) == ["SC-1"]
+    assert healable_tests(_state(diagnoses=drift, heal_rounds=2), 2) == []
 
 
 @pytest.mark.parametrize(
-    ("update", "expected"),
+    ("update", "offered"),
     [
-        ({}, "self_healing"),
-        ({"confidence": 0.69}, "evaluation"),  # D40: below APP_HEAL_MIN_CONFIDENCE
-        ({"grounded": False}, "evaluation"),  # D40: evidence not quoted
-        ({"heal_blocked": "no element with role 'alert'"}, "evaluation"),
+        ({}, True),
+        ({"confidence": 0.69}, False),  # D40: below APP_HEAL_MIN_CONFIDENCE
+        ({"grounded": False}, False),  # D40: evidence not quoted
+        ({"heal_blocked": "no element with role 'alert'"}, False),
     ],
 )
 def test_only_confident_grounded_diagnoses_are_healed(
-    update: dict[str, object], expected: str
+    update: dict[str, object], offered: bool
 ) -> None:
     d = _diag("ui_drift").model_copy(update=update)
-    route = make_after_failure_analysis(1, heal_min_confidence=0.7)
-    assert route(_state(diagnoses=[d])) == expected
+    assert bool(healable_tests(_state(diagnoses=[_diag("product_bug"), d]), 1, 0.7)) is offered
 
 
 def test_self_healing_and_heal_approval_routers() -> None:
     patch = stub_patch("SC-1")
-    assert after_self_healing(_state()) == "evaluation"
+    assert after_self_healing(_state()) == "review_failures"
     assert after_self_healing(_state(patches=[patch])) == "approve_heal"
-    assert after_heal_approval(_state()) == "evaluation"
-    assert after_heal_approval(_state(heal_approval=REJECT)) == "evaluation"
+    assert after_heal_approval(_state()) == "review_failures"
+    assert after_heal_approval(_state(heal_approval=REJECT)) == "review_failures"
     assert after_heal_approval(_state(heal_approval=APPROVE)) == "execution"
 
 
@@ -162,11 +156,12 @@ def test_self_healing_and_heal_approval_routers() -> None:
         pytest.param(
             ["failed", "passed"],
             "ui_drift",
-            [APPROVE, APPROVE],
+            [APPROVE, HEAL, APPROVE],
             [
                 *PREFIX,
                 "execution",
                 "failure_analysis",
+                "review_failures",  # D117: a person decides whether to try a repair
                 "self_healing",
                 "approve_heal",
                 "apply_heal",  # code writes the approved patch, then run N+1
@@ -178,11 +173,12 @@ def test_self_healing_and_heal_approval_routers() -> None:
         pytest.param(
             ["failed", "failed"],
             "locator_issue",
-            [APPROVE, APPROVE, APPROVE],
+            [APPROVE, HEAL, APPROVE, APPROVE],
             [
                 *PREFIX,
                 "execution",
                 "failure_analysis",
+                "review_failures",
                 "self_healing",
                 "approve_heal",
                 "apply_heal",  # code writes the approved patch, then run N+1
@@ -203,11 +199,12 @@ def test_self_healing_and_heal_approval_routers() -> None:
         pytest.param(
             ["failed"],
             "ui_drift",
-            [APPROVE, REJECT, APPROVE],
+            [APPROVE, HEAL, REJECT, APPROVE],
             [
                 *PREFIX,
                 "execution",
                 "failure_analysis",
+                "review_failures",
                 "self_healing",
                 "approve_heal",
                 "review_failures",
@@ -256,6 +253,8 @@ def test_heal_rejected_records_rounds_and_no_rerun() -> None:
     graph = _graph(["failed"])  # a second execution would raise StopIteration
     _start(graph)
     out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.interrupts[0].value["healable"]
+    out = graph.invoke(Command(resume=HEAL), CONFIG, version="v2")
     assert out.interrupts[0].value["kind"] == "approve_heal"
     out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
     assert out.value.heal_rounds == 1
@@ -692,12 +691,14 @@ def test_execution_entry_runs_the_rest_of_the_workflow() -> None:
     graph = _executing_graph(["failed", "passed"])
     _start(graph)
     out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # scripts
+    out = graph.invoke(Command(resume=HEAL), CONFIG, version="v2")  # the failed run
     out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # heal
     assert not out.interrupts
     assert [e.node for e in out.value.events] == [
         "approve_scripts",
         "execution",
         "failure_analysis",
+        "review_failures",
         "self_healing",
         "approve_heal",
         "apply_heal",
@@ -778,3 +779,19 @@ def test_the_test_review_shows_where_the_app_contradicts_the_story() -> None:
     out = _graph(["passed"]).invoke(start, CONFIG, version="v2")
     assert out.interrupts[0].value["mismatches"] == [seen.model_dump()]
     assert _start(_graph(["passed"])).interrupts[0].value["mismatches"] == []
+
+
+def test_the_reviewer_sees_which_test_case_skips_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def answer(payload: dict[str, Any], **_: Any) -> ApprovalDecision:
+        asked.append(payload)
+        return ApprovalDecision(approved=True, reviewer="qa")
+
+    monkeypatch.setattr("agentic_qa.graph.interrupt", answer)
+    right = AutomationTestCase(scenario_id="SC-1", title="t", description="d", steps=("s",))
+    skips = right.model_copy(update={"scenario_id": "SC-2", "step_problems": ("Step 3 uses ...",)})
+    approve_scripts(
+        WorkflowState(run_id="r", story_id="KAN-1", story="s", test_cases=(right, skips))
+    )
+    assert asked[0]["step_problems"] == [{"scenario_id": "SC-2", "problems": ["Step 3 uses ..."]}]

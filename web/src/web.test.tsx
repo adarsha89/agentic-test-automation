@@ -86,6 +86,12 @@ test.each<Question>([
   click.mockRestore();
 });
 
+test('the review of the tests shows the relative priority, when the plan has one', () => {
+  const files = [{ path: 'sc-1.spec.ts', scenarios: [{ id: 'SC-1', title: 'Log in', relative_priority: 1 }, { id: 'SC-2', title: 'Old', relative_priority: null }] }];
+  show(<Review org="o1" run={run({ question: { kind: 'approve_scripts', files } })} onDone={vi.fn()} />);
+  expect(screen.getAllByText(/^Relative priority:/).map((p) => p.textContent)).toEqual(['Relative priority: 1']);
+});
+
 test('a finished run offers its files and shows no code', async () => {
   vi.stubGlobal('fetch', async (url: string) => String(url).includes('/events')
     ? new Response('event: end\ndata: {}\n\n')
@@ -120,10 +126,27 @@ test('a failed run shows its run report', async () => {
 });
 
 test.each([[{}, true], [{ repository: { status: 'ok' } }, false]])('a new run says what a repository adds only without one', (checks, shown) => {
-  const workspace = { id: 'w1', checks, config: { repository: { full_name: 'a/b' } } } as unknown as Workspace;
+  const workspace = { id: 'w1', checks, max_scenarios: 20, default_scenarios: 4, config: { repository: { full_name: 'a/b' } } } as unknown as Workspace;
   const place = { workspace, org: 'o1', base: '/b', role: 'admin' };
   show(<Routes><Route element={<Outlet context={place} />}><Route path="/" element={<NewRunPage />} /></Route></Routes>);
   expect(screen.queryByText(/download the finished tests/) !== null).toBe(shown);
+});
+
+test('the number of test cases starts at the default and goes up to the server limit', async () => {
+  const sent = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ id: 'r1' }), { status: 201 }));
+  vi.stubGlobal('fetch', sent);
+  const workspace = { id: 'w1', checks: { target: { status: 'ok' } }, max_scenarios: 20, default_scenarios: 4, config: {} } as unknown as Workspace;
+  const place = { workspace, org: 'o1', base: '/b', role: 'admin' };
+  show(<Routes><Route element={<Outlet context={place} />}><Route path="*" element={<NewRunPage />} /></Route></Routes>);
+  const most = screen.getByLabelText('Maximum test cases');
+  expect(most).toHaveValue(4);
+  expect(most).toHaveAttribute('max', '20');
+  await userEvent.clear(most);
+  await userEvent.type(most, '12');
+  await userEvent.type(screen.getByLabelText('What to cover (optional)'), 'only the errors ');
+  await userEvent.click(screen.getByRole('button', { name: 'Start run' }));
+  await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+  expect(JSON.parse(String(sent.mock.calls[0]?.[1].body))).toMatchObject({ max_scenarios: 12, focus: 'only the errors' });
 });
 
 test('a stale approval says so and loads the new content', async () => {
@@ -308,6 +331,60 @@ test('approve_scripts: where the app contradicts the story is shown before appro
   expect(note.textContent).toContain('SC-3: the story expects $5.99; the app shows $9.99');
 });
 
+test('approve_scripts: a test case that skips a page is shown before approving', () => {
+  const problem = 'Step 18 uses "Remove", which is on /cart, but after the steps before it the test is on /checkout.';
+  const question = {
+    kind: 'approve_scripts', scripts: [], pages: [], files: [], changes_left: 0,
+    step_problems: [{ scenario_id: 'SC-2', problems: [problem] }],
+  };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  const note = screen.getByRole('note');
+  expect(note.textContent).toContain('A step may be missing.');
+  expect(within(note).getByRole('listitem').textContent).toBe(`SC-2: ${problem}`);
+});
+
+test('approve_scripts: actions the test case leaves out are shown', () => {
+  const question = {
+    kind: 'approve_scripts', scripts: [], pages: [], files: [], changes_left: 0,
+    left_out: [{ scenario_id: 'SC-2', steps: ['"Add Coffee Mug to cart" was used before "Checkout"'] }],
+  };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  const note = screen.getByRole('note');
+  expect(note.textContent).toContain('An action may be missing.');
+  expect(within(note).getByRole('listitem').textContent).toBe('SC-2: "Add Coffee Mug to cart" was used before "Checkout"');
+});
+
+test('approve_scripts: checks that exploring did not confirm are shown', () => {
+  const question = {
+    kind: 'approve_scripts', scripts: [], pages: [], files: [], changes_left: 0,
+    unproven_checks: [{ scenario_id: 'SC-1', steps: ['Step 7: Verify the cart count shows 1'] }],
+  };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  const note = screen.getByRole('note');
+  expect(note.textContent).toContain('Some checks were not confirmed while exploring.');
+  expect(within(note).getByRole('listitem').textContent).toBe('SC-1: Step 7: Verify the cart count shows 1');
+});
+
+test('approve_scripts: what was not reached and what was not asked for are shown', () => {
+  const question = {
+    kind: 'approve_scripts', scripts: [], pages: [], files: [], changes_left: 0,
+    not_reached: [{ scenario_id: 'SC-1', steps: ['Empty the cart'] }], not_covered: ['The total has tax'],
+  };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  const note = screen.getByRole('note');
+  expect(note.textContent).toContain('These tests do not check the whole scenario.');
+  expect(within(note).getByRole('listitem').textContent).toBe('SC-1: Empty the cart');
+  expect(screen.getByText(/Not covered, because of/).textContent).toContain('1 acceptance criterion');
+  expect(screen.getByText('The total has tax')).toBeInTheDocument();
+});
+
+test('approve_scripts: a re-run says why changes cannot be requested', () => {
+  const question = { kind: 'approve_scripts', scripts: [], pages: [], files: [], changes_left: 0, rerun: true };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: /Request changes/ })).toBeNull();
+  expect(screen.getByText(/start a new run that creates tests/)).toBeInTheDocument();
+});
+
 const MUG = 'After price low-to-high sort, the first product (Coffee Mug) shows $9.99 on the page snapshot';
 const MISMATCH = {
   kind: 'approve_scripts', scripts: [], pages: [], changes_left: 0,
@@ -402,18 +479,50 @@ const FAILED_RUN = {
   ],
 };
 
-test('review_failures: the failures with the analysis; continue, never reject', async () => {
+test('review_failures: the failures with the analysis; approve, never reject', async () => {
   answer(202, null);
   const done = vi.fn();
   show(<Review org="o1" run={run({ question: FAILED_RUN })} onDone={done} />);
   const note = screen.getByRole('note');
   expect(note.textContent).toContain('Error: strict mode violation');
   expect(note.textContent).toContain('Analysis: script logic. two paragraphs match Suggested fix: use the price badge');
-  expect(document.body.textContent).toContain('A failed run never goes to your repository.');
+  expect(document.body.textContent).toContain('No repair can be tried for these failures');
+  expect(screen.queryByRole('button', { name: 'Try a repair' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
-  await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Approve failing tests' }));
   await waitFor(() => expect(done).toHaveBeenCalled());
   expect(sent.mock.calls[0]?.[1]).toMatchObject({ approved: true, request_changes: false });
+});
+
+test('review_failures: a repair is tried only when the reviewer asks for it', async () => {
+  answer(202, null);
+  const done = vi.fn();
+  show(<Review org="o1" run={run({ question: { ...FAILED_RUN, healable: ['SC-3'] } })} onDone={done} />);
+  expect(document.body.textContent).toContain('It can be tried for SC-3');
+  await userEvent.click(screen.getByRole('button', { name: 'Try a repair' }));
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  expect(sent.mock.calls[0]?.[1]).toMatchObject({ approved: false, request_changes: false, try_healing: true });
+});
+
+test('review_failures: why the last repair did not help', () => {
+  const question = { ...FAILED_RUN, repair_tried: true, healable: [], heal_failures: [{ test_id: 'SC-3', stage: 'predicate', reason: 'only a missing element is healed' }] };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  expect(document.body.textContent).toContain('A repair was already tried');
+  expect(document.body.textContent).toContain('SC-3: only a missing element is healed');
+});
+
+test.each([
+  [true, true, 'a draft pull request that names the failing tests is opened'],
+  [true, false, 'started without a pull request'],
+  [false, true, 'no changes for a repository'],
+])('review_failures: what approving does (repository %s, pull request %s)', (to_repository, open_pull_request, says) => {
+  show(<Review org="o1" run={run({ question: { ...FAILED_RUN, to_repository }, request: { open_pull_request } })} onDone={vi.fn()} />);
+  expect(document.body.textContent).toContain(says);
+});
+
+test('approve_repo_changes: names the tests approved although they fail', () => {
+  show(<Review org="o1" run={run({ question: { kind: 'approve_repo_changes', branch: 'b', files: [], failing_tests: ['SC-1', 'SC-2'] } })} onDone={vi.fn()} />);
+  expect(screen.getByRole('note').textContent).toContain('approved as they are: SC-1, SC-2');
 });
 
 test('review_failures: the tests can be sent back with a comment', async () => {
@@ -426,8 +535,24 @@ test('review_failures: the tests can be sent back with a comment', async () => {
   expect(sent.mock.calls[0]?.[1]).toMatchObject({ approved: false, request_changes: true, comment: 'use the price badge' });
 });
 
-test('review_failures: none left, only continue', () => {
+test.each([[true, 'You review those changes next'], [false, 'in the Tests (ZIP) download']])('approve_failing_tests: each failure with its bug (repository: %s)', async (to_repository, says) => {
+  answer(202, null);
+  const done = vi.fn();
+  const question = {
+    kind: 'approve_failing_tests', run_number: 1, passed: 1, total: 2, to_repository,
+    failing_tests: [{ test_id: 'SC-3', title: 'SC-3: Mug costs $5.99', error: 'Received: "$9.99"', root_cause: 'wrong price', bug: 'KAN-50' }],
+  };
+  show(<Review org="o1" run={run({ question })} onDone={done} />);
+  expect(screen.getByRole('note').textContent).toContain('SC-3: Mug costs $5.99: bug KAN-50');
+  expect(document.body.textContent).toContain(says);
+  expect(screen.getByRole('button', { name: 'Approve tests' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Reject' }));
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  expect(sent.mock.calls[0]?.[1]).toMatchObject({ approved: false });
+});
+
+test('review_failures: none left, only approve', () => {
   show(<Review org="o1" run={run({ question: { ...FAILED_RUN, changes_left: 0 } })} onDone={vi.fn()} />);
   expect(screen.queryByRole('button', { name: /Request changes/ })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Approve failing tests' })).toBeTruthy();
 });

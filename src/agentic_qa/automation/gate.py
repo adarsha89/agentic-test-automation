@@ -147,10 +147,105 @@ def _script_problems(
                 "(page objects, demoPassword and credentials are fixtures; no other file exists "
                 "for this test)"
             )
+    fixture_import = re.search(
+        r"\bimport\s*\{([^}]*)\}\s*from\s*(['\"`])\./fixtures\2", code, re.DOTALL
+    )
+    imported = (
+        {
+            part.strip().removeprefix("type ").split(" as ", 1)[0]
+            for part in fixture_import[1].split(",")
+        }
+        if fixture_import
+        else set()
+    )
+    if imported != {"expect", "test"}:
+        problems.append("import exactly expect and test from './fixtures'")
+    built = list(re.finditer(r"\bpage\.(?:getBy[A-Za-z]+|locator|frameLocator)\s*\(", code))
+    if built:
+        lines = dict.fromkeys(str(code.count("\n", 0, m.start()) + 1) for m in built)
+        problems.append(
+            "use page-object fixtures instead of building locators in the spec "
+            f"(line {', '.join(lines)}); an element or page that has none needs one in pages"
+        )
+    if re.search(r"\bnew\s+[A-Za-z_$][\w$]*Page\s*\(", code):
+        problems.append("get page objects from fixtures; do not construct them in the spec")
+    if not re.search(r"\bawait\s+expect\s*\(", code):
+        problems.append("assert the scenario's expected result with an awaited expect")
     placeholder = PASSWORD_PLACEHOLDER in code or "{{secret:" in code
     if placeholder or any(s and s in code for s in secrets):
         problems.append(f"never write a password: use the {fixture} fixture")
     return problems
+
+
+def pom_problems(
+    script: GeneratedScript, page_models: Sequence[Mapping[str, Any]]
+) -> list[GateProblem]:
+    """Check page-object fixture/member references against the rendered pages.json data."""
+    models: dict[str, set[str]] = {}
+    for model in page_models:
+        name = model.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        fixture = name[0].lower() + name[1:]
+        elements = model.get("elements", []) or []
+        actions = model.get("actions", []) or []
+        if not isinstance(elements, list | tuple) or not isinstance(actions, list | tuple):
+            continue
+        models[fixture] = {
+            "goto",
+            *(
+                item["name"]
+                for item in (*elements, *actions)
+                if isinstance(item, Mapping) and isinstance(item.get("name"), str)
+            ),
+        }
+
+    code = script.code
+    callback = re.search(r"\basync\s*\(\s*\{([^}]*)\}\s*\)\s*=>", code, re.DOTALL)
+    fixtures = (
+        {part.strip().split(":", 1)[0].strip() for part in callback[1].split(",") if part.strip()}
+        if callback
+        else set()
+    )
+    found: list[GateProblem] = []
+    if models and callback:  # tsc only says that the property does not exist on a long type
+        for fixture in sorted(fixtures - set(models)):
+            if re.fullmatch(r"[a-z][A-Za-z0-9]*Page", fixture):
+                found.append(
+                    GateProblem(
+                        script.path,
+                        f"there is no page object for {fixture!r}: use one of "
+                        f"{', '.join(sorted(models))}, or add {fixture[0].upper()}{fixture[1:]} "
+                        "to pages when it is a page of the app",
+                        code.count("\n", 0, code.index(fixture, callback.start(1))) + 1,
+                        "pom-page",
+                    )
+                )
+    for fixture, members in models.items():
+        for use in re.finditer(rf"\b{re.escape(fixture)}\s*\.\s*([A-Za-z_$][\w$]*)", code):
+            member = use[1]
+            line = code.count("\n", 0, use.start()) + 1
+            if fixture not in fixtures:
+                found.append(
+                    GateProblem(
+                        script.path,
+                        f"page-object fixture {fixture!r} is used but missing from the test callback",
+                        line,
+                        "pom-fixture",
+                    )
+                )
+                break
+            if member not in members:
+                found.append(
+                    GateProblem(
+                        script.path,
+                        f"{fixture}.{member} is not defined by its generated page object, "
+                        f"which has {', '.join(sorted(members))}",
+                        line,
+                        "pom-member",
+                    )
+                )
+    return found
 
 
 def _trim(text: str, folder: Path) -> str:
@@ -306,6 +401,25 @@ def run_gate(
         for s in scripts
         for p in _script_problems(s, secrets, fixture)
     ]
+    try:
+        page_models = json.loads((folder / "pages.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return GateResult(
+            ok=False,
+            stage="checks",
+            errors="pages.json could not be read",
+            problems=(
+                GateProblem("pages.json", "could not read generated page-object data", rule="pom"),
+            ),
+        )
+    if not isinstance(page_models, list):
+        return GateResult(
+            ok=False,
+            stage="checks",
+            errors="pages.json must contain a list of page objects",
+            problems=(GateProblem("pages.json", "expected a list of page objects", rule="pom"),),
+        )
+    found.extend(problem for script in scripts for problem in pom_problems(script, page_models))
     if found:
         errors = "\n".join(f"{p.file}: {p.message}" for p in found)
         return GateResult(ok=False, stage="checks", errors=errors, problems=tuple(found))

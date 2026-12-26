@@ -220,6 +220,38 @@ async def test_the_tests_go_back_with_a_comment_twice_at_most(
     assert (await look(ann, run))["status"] == "done"
 
 
+async def test_a_repair_is_tried_only_when_a_failed_run_offers_it(
+    ann: Client, workers: Workers
+) -> None:
+    # D117: "Review the failed run": approve, try a repair, or request changes
+    org, run = await start(ann)
+    await workers.new().handle(org, run)
+    path = f"/orgs/{ann.org}/runs/{run}/decision"
+    seen = await look(ann, run)
+    repair = {**yes(seen), "approved": False, "try_healing": True}
+    assert (await ann.call("POST", path, json=repair)).status_code == 422  # reviewing the tests
+
+    async def question(healable: str) -> None:  # a dry run never fails: change its question
+        async with workers.db.tenant(org) as db:
+            await db.execute(
+                text("update app.runs set question = cast(:q as jsonb) where id = :id"),
+                {"q": f'{{"kind": "review_failures", "healable": {healable}}}', "id": run},
+            )
+
+    await question("[]")
+    assert (await ann.call("POST", path, json=repair)).status_code == 409
+    await question('["SC-1"]')
+    both = {**repair, "approved": True}
+    assert (await ann.call("POST", path, json=both)).status_code == 422
+    await ann.ok("POST", path, json=repair)
+    async with workers.db.tenant(org) as db:
+        stored = await db.execute(text("select answer from app.runs where id = :id"), {"id": run})
+        value = stored.scalar_one()["value"]
+    assert value["try_healing"] is True and value["approved"] is False
+    log = await ann.ok("GET", f"/orgs/{ann.org}/audit")
+    assert [e["action"] for e in log].count("run.repair_requested") == 1
+
+
 async def test_bugs_are_filed_from_the_test_review_only_when_the_run_files_bugs(
     ann: Client, workers: Workers
 ) -> None:

@@ -135,11 +135,23 @@ def _pull_request(payload: Mapping[str, Any]) -> tuple[str, str, str]:
 def _failures(payload: Mapping[str, Any]) -> tuple[str, str, str]:
     failed = [f["test_id"] for f in payload["failures"]]
     return (
-        "go on with the failed run",
-        f"keep run {payload['run_number']} as it is ({payload['passed']}/{payload['total']} "
-        f"passed; failed: {', '.join(failed)}): the report and bugs follow; a red run never "
-        "goes to the repository",
-        "the same: the run goes on with these results",
+        "approve the tests although they fail",
+        f"accept run {payload['run_number']} as it is ({payload['passed']}/{payload['total']} "
+        f"passed; failed: {', '.join(failed)}): the tests go on to the repository steps, if this "
+        "run has any (each asked separately); the report and bugs follow",
+        "the report and bugs follow; the tests stay out of the repository unless every failure "
+        "gets a bug and you approve them then",
+    )
+
+
+def _failing_tests(payload: Mapping[str, Any]) -> tuple[str, str, str]:
+    known = ", ".join(f"{f['test_id']} ({f['bug']})" for f in payload["failing_tests"])
+    return (
+        "approve the failing tests",
+        f"accept that {known} fail until the app is fixed; they are marked as expected to fail "
+        "(test.fail) and go on to the repository steps, if this run has any "
+        "(each asked separately)",
+        "the tests stay out of the repository; the bugs stay filed",
     )
 
 
@@ -157,6 +169,8 @@ def describe_approval(
             parts = _heal(payload)
         case "review_failures":
             parts = _failures(payload)
+        case "approve_failing_tests":
+            parts = _failing_tests(payload)
         case "approve_repo_changes":
             parts = _repo_changes(payload, settings)
         case "approve_defects":

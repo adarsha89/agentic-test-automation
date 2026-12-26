@@ -16,6 +16,7 @@ from agentic_qa.automation.gate import (
     PASSED,
     _env,
     listing_problems,
+    pom_problems,
     run_gate,
     script_problems,
 )
@@ -40,6 +41,25 @@ def _gate(settings: Settings, scripts: Sequence[GeneratedScript]) -> Any:
 
 def test_a_good_spec_has_no_problems() -> None:
     assert script_problems(_script(GOOD_SC1), "s3cret-demo") == []
+
+
+def test_a_page_object_that_does_not_exist_is_named() -> None:
+    code = GOOD_SC1.replace("import {", "// authenticatedPage\nimport {", 1)
+    code = code.replace("{ page, loginPage,", "{ page, authenticatedPage,")
+    models = [p.model.model_dump() for p in PAGES]
+    found = pom_problems(_script(code), models)
+    missing = next(p for p in found if p.rule == "pom-page")
+    assert "no page object for 'authenticatedPage': use one of loginPage, productsPage" in (
+        missing.message
+    )
+    assert "async (" in code.splitlines()[missing.line - 1]  # not the comment
+    assert pom_problems(_script(GOOD_SC1), models) == []
+
+
+def test_a_locator_in_the_spec_is_refused_with_its_line() -> None:
+    code = GOOD_SC1.replace("loginPage.goto()", "page.getByLabel('Username').click()")
+    (problem,) = script_problems(_script(code), "s3cret-demo")
+    assert "in the spec (line 4); an element or page that has none needs one in pages" in problem
 
 
 def test_texts_that_mention_from_or_import_are_no_imports() -> None:

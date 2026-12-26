@@ -13,13 +13,14 @@ export function Review({ org, run, onDone }: { org: string; run: Run; onDone: ()
   // a draft pull request is already on GitHub: the decision settles it
   const effect = q.kind === 'approve_repo_changes' && q.pull_request
     ? 'Approving marks the pull request ready for review, then the changes are tested in a private copy. Rejecting closes it.'
-    : words.effect;
+    : q.kind === 'review_failures' ? afterFailures(q, run) : words.effect;
   const [answer, setAnswer] = useState('');
   const [comment, setComment] = useState('');
   const asks = q.kind === 'clarify_requirement';
   // the tests can be sent back with a comment when reviewed, and after a run of them failed
   const changesLeft = q.kind === 'approve_scripts' || q.kind === 'review_failures' ? (q.changes_left ?? 0) : 0;
-  const goesOn = q.kind === 'review_failures';  // nothing to reject: continue, or send back
+  const goesOn = q.kind === 'review_failures';  // nothing to reject: approve, repair, or send back
+  const canRepair = goesOn && (q.healable?.length ?? 0) > 0;
   const [needComment, setNeedComment] = useState(false);
   // "File this as a bug" under an issue opens the dialog for that bug; focus returns there
   const [filing, setFiling] = useState<{ drafts: BugDraft[]; opener: HTMLElement } | null>(null);
@@ -34,12 +35,13 @@ export function Review({ org, run, onDone }: { org: string; run: Run; onDone: ()
     );
   };
   const decide = useMutation({
-    mutationFn: (approved: boolean | 'changes' | null) =>
+    mutationFn: (approved: boolean | 'changes' | 'repair' | null) =>
       api('POST', `/orgs/${org}/runs/${run.id}/decision`, {
         question_id: run.question_id,
         content_hash: run.content_hash,
-        approved: approved === 'changes' ? false : approved,
+        approved: approved === 'changes' || approved === 'repair' ? false : approved,
         request_changes: approved === 'changes',
+        ...(approved === 'repair' && { try_healing: true }),
         answer: asks ? answer : null,
         comment,
       }),
@@ -82,11 +84,22 @@ export function Review({ org, run, onDone }: { org: string; run: Run; onDone: ()
                 : <input {...props} maxLength={1000} value={comment} onChange={(e) => setComment(e.target.value)} />}
             </Field>
           )}
+          {q.rerun && !q.repo_tests && (
+            <p className="muted">
+              This run repeats tests that are already written, so it can’t change them. To change a
+              test, start a new run that creates tests.
+            </p>
+          )}
           {needComment && <p className="problem" role="alert">Say in the comment what to change.</p>}
           {effect && <p>{effect}</p>}
           <Problem error={decide.error} />
           <div className="row">
             <button className="main" disabled={decide.isPending}>{words.approve}</button>
+            {canRepair && (
+              <button type="button" disabled={decide.isPending} onClick={() => decide.mutate('repair')}>
+                Try a repair
+              </button>
+            )}
             {changesLeft > 0 && (
               <button
                 type="button"
@@ -106,6 +119,16 @@ export function Review({ org, run, onDone }: { org: string; run: Run; onDone: ()
       )}
     </section>
   );
+}
+
+/** What "Approve failing tests" does next, for this run. */
+function afterFailures(q: Question, run: Run) {
+  if (!q.to_repository)
+    return 'Approving accepts the tests although they fail. This run has no changes for a repository, so the report and bugs follow.';
+  return `Approving accepts the tests although they fail. They are rewritten for your repository, and ${
+    run.request?.open_pull_request
+      ? 'a draft pull request that names the failing tests is opened. You review it next.'
+      : 'you review those changes next. This run was started without a pull request, so none is opened.'}`;
 }
 
 type BugDraft = { scenario_ids: string[]; file: boolean; summary: string; description: string };
@@ -293,6 +316,17 @@ function CodeFile({ q }: { q: Question }) {
   return <p><button type="button" onClick={save}>Download the code to review</button> <small>Your decision covers exactly this code.</small></p>;
 }
 
+/** What the customer's own "What to cover" left out of the story. */
+function NotCovered({ criteria }: { criteria?: string[] | undefined }) {
+  if (!criteria?.length) return null;
+  return (
+    <details>
+      <summary>Not covered, because of “What to cover”: {criteria.length} acceptance {criteria.length === 1 ? 'criterion' : 'criteria'}</summary>
+      <ul>{criteria.map((c) => <li key={c}>{c}</li>)}</ul>
+    </details>
+  );
+}
+
 /** The reviewer can read the same changes on GitHub; nobody can merge a draft by accident. */
 function DraftPullRequest({ pr }: { pr: NonNullable<Question['pull_request']> }) {
   return (
@@ -319,6 +353,7 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
       return (
         <>
           <p>Repository: <code>{q.repo}</code></p>
+          <NotCovered criteria={q.not_covered} />
           {q.story_tag && (
             <p className="good">
               Every test this plan adds or ports is tagged <code>{q.story_tag}</code>, next to your repository’s own tags.
@@ -366,6 +401,53 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
               {q.bug_error && <p role="alert">The bugs were not filed. Jira answered: {q.bug_error}</p>}
             </div>
           )}
+          {(q.step_problems?.length ?? 0) > 0 && (
+            <div className="problem" role="note">
+              <p>
+                <strong>A step may be missing.</strong> The test case for these tests uses something
+                that is on another page. Check that the test opens that page first; if not, request
+                changes:
+              </p>
+              <ul>
+                {q.step_problems!.flatMap((c) => c.problems.map((p) => <li key={`${c.scenario_id} ${p}`}>{c.scenario_id}: {p}</li>))}
+              </ul>
+            </div>
+          )}
+          {(q.left_out?.length ?? 0) > 0 && (
+            <div className="problem" role="note">
+              <p>
+                <strong>An action may be missing.</strong> These were done in your app while
+                exploring, but the test case does not have them. Check that the test does them; if it
+                needs them and does not, request changes:
+              </p>
+              <ul>
+                {q.left_out!.flatMap((c) => c.steps.map((s) => <li key={`${c.scenario_id} ${s}`}>{c.scenario_id}: {s}</li>))}
+              </ul>
+            </div>
+          )}
+          {(q.unproven_checks?.length ?? 0) > 0 && (
+            <div className="problem" role="note">
+              <p>
+                <strong>Some checks were not confirmed while exploring.</strong> Nothing recorded
+                from your app matches them. Look at how the tests check these steps:
+              </p>
+              <ul>
+                {q.unproven_checks!.flatMap((c) => c.steps.map((s) => <li key={`${c.scenario_id} ${s}`}>{c.scenario_id}: {s}</li>))}
+              </ul>
+            </div>
+          )}
+          {(q.not_reached?.length ?? 0) > 0 && (
+            <div className="problem" role="note">
+              <p>
+                <strong>These tests do not check the whole scenario.</strong> Exploring your app
+                stopped early, so this part was never seen and is left out:
+              </p>
+              <ul>
+                {q.not_reached!.flatMap((c) => c.steps.map((s) => <li key={`${c.scenario_id} ${s}`}>{c.scenario_id}: {s}</li>))}
+              </ul>
+            </div>
+          )}
+          <NotCovered criteria={q.not_covered} />
           {(q.change_requests?.length ?? 0) > 0 && (
             <div className="good" role="status">
               <p>Rewritten as requested. Your change requests so far:</p>
@@ -384,6 +466,7 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
               {f.scenarios?.map((s) => (
                 <div key={s.id}>
                   <h3>{s.id}: {s.title}</h3>
+                  {s.relative_priority && <p>Relative priority: {s.relative_priority}</p>}
                   {s.steps && <ol>{s.steps.map((t, i) => <li key={i}>{t}</li>)}</ol>}
                   {s.expected && <p>Expected: {s.expected.join('; ')}</p>}
                 </div>
@@ -396,9 +479,8 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
       return (
         <>
           <p>
-            Run {q.run_number}: {q.passed} of {q.total} tests passed. You can continue with these
-            results, or send the tests back to be rewritten as your comment says; they are then
-            reviewed and run again.
+            Run {q.run_number}: {q.passed} of {q.total} tests passed. Decide what happens with the
+            failures.
           </p>
           <div className="problem" role="note">
             <ul>
@@ -413,7 +495,19 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
               ))}
             </ul>
           </div>
-          <p>If you continue, the report and bugs follow. A failed run never goes to your repository.</p>
+          <p>
+            {q.healable?.length
+              ? `A repair looks for moved or renamed elements. It can be tried for ${q.healable.join(', ')}. You review it before it is used, then all tests run again.`
+              : q.repair_tried
+                ? 'A repair was already tried, and no other can be.'
+                : 'No repair can be tried for these failures.'}
+          </p>
+          {!!q.heal_failures?.length && (
+            <>
+              <p>Not repaired in the last try:</p>
+              <ul>{q.heal_failures.map((f) => <li key={f.test_id}>{f.test_id}: {f.reason}</li>)}</ul>
+            </>
+          )}
           {(q.change_requests?.length ?? 0) > 0 && (
             <div className="good" role="status">
               <p>Your change requests after failed runs so far:</p>
@@ -448,8 +542,13 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
           {q.pull_request && <DraftPullRequest pr={q.pull_request} />}
           {Object.keys(q.known_bugs ?? {}).length > 0 && (
             <div className="problem" role="note">
-              <p><strong>Some tests fail, only because of known bugs.</strong> They check what the story says and fail until the app is fixed:</p>
+              <p><strong>Some tests fail, only because of known bugs.</strong> They check what the story says and are marked as expected to fail until the app is fixed:</p>
               <ul>{Object.entries(q.known_bugs!).map(([test, key]) => <li key={test}>{test}: bug {key}</li>)}</ul>
+            </div>
+          )}
+          {!!q.failing_tests?.length && (
+            <div className="problem" role="note">
+              <p><strong>These tests fail, and were approved as they are:</strong> {q.failing_tests.map((f) => (typeof f === 'string' ? f : f.test_id)).join(', ')}</p>
             </div>
           )}
           {q.notes && <p className="story">{q.notes}</p>}
@@ -462,6 +561,31 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
           {q.defects?.map((d, i) => (
             <div key={i}><h3>{d.summary}</h3><div className="code story" tabIndex={0}>{d.description}</div></div>
           ))}
+        </>
+      );
+    case 'approve_failing_tests':
+      return (
+        <>
+          <p>
+            Run {q.run_number}: {q.passed} of {q.total} tests passed. Every failure now has a bug.
+            Approve the tests if they check what the story says and the app is wrong.
+          </p>
+          <div className="problem" role="note">
+            <ul>
+              {q.failing_tests?.map((f) => typeof f !== 'string' && (
+                <li key={f.test_id}>
+                  <strong>{f.title || f.test_id}</strong>: bug {f.bug}
+                  {f.error && <><br /><small><code>{f.error}</code></small></>}
+                  {f.root_cause && <><br /><small>{f.root_cause}</small></>}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <p>
+            {q.to_repository
+              ? 'If you approve, these tests are marked as expected to fail, with their bug, and prepared for your repository. You review those changes next.'
+              : 'If you approve, these tests are marked as expected to fail, with their bug, in the Tests (ZIP) download. This run has no changes for a repository.'}
+          </p>
         </>
       );
     case 'approve_pull_request': {

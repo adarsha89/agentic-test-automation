@@ -20,6 +20,7 @@ from typing import Any
 
 from agentic_qa.automation_repo.render import change_plan_markdown
 from agentic_qa.engine.config import EngineConfig
+from agentic_qa.integrations.git import failures_accepted
 from agentic_qa.state import WorkflowState
 
 HISTORY_FILE = "history.jsonl"
@@ -209,14 +210,29 @@ def build_sections(
         lines = [
             f"Clarified: {c.question} → {c.answer} ({c.reviewer})" for c in state.clarifications
         ]
+        if req.not_covered:  # "What to cover" left them out
+            lines.append(f"What to cover: {_cut(state.focus)}")
+            lines += [f"Not covered, {c.id}: {_cut(c.text)}" for c in req.not_covered]
         s.append(Section(f"Requirement: {req.title}", lines, Table(("criterion", "text"), rows)))
 
     if state.plan:
         rows = [
-            (sc.id, sc.kind, ", ".join(sc.criterion_ids), _cut(sc.title))
+            (
+                sc.id,
+                str(sc.relative_priority or "-"),
+                sc.kind,
+                ", ".join(sc.criterion_ids),
+                _cut(sc.title),
+            )
             for sc in state.plan.scenarios
         ]
-        s.append(Section("Test plan", [], Table(("scenario", "kind", "criteria", "title"), rows)))
+        s.append(
+            Section(
+                "Test plan",
+                [],
+                Table(("scenario", "relative priority", "kind", "criteria", "title"), rows),
+            )
+        )
 
     if state.change_plan:
         cp = state.change_plan
@@ -399,6 +415,10 @@ def build_sections(
             f"Jira: {d.key} {'created' if d.created else 'already filed'} ({d.fingerprint})"
             + (f", linked to {d.linked_to}" if d.linked_to else "")
         )
+    if failures_accepted(state):
+        integ.append(f"Failing tests approved as they are: {_who(state.failure_review)}")
+    if state.failing_tests_approval:
+        integ.append(f"Tests failing because of these bugs: {_who(state.failing_tests_approval)}")
     if state.commit_draft:
         integ.append(f"Git: commit on {state.commit_draft.branch}, {_who(state.commit_approval)}")
     if state.commit:

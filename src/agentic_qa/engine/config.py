@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from agentic_qa.state import DEFAULT_PLAN_SCENARIOS, MAX_PLAN_SCENARIOS
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]  # src/agentic_qa/engine/config.py → project
 SANDBOX_ROOT = PROJECT_ROOT / "sandbox"
 
@@ -32,6 +34,9 @@ MODEL_AGENTS = (
     "failure_analysis",
     "self_healing",
 )
+# The worker of the writing subgraph (agents/write_orchestrator_worker.py). Not one of
+# MODEL_AGENTS: it has a model of its own only when APP_WRITE_LLM_PROVIDER is set.
+WRITE_AGENT = "automation_write"
 
 
 TargetKind = Literal["shopflow", "external"]
@@ -81,6 +86,10 @@ class EngineConfig(BaseModel):
     chat_model: str = Field(min_length=1)
     # true = every agent except the Automation Agent uses Ollama with the model below.
     use_ollama_model: bool = False
+    # The writing subgraph's own model (build_write_graph): both, or neither = the Automation
+    # Agent's. Only its worker calls a model; its orchestrator and synthesizer are plain code.
+    write_llm_provider: Provider | None = None
+    write_chat_model: str = ""
     # true = every agent answers through the local `claude` CLI (llm_cli), with APP_CHAT_MODEL
     # when APP_LLM_PROVIDER=anthropic; the explore step too (agents/explore_cli.py, D97)
     use_claude_cli_model: bool = False
@@ -91,6 +100,9 @@ class EngineConfig(BaseModel):
     # Ollama only: the longest answer, in tokens; None = until the context is full. A small
     # model can go on for 7000 tokens and 25 minutes without a useful end (2026-12-13).
     ollama_num_predict: int | None = Field(default=None, ge=256, le=32_768)
+    # The same for the writer of the tests; None = as above. A good answer took 3830 tokens,
+    # its thinking included, and a longer one was cut off at 4000 (SHOP-15, 2026-12-24).
+    ollama_write_num_predict: int | None = Field(default=None, ge=256, le=32_768)
     temperature: float = Field(default=0.0, ge=0.0, le=1.0)
     # Ollama only (hosted models keep the client default, 60 s). 120 s: a local
     # qwen2.5:14b-instruct Requirement Agent call took 32-45 s (2026-12-08)
@@ -137,6 +149,22 @@ class EngineConfig(BaseModel):
     # Automation Agent (Step 6, D26)
     max_explore_calls: int = Field(default=25, ge=5, le=60)  # browser tool calls per run
     max_explore_model_calls: int = Field(default=20, ge=3, le=30)  # 12 cut off checks (D101)
+    # true = explore with the subgraph (agents/orchestrator_worker.py) when the Automation
+    # Agent's model is Ollama. The server sets it when SERVER_LLM_PROVIDER=ollama.
+    explore_subgraph: bool = False
+    # true = the writing subgraph's worker writes a flat Playwright test first and code makes the
+    # page objects from it (agents/flat_writer.py). Off: page objects and test in one answer.
+    # Only with the subgraph: it writes from what exploring left in the run folder.
+    flat_tests: bool = False
+    # The subgraph: scenarios explored at the same time, each in its own browser. More than 1
+    # only when they can't disturb each other: they log in as the same test users, and
+    # ShopFlow keeps the cart per user.
+    explore_workers: int = Field(default=1, ge=1, le=4)
+    # The subgraph: model calls per scenario before the test case is written from what was seen
+    # (one browser call each at most). 40 ended SHOP-15 at the third of its error messages
+    max_scenario_model_calls: int = Field(default=80, ge=3, le=150)
+    # The subgraph's facts about the app, from earlier runs; None = it keeps none
+    explore_memory_file: Path | None = None
     # Debugging only: show the browser window while the agent explores. Off = headless.
     browser_headed: bool = False
     gate_timeout_s: int = Field(default=60, ge=10, le=300)  # per gate command
@@ -167,6 +195,10 @@ class EngineConfig(BaseModel):
     # are healed; at most max_heals tests per round (2 probe runs + 1 re-run each).
     heal_min_confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     max_heals: int = Field(default=5, ge=1, le=20)
+
+    # Test Design Agent: most test cases in one plan. The prompt states it and the agent
+    # refuses a longer plan. The server sets it from the run's own number.
+    max_scenarios: int = Field(default=DEFAULT_PLAN_SCENARIOS, ge=1, le=MAX_PLAN_SCENARIOS)
 
     # Workflow limits
     max_heal_rounds: int = Field(default=1, ge=0, le=3)
@@ -338,7 +370,12 @@ class EngineConfig(BaseModel):
 
     def model_for(self, agent: str) -> tuple[Provider, str]:
         """(provider, model) the agent calls. USE_OLLAMA_MODEL=true: Ollama for every agent
-        except the Automation Agent, which always uses APP_LLM_PROVIDER + APP_CHAT_MODEL."""
+        except the Automation Agent, which always uses APP_LLM_PROVIDER + APP_CHAT_MODEL.
+        WRITE_AGENT: APP_WRITE_LLM_PROVIDER + APP_WRITE_CHAT_MODEL, else the Automation Agent's."""
+        if agent == WRITE_AGENT:
+            if self.write_llm_provider is not None:
+                return self.write_llm_provider, self.write_chat_model
+            agent = "automation"
         if agent not in MODEL_AGENTS:
             raise ValueError(f"unknown agent {agent!r}; one of {', '.join(MODEL_AGENTS)}")
         if self.use_ollama_model and agent != "automation":
@@ -349,6 +386,18 @@ class EngineConfig(BaseModel):
         """True = the agent's model is Ollama, so the Ollama-only workarounds apply to it
         (docs/agentic-test-automation/ollama-fixes.md). Never true for a hosted model."""
         return self.model_for(agent)[0] == "ollama"
+
+    @property
+    def uses_explore_subgraph(self) -> bool:
+        return (
+            self.explore_subgraph
+            and self.uses_ollama("automation")
+            and not self.use_claude_cli_model
+        )
+
+    @property
+    def uses_flat_tests(self) -> bool:
+        return self.flat_tests and self.uses_explore_subgraph
 
     @field_validator("jira_url", "confluence_url")
     @classmethod
@@ -407,6 +456,20 @@ class EngineConfig(BaseModel):
         key = {"openai": self.openai_api_key, "anthropic": self.anthropic_api_key}
         if self.llm_provider in key and key[self.llm_provider] is None:
             raise ValueError(f"APP_LLM_PROVIDER={self.llm_provider} requires its API key")
+        writer = self.write_llm_provider
+        if writer in key and key[writer] is None:
+            raise ValueError(f"APP_WRITE_LLM_PROVIDER={writer} requires its API key")
+        return self
+
+    @model_validator(mode="after")
+    def _write_model_is_complete_and_used(self) -> Self:
+        if (self.write_llm_provider is None) != (not self.write_chat_model):
+            raise ValueError("set both APP_WRITE_LLM_PROVIDER and APP_WRITE_CHAT_MODEL, or neither")
+        if self.write_llm_provider is not None and not self.uses_explore_subgraph:
+            raise ValueError(
+                "APP_WRITE_LLM_PROVIDER is the writing subgraph's model, which is off: it needs "
+                "APP_EXPLORE_SUBGRAPH=true and APP_LLM_PROVIDER=ollama, without the claude CLI"
+            )
         return self
 
     # ---- the application under test --------------------------------------------------------

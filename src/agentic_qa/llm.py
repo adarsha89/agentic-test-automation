@@ -72,6 +72,21 @@ def for_structured_output(model: BaseChatModel) -> BaseChatModel:
     return model
 
 
+RETRY_TEMPERATURE = 0.4  # at temperature 0 the same request gives the same bad answer
+
+
+def warmer(model: BaseChatModel) -> BaseChatModel:
+    """For asking again. Ollama models only: current Claude models reject a temperature."""
+    return model.model_copy(update={"temperature": RETRY_TEMPERATURE})
+
+
+def for_writing(model: BaseChatModel, settings: EngineConfig) -> BaseChatModel:
+    """The model that writes the tests, with its own answer limit (Ollama only)."""
+    if isinstance(model, ChatOllama) and settings.ollama_write_num_predict is not None:
+        return model.model_copy(update={"num_predict": settings.ollama_write_num_predict})
+    return model
+
+
 def usage_from(raw: AIMessage, *, node: str, prompt_version: str) -> ModelUsage:
     """Usage metadata of one model answer -> ModelUsage (None where the provider is silent)."""
     u = raw.usage_metadata  # None if the provider sent nothing

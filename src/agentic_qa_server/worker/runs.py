@@ -5,7 +5,7 @@ import logging
 import shutil
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from langchain_core.outputs import LLMResult
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from pydantic import ValidationError
 
+from agentic_qa.agents.repo_analysis import RepoAnalysisError
 from agentic_qa.automation.writer import run_dir
 from agentic_qa.automation_repo.checkout import CheckoutError, resolve_branch
 from agentic_qa.automation_repo.suite import repo_run_dir
@@ -22,6 +23,7 @@ from agentic_qa.engine.compose import EngineDeps, EngineError, RunRequest, compo
 from agentic_qa.engine.config import EngineConfig
 from agentic_qa.engine.inputs import prepare_repo_suite
 from agentic_qa.engine.service import Outcome, RunService
+from agentic_qa.execution.runner import HTML_REPORT
 from agentic_qa.integrations.sources import SourceText, make_source
 from agentic_qa.reporting.outcome import (
     RUN_REPORT_HTML,
@@ -43,6 +45,7 @@ from agentic_qa_server.worker import parse
 from agentic_qa_server.worker.bundle import zip_of_tests
 from agentic_qa_server.worker.config import engine_config, work_root
 from agentic_qa_server.worker.files import WorkFolder
+from agentic_qa_server.worker.html_report import secrets_of, shareable_report
 from agentic_qa_server.worker.mail import tell_reviewers
 from agentic_qa_server.worker.review import (
     content_hash,
@@ -155,7 +158,7 @@ class RunWorker:
         except Exception as exc:
             # the customer gets a plain sentence; the log gets the type, never the content
             log.error("run %s org %s failed: %s", run_id, org, type(exc).__name__, exc_info=True)
-            await self._end(run, meter, "failed", _plain(exc))
+            await self._end(run, meter, "failed", _plain(exc), extra=_evidence(exc))
         finally:
             beat.cancel()
             with suppress(asyncio.CancelledError, Exception):
@@ -172,9 +175,18 @@ class RunWorker:
         await self.store.event(run.org_id, run.id, "stopped", TIME_LIMIT)
         return TIME_LIMIT
 
-    async def _end(self, run: Run, meter: Meter, status: str, error: str, why: str = "") -> None:
+    async def _end(
+        self,
+        run: Run,
+        meter: Meter,
+        status: str,
+        error: str,
+        why: str = "",
+        extra: Sequence[tuple[str, str, str]] = (),
+    ) -> None:
+        """extra: (label, file name, text) of files the run page links to."""
         await self.store.beat(run.org_id, run.id, meter.take())
-        report = await self._stopped_report(run, status, error or why)
+        report = await self._stopped_report(run, status, error or why, extra)
         ended = await self.store.release(
             run.org_id,
             run.id,
@@ -201,7 +213,9 @@ class RunWorker:
         except ValidationError:
             return None
 
-    async def _stopped_report(self, run: Run, status: str, reason: str) -> dict[str, Any] | None:
+    async def _stopped_report(
+        self, run: Run, status: str, reason: str, extra: Sequence[tuple[str, str, str]] = ()
+    ) -> dict[str, Any] | None:
         """A failed or cancelled run's report: were test cases created, were bugs logged. It
         never fails the ending itself: without it the run just has no report."""
         try:
@@ -217,7 +231,12 @@ class RunWorker:
             try:
                 await asyncio.to_thread(write_run_report, answers, place, _report_title(run))
                 folder = WorkFolder(self.aws, run.org_id, run.workspace_id, run.id)
-                published = await folder.publish(place, [("Run report", RUN_REPORT_HTML)])
+                for _, name, text in extra:
+                    (place / name).write_text(text, encoding="utf-8")
+                published = await folder.publish(
+                    place,
+                    [("Run report", RUN_REPORT_HTML), *((label, name) for label, name, _ in extra)],
+                )
             finally:
                 shutil.rmtree(place, ignore_errors=True)
         except Exception as exc:  # the content can hold the customer's data: log the type
@@ -329,6 +348,7 @@ class RunWorker:
             run_id=run.id,
             branch_commit=commit,
             repository_token=token,
+            max_scenarios=request.max_scenarios,
         )
         if resume:
             await folder.restore()
@@ -337,11 +357,14 @@ class RunWorker:
             config.sandbox_dir.mkdir(parents=True, exist_ok=True)
             if request.source_run is not None:
                 await folder.copy_tests_of(request.source_run)
+        if config.explore_memory_file is not None:
+            await folder.restore_memory()
         engine_request = RunRequest(
             run_id=run.id.hex,
             story_id="" if request.jira else f"run-{run.id.hex[:8]}",
             jira=request.jira,
             confluence=request.confluence,
+            focus=request.focus,
             sources=() if resume else await self._sources(run, request),
             automation_repo=request.use_repository,
             execute=request.source_run.hex if request.source_run else None,
@@ -365,6 +388,10 @@ class RunWorker:
             detail = "; ".join(e.detail for e in update.get("events", []))
             await self.store.event(org, run.id, node, detail)
             await self.store.change(org, run.id, step=node, attempts=0)  # progress was made
+            if node == "explore_scenarios":
+                # its pages and locators are files, not state: if this worker dies, the next one
+                # goes on from the checkpoint and writes the tests from them
+                await folder.save()
 
         start = composed.start  # None when resuming: the story is in the checkpoint
         async with self.tracer.run(
@@ -394,6 +421,8 @@ class RunWorker:
             trace.finish(outcome.state)
         await self.store.beat(org, run.id, meter.take())
         await folder.save()
+        if config.explore_memory_file is not None:
+            await folder.save_memory()
         if outcome.question is not None:
             await self._pause(run, outcome)
         else:
@@ -469,7 +498,13 @@ class RunWorker:
                 if path
             ]
         if status == "done" and state.scripts and not request.dry_run:
-            (place / "tests.zip").write_bytes(zip_of_tests(state))
+            report = {}
+            if state.execution is not None:
+                made = place / "test-results" / HTML_REPORT
+                report = await asyncio.to_thread(shareable_report, made, secrets_of(config))
+                if not report:
+                    log.warning("run %s: no HTML report for the tests ZIP", run.id)
+            (place / "tests.zip").write_bytes(zip_of_tests(state, report))
             files.insert(2, ("Tests (ZIP)", "tests.zip"))
         published = await folder.publish(place, files)
         await folder.save()  # with plan.json, for "Run tests again"
@@ -500,13 +535,33 @@ def _report_title(run: Run) -> str:
     return f"Run report: {run.title or run.id.hex[:8]}"
 
 
+def _evidence(exc: Exception) -> list[tuple[str, str, str]]:
+    """Files for the run page that say why it failed: the customer's own plan, no secret."""
+    if isinstance(exc, RepoAnalysisError) and (rejected := exc.rejected_plans()):
+        return [("Rejected plan for your test repository", "rejected-change-plan.json", rejected)]
+    return []
+
+
 def _plain(exc: Exception) -> str:
+    if isinstance(exc, RepoAnalysisError) and exc.problems:
+        return (
+            "The plan for your test repository did not pass our checks, after "
+            f"{len(exc.attempts)} attempts. No tests were written and your repository is "
+            "unchanged. Try again, or run without the repository. "
+            f"Why it was refused: {exc.problems[:900]}"
+        )
     name = type(exc).__name__
     text = str(exc)
     if "no gated scripts" in text:
         return (
             "The model could not write tests that pass our checks, after two attempts. Nothing "
             "was run. Try a shorter story with one or two criteria, or a larger model."
+        )
+    if "could not log in" in text:
+        return (
+            "The agent could not log in to the application, so it saw only the login page. No "
+            "tests were written. Try again; if you test your own application, check its test "
+            f"users in Settings. ({text[:200]})"
         )
     if "repeat limit" in text or "explor" in text:
         return (

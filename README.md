@@ -105,14 +105,15 @@ their `agentic-qa/<story>-<run8>` branch; otherwise a branch `agentic-qa/<run_id
 `sandbox/test-repo`; never this repo, nothing is pushed). No model
 holds a Jira, Git or DB tool: code calls them (`agents/integrations.py`).
 
-When a run of the new tests is still red after any repair, the run stops at "Review the
-failed run" (`review_failures`): every failure with its error and the analysis' verdict.
-The reviewer continues with these results (the report and bugs follow; a red run never
-goes to the repository), or sends the tests back with a comment: the
+When a run is red, it stops at "Review the failed run" (`review_failures`) right after the
+failure analysis, before any repair: every failure with its error and the analysis' verdict.
+The reviewer approves the failing tests (they go on to the repository steps as they are, and
+the pull request names them), asks for a repair (when one is possible; then this question comes
+again if tests still fail), or sends the tests back with a comment: the
 Automation Agent rewrites them with the failures and the comment, they are reviewed at
 `approve_scripts` again and run again. At most 2 times per run, apart from the 2 change
-requests of `approve_scripts`. In the terminal, type the change or leave it empty to go on;
-an approve policy always goes on.
+requests of `approve_scripts`. In the terminal, type `y`, `h` (repair), the change, or nothing to
+go on without the tests; an approve policy tries a repair but never approves failing tests.
 
 Each run writes `report.md` + `report.html` into its run folder and appends a line to
 `sandbox/reports/history.jsonl` (the prompt-version comparison). With

@@ -23,13 +23,19 @@ from agentic_qa.agents.automation import (
     NO_ANSWER,
     AutomationAgentError,
     Explored,
+    answer_in_text,
     collect,
     first_tool_call_only,
     gate_error_text,
     latest_per_page,
     make_automation_node,
+    refusal_text,
+    refuse_typed_passwords,
     schema_error_text,
+    to_pages,
     to_scripts,
+    with_codes,
+    with_pages,
     write_message,
 )
 from agentic_qa.automation.gate import PASSED, GateProblem, GateResult
@@ -43,6 +49,7 @@ from agentic_qa.state import (
     AutomationDraft,
     GeneratedScript,
     Locator,
+    OllamaAutomationDraft,
     OllamaLocator,
     OllamaPageModel,
     PageModel,
@@ -382,6 +389,65 @@ async def test_a_failing_spec_is_repaired_alone(sandbox_settings: Settings) -> N
     assert len(model.calls) == 5  # 3 explore + 1 draft + 1 repair
 
 
+async def test_a_made_up_password_is_repaired_before_the_review(
+    sandbox_settings: Settings,
+) -> None:
+    """SHOP-15, 2026-12-24: 'secret_sauce' passed the gate, the login then failed."""
+    made_up = GOOD_SC1.replace("demoPassword)", "'secret_sauce')")
+    assert made_up != GOOD_SC1
+    draft = {**DRAFT, "scripts": [{"scenario_id": "SC-1", "code": made_up}, DRAFT["scripts"][1]]}
+    model = fake_model(*_explore_turns(), script_call(draft), repair_call(("SC-1", GOOD_SC1)))
+    gate = ScriptedGate(PASSED, PASSED)
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    ask = _text(model.calls[-1][-1])
+    # SC-2 checks a refused login: its wrong password stays
+    assert ask.startswith("These specs did not pass the checks: SC-1.")
+    assert "add demoPassword to the test's fixtures" in ask
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    assert update["events"][0].detail.endswith("repairs=1 gate=checks,repair,passed")
+
+
+def test_a_made_up_password_joins_the_problems_of_the_gate(sandbox_settings: Settings) -> None:
+    made_up = GOOD_SC1.replace("demoPassword)", "'secret_sauce')")
+    draft = OllamaAutomationDraft.model_validate(DRAFT).to_draft()
+    scripts = to_scripts(PLAN, with_codes(draft, {"SC-1": made_up}))[0]
+    pages = to_pages(draft, [LOGIN_PAGE])[0]
+    both = refuse_typed_passwords(_unused(), scripts, pages, PLAN, sandbox_settings)
+    assert both.failing_specs() == {"sc-1.spec.ts", "sc-2.spec.ts"} and both.stage == "eslint"
+    # your own app without test users has no fixture to use instead
+    own = sandbox_settings.model_copy(update={"target_kind": "external", "target_users": ()})
+    assert refuse_typed_passwords(PASSED, scripts, pages, PLAN, own) is PASSED
+
+
+def _pages(*data: dict[str, Any]) -> list[PageModel]:
+    return [PageModel.model_validate(d) for d in data]
+
+
+def test_a_repair_adds_to_a_page_object_and_removes_nothing() -> None:
+    draft = OllamaAutomationDraft.model_validate(DRAFT).to_draft()
+    extra = {"name": "orders", "locator": {"target": {"role": "link", "name": "Orders"}}}
+    (sent,) = _pages({"name": "LoginPage", "url_path": "/login", "elements": [extra]})
+    login = with_pages(draft, [sent], {"SC-1"}).pages[0]
+    assert [e.name for e in login.elements] == [
+        *(e["name"] for e in LOGIN_PAGE_DATA["elements"]),
+        "orders",
+    ]
+    assert login.actions == draft.pages[0].actions
+    assert with_pages(draft, [], {"SC-1"}) is draft
+
+
+def test_a_repair_does_not_change_what_a_passed_test_uses() -> None:
+    draft = OllamaAutomationDraft.model_validate(DRAFT).to_draft()
+    other = {"name": "signIn", "locator": {"target": {"text": "Login"}}}
+    (sent,) = _pages({"name": "LoginPage", "url_path": "/login", "elements": [other]})
+    with pytest.raises(ValueError, match="LoginPage.signIn is used by a test that passed"):
+        with_pages(draft, [sent], {"SC-1"})  # SC-2 passed with it
+    changed = with_pages(draft, [sent], {"SC-1", "SC-2"}).pages[0]
+    assert next(e for e in changed.elements if e.name == "signIn").locator.target.text == "Login"
+
+
 async def test_a_repair_answer_for_other_scenarios_is_ignored(sandbox_settings: Settings) -> None:
     model = fake_model(
         *_explore_turns(),
@@ -406,7 +472,7 @@ async def test_a_spec_still_failing_is_dropped_when_enough_passed(
     model = fake_model(
         *_explore_turns(), script_call(_shop11_draft()), repair_call(("SC-2", SC2_UNUSED))
     )
-    gate = ScriptedGate(_unused(), _unused(), PASSED)
+    gate = ScriptedGate(_unused(), PASSED)  # the same code is not gated again
 
     update = await _node(model, settings, gate, FakeBrowser())(STATE)
 
@@ -414,6 +480,46 @@ async def test_a_spec_still_failing_is_dropped_when_enough_passed(
     assert gate.seen[-1][1] == ["sc-1.spec.ts"]  # the gate passed without it
     detail = update["events"][0].detail
     assert detail.endswith("repairs=1 dropped=SC-2 gate=eslint,repair,eslint,passed")
+
+
+class Temperatures(ToolCallingFake):
+    """Notes the temperature of every call."""
+
+    temperature: float | None = None
+    used: list[float | None] = []
+
+    def _generate(self, *args: Any, **kwargs: Any) -> Any:
+        self.used.append(self.temperature)
+        return super()._generate(*args, **kwargs)
+
+
+SAME = ("SC-2", SC2_UNUSED)
+
+
+@pytest.mark.parametrize(("ollama", "warm"), [(True, 0.4), (False, None)])
+async def test_the_same_code_again_is_asked_for_once_more_and_warmer(
+    sandbox_settings: Settings, ollama: bool, warm: float | None
+) -> None:
+    draft = _shop11_draft() if ollama else hosted_draft(_shop11_draft())
+    turns = [*_explore_turns(), script_call(draft), repair_call(SAME)]
+    model = Temperatures(messages=iter([*turns, repair_call(("SC-2", GOOD_SC2))]), used=[])
+    gate = ScriptedGate(_unused(), PASSED)
+    update = await _node(model, sandbox_settings, gate, FakeBrowser(), ollama=ollama)(STATE)
+
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    assert model.used == [None] * 5 + [warm]  # explore, draft and the first repair: as set
+    assert "did not change the failing code" not in _text(model.calls[-2][-1])
+    assert "did not change the failing code" in _text(model.calls[-1][-1])
+
+
+async def test_twice_the_same_code_goes_on_to_a_warmer_attempt(sandbox_settings: Settings) -> None:
+    turns = [*_explore_turns(), script_call(_shop11_draft()), repair_call(SAME), repair_call(SAME)]
+    model = Temperatures(messages=iter([*turns, script_call(DRAFT)]), used=[])
+    gate = ScriptedGate(_unused(), PASSED)  # max_repair_rounds is 3: the third is not used
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    assert update["events"][0].detail.startswith("attempt=2 ")
+    assert model.used[-3:] == [None, 0.4, 0.4]
 
 
 async def test_too_few_passing_specs_fail_the_run(sandbox_settings: Settings) -> None:
@@ -606,6 +712,28 @@ async def test_a_draft_without_pages_is_a_schema_error(sandbox_settings: Setting
     model = fake_model(*_explore_turns(), script_call(v1_style), script_call(DRAFT))
     update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
     assert update["events"][0].detail.endswith("gate=schema,passed")
+
+
+async def test_every_refused_attempt_is_logged(
+    sandbox_settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    bad = script_call({**DRAFT, "scripts": []})
+    model = fake_model(*_explore_turns(), bad, bad)
+    with pytest.raises(AutomationAgentError, match="after 2 attempts"):
+        await _node(model, sandbox_settings, ScriptedGate(), FakeBrowser())(STATE)
+    assert "write attempt 1/2 refused: stage=schema" in caplog.text
+    assert "write attempt 2/2 refused: stage=schema" in caplog.text
+
+
+def test_the_log_says_when_an_answer_was_cut_off() -> None:
+    raw = AIMessage(
+        content="{",
+        response_metadata={"done_reason": "length"},
+        usage_metadata={"input_tokens": 10, "output_tokens": 6000, "total_tokens": 6010},
+    )
+    assert refusal_text("schema", raw, "not valid JSON") == (
+        "stage=schema stop=length output_tokens=6000 error=not valid JSON"
+    )
 
 
 async def test_a_schema_error_is_retried(sandbox_settings: Settings) -> None:
@@ -892,6 +1020,28 @@ def test_schema_error_text_without_a_hint_for_other_values() -> None:
         AutomationDraft.model_validate(draft)
     text = schema_error_text(caught.value)
     assert "'banana' is not allowed" in text and "is not a role" not in text
+
+
+def test_schema_error_text_says_what_to_do_instead_of_a_goto_step() -> None:
+    draft = _generic_heading_draft()
+    step = {"element": "username", "op": "goto", "arg": "/checkout"}
+    draft["pages"][0]["actions"] = [{"name": "open", "params": [], "steps": [step]}]
+    with pytest.raises(ValidationError) as caught:
+        AutomationDraft.model_validate(draft)
+    text = schema_error_text(caught.value)
+    assert "'goto' is not allowed as a step" in text and "checkoutPage.goto()" in text
+
+
+@pytest.mark.parametrize(
+    ("op", "hint"), [("navigate", "checkoutPage.goto()"), ("getText", "toHaveText")]
+)
+def test_schema_error_text_hints_for_invented_steps(op: str, hint: str) -> None:
+    draft = _generic_heading_draft()
+    step = {"element": "username", "op": op}
+    draft["pages"][0]["actions"] = [{"name": "act", "params": [], "steps": [step]}]
+    with pytest.raises(ValidationError) as caught:
+        AutomationDraft.model_validate(draft)
+    assert hint in schema_error_text(caught.value)
 
 
 def test_schema_error_text_finds_a_wrapped_error_and_caps_the_list() -> None:
@@ -1317,3 +1467,86 @@ async def test_a_name_seen_only_by_the_writer_counts_as_grounded(
     )(STATE)
 
     assert [p.path for p in update["pages"]] == ["pages/login.page.ts"]
+
+
+@pytest.mark.parametrize("ollama", [True, False])
+async def test_an_answer_sent_as_text_counts_for_ollama_only(
+    sandbox_settings: Settings, ollama: bool
+) -> None:
+    # gpt-oss:20b, 2026-12-23: a complete, valid draft in a ```json block, on both attempts
+    text = final_turn(f"Here it is:\n```json\n{json.dumps(DRAFT)}\n```")
+    settings = sandbox_settings.model_copy(update={"max_write_attempts": 1})
+    model = fake_model(*_explore_turns(), text)
+    node = _node(
+        model, settings, ScriptedGate(PASSED), FakeBrowser(), ollama=ollama, write_tools=True
+    )
+    if ollama:
+        assert [s.path for s in (await node(STATE))["scripts"]] == ["sc-1.spec.ts", "sc-2.spec.ts"]
+    else:
+        with pytest.raises(AutomationAgentError, match="without an AutomationDraft answer"):
+            await node(STATE)
+
+
+async def test_an_invalid_answer_in_text_says_what_is_wrong(sandbox_settings: Settings) -> None:
+    bad = final_turn('{"pages": [], "scripts": "none"}')
+    model = fake_model(*_explore_turns(), bad, final_turn(json.dumps(DRAFT)))
+    node = _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True)
+    await node(STATE)
+    assert "scripts" in str(model.calls[-1][-1].content)
+
+
+def _login_draft(name: str = '"Login"', step: str = "", params: str = "") -> str:
+    """An answer in text with one page, whose button's name and click step are given as is."""
+    page = (
+        '{"name": "LoginPage", "url_path": "/login", "elements": [{"name": "loginButton", '
+        '"locator": {"target": {"role": "button", "name": ' + name + '}}}], "actions": [{"name": '
+        '"submit", "params": [' + params + '], "steps": [{"element": "loginButton", "op": '
+        '"click"' + step + "}]}]}"
+    )
+    code = json.dumps("await page.getByRole('button', { name: /Log in/i }).click();")
+    script = f'{{"scenario_id": "SC-1", "code": {code}}}'
+    return f'```json\n{{"pages": [{page}], "scripts": [{script}]}}\n```'
+
+
+@pytest.mark.parametrize("name", ["/Login/i", "/^Login$/"])
+def test_a_plain_expression_as_a_name_is_read_as_text(name: str) -> None:
+    draft, error = answer_in_text(AIMessage(_login_draft(name)))
+    assert error is None and draft is not None
+    assert draft.pages[0].elements[0].locator.target.name == "Login"
+    assert "name: /Log in/i }" in draft.scripts[0].code  # code keeps its expressions
+
+
+def test_any_other_expression_is_an_error_that_shows_the_place() -> None:
+    draft, error = answer_in_text(AIMessage(_login_draft("/Log(in|on)/i")))
+    assert draft is None
+    assert "/Log(in|on)/i" in str(error) and "never a regular expression" in str(error)
+
+
+def test_typescript_instead_of_json_is_named_as_such() -> None:
+    code = "```ts\nimport { BasePage } from './base.page';\nexport class LoginPage {}\n```"
+    draft, error = answer_in_text(AIMessage(code))
+    assert draft is None and "not one JSON object" in str(error)
+
+
+@pytest.mark.parametrize("step", [', "arg": "user"', ""])
+def test_a_click_passes_no_value_on(step: str) -> None:
+    draft, error = answer_in_text(AIMessage(_login_draft(step=step, params='"user"')))
+    assert error is None and draft is not None
+    action = draft.to_draft().pages[0].actions[0]
+    assert (action.params, action.steps[0].arg) == ((), None)
+
+
+async def test_after_an_unreadable_answer_the_next_call_has_no_tools_and_shows_it(
+    sandbox_settings: Settings,
+) -> None:
+    bad = _login_draft("/Log(in|on)/i")
+    model = fake_model(*_explore_turns(), final_turn(bad), final_turn(json.dumps(DRAFT)))
+    node = _node(
+        model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True, ollama=True
+    )
+    update = await node(STATE)
+
+    assert "gate=schema,passed" in update["events"][0].detail
+    retry = _text(model.calls[-1][-1])
+    assert "<previous_answer>" in retry and "/Log(in|on)/i" in retry
+    assert "never a regular expression" in retry

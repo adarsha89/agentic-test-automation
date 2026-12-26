@@ -19,6 +19,8 @@ from agentic_qa.state import (
     HostedLocatorSpec,
     LocatorSpec,
     ModelUsage,
+    OllamaAutomationDraft,
+    OllamaPageModel,
     Question,
     RequirementDraft,
     RequirementSpec,
@@ -172,6 +174,7 @@ def test_model_usage_bounds() -> None:
 _DRAFT: dict[str, Any] = {
     "title": "t",
     "kind": "positive",
+    "relative_priority": 1,
     "criterion_ids": ["AC-1"],
     "steps": ["  open the page  "],
     "expected": ["shown"],
@@ -188,6 +191,8 @@ _DRAFT: dict[str, Any] = {
         {"steps": ["x"] * 13},  # bounded
         {"expected": ["x" * 201]},  # one line is bounded
         {"kind": "smoke"},
+        {"relative_priority": 0},
+        {"relative_priority": "high"},
         {"id": "SC-1"},  # the model never sends ids (extra="forbid")
     ],
 )
@@ -311,3 +316,77 @@ def test_locator_fields_are_kept_as_data_and_not_rendered() -> None:
 def test_a_locator_confidence_is_high_medium_or_low() -> None:
     with pytest.raises(ValidationError):
         LocatorSpec.model_validate({"target": {"text": "Login"}, "confidence": "sure"})
+
+
+def _click_page(steps: list[dict[str, Any]], params: list[str]) -> dict[str, Any]:
+    return {
+        "name": "CartPage",
+        "url_path": "/cart",
+        "elements": [
+            {"name": n, "locator": {"target": {"role": r, "name": n}}}
+            for n, r in (("addToCart", "button"), ("quantity", "textbox"))
+        ],
+        "actions": [{"name": "add", "params": params, "steps": steps}],
+    }
+
+
+def test_a_click_with_a_value_does_not_refuse_the_page() -> None:
+    """SHOP-15, 2026-12-23, gpt-oss."""
+    click = {"op": "click", "element": "addToCart", "arg": "productName"}
+    fill = {"op": "fill", "element": "quantity", "arg": "count"}
+    (alone,) = OllamaPageModel.model_validate(_click_page([click], ["productName"])).actions
+    assert (alone.params, alone.steps[0].arg) == ((), None)
+    (both,) = OllamaPageModel.model_validate(
+        _click_page([fill, click], ["count", "productName"])
+    ).actions
+    assert both.params == ("count",) and both.steps[0].arg == "count"
+
+
+def test_a_fill_without_its_value_is_still_refused() -> None:
+    steps = [
+        {"op": "fill", "element": "quantity"},
+        {"op": "click", "element": "addToCart", "arg": "count"},
+    ]
+    with pytest.raises(ValidationError):
+        OllamaPageModel.model_validate(_click_page(steps, ["count"]))
+
+
+def test_what_the_writer_says_about_a_locator_is_moved_into_it() -> None:
+    """SHOP-15, 2026-12-24, gpt-oss: next to the locator, in every element."""
+    page = _click_page([{"op": "click", "element": "addToCart"}], [])
+    said = {"confidence": "high", "validated": True, "reason": "role and name"}
+    page["elements"][0] |= said
+    page["elements"][1]["locator"] |= {"confidence": "low"}
+    page["elements"][1] |= said
+    first, second = (e.locator for e in OllamaPageModel.model_validate(page).elements)
+    assert (first.confidence, first.validated, first.reason) == ("high", True, "role and name")
+    assert (second.confidence, second.reason) == ("low", "role and name")  # its own wins
+    with pytest.raises(ValidationError, match="colour"):  # anything else is still refused
+        page["elements"][0]["colour"] = "red"
+        OllamaPageModel.model_validate(page)
+
+
+@pytest.mark.parametrize(
+    ("call", "fixed"),
+    [
+        ("addToCart('Baseball Cap')", "addToCart()"),
+        ("addToCart('Coffee Mug')", "addToCart('Coffee Mug')"),  # it clicks another product
+        ("addToCart(product)", "addToCart(product)"),  # unknown value
+        ("addToCart()", "addToCart()"),
+    ],
+)
+def test_a_value_the_clicked_button_names_anyway_is_left_out(call: str, fixed: str) -> None:
+    """SHOP-15, 2026-12-24, gpt-oss: the plan's addToCart(productName), a click on one button."""
+    button = {"target": {"role": "button", "name": "Add Baseball Cap to cart"}}
+    step = {"element": "addCap", "op": "click", "arg": "productName"}
+    page = {
+        "name": "ProductsPage",
+        "url_path": "/inventory",
+        "elements": [{"name": "addCap", "meaning": "adds it", "locator": button}],
+        "actions": [{"name": "addToCart", "params": ["productName"], "steps": [step]}],
+    }
+    for steps in ([step], [{k: v for k, v in step.items() if k != "arg"}]):
+        page["actions"] = [{"name": "addToCart", "params": ["productName"], "steps": steps}]
+        script = {"scenario_id": "SC-1", "code": f"await productsPage.{call};"}
+        draft = OllamaAutomationDraft.model_validate({"pages": [page], "scripts": [script]})
+        assert draft.scripts[0].code == f"await productsPage.{fixed};"

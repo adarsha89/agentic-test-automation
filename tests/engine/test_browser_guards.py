@@ -62,7 +62,7 @@ async def test_only_the_configured_origins_open(url: str, blocked: bool) -> None
 
 
 def test_the_start_page_is_known() -> None:
-    known = guards(external(target_start_path="/signin"), "")[1]
+    known = guards(external(target_start_path="/signin"), "")[2]
     assert {"/", "/signin"} <= known.known  # type: ignore[attr-defined]
 
 

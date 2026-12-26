@@ -74,6 +74,19 @@ def _outcome(error: str | None, status: str = "failed") -> TestOutcome:
             "timeout",
         ),
         ("Test timeout of 30000ms exceeded.", "failed", "timeout"),
+        # the limit of one action: the test then fails, it does not time out
+        (
+            "TimeoutError: locator.click: Timeout 10000ms exceeded.\nCall log:\n"
+            "  - waiting for getByRole('button')\n    - locator resolved to <button disabled>",
+            "failed",
+            "timeout",
+        ),
+        (
+            "TimeoutError: locator.click: Timeout 10000ms exceeded.\nCall log:\n"
+            "  - waiting for getByRole('button', { name: 'Add Coffee Mug to cart' })",
+            "failed",
+            "element_missing",
+        ),
         (None, "timedOut", "timeout"),
         # strict mode: the locator matched TWO elements, it is not missing
         (

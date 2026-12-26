@@ -31,6 +31,7 @@ from ai_qe_core.prompts import RenderedPrompt
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
+from ollama import ResponseError
 
 from agentic_qa.agents.automation import scenario_lines
 from agentic_qa.agents.execution import RepoRunner
@@ -158,7 +159,11 @@ def pick_with_model(
     messages: list[BaseMessage] = [system, HumanMessage(message)]
     usage: list[ModelUsage] = []
     for _ in (1, 2):
-        out = cast(dict[str, Any], structured.invoke(messages))
+        try:
+            out = cast(dict[str, Any], structured.invoke(messages))
+        except ResponseError:  # Ollama stopped the answer: no repair, the run goes on
+            messages.append(HumanMessage("Your last answer was cut off. Answer again, shorter."))
+            continue
         usage.append(
             usage_from(cast(AIMessage, out["raw"]), node=NODE, prompt_version=prompt.version_id)
         )

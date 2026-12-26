@@ -18,6 +18,12 @@ x-server-env: &server-env
   SERVER_WEB_ORIGIN: http://localhost:8080
   SERVER_LLM_PROVIDER: ${SERVER_LLM_PROVIDER:-ollama}
   SERVER_CHAT_MODEL: ${SERVER_CHAT_MODEL:-qwen2.5:14b-instruct}
+  SERVER_WRITE_LLM_PROVIDER: ${SERVER_WRITE_LLM_PROVIDER:-}  # the model that writes the tests: both, or
+  SERVER_WRITE_CHAT_MODEL: ${SERVER_WRITE_CHAT_MODEL:-}  # empty: the one above; needs provider ollama above
+  SERVER_FLAT_TESTS: ${SERVER_FLAT_TESTS:-false}  # true: write a flat test, code makes its page objects
+  SERVER_RUN_TIMEOUT_S: ${SERVER_RUN_TIMEOUT_S:-}  # empty: 3 hours with ollama, else 1 hour
+  SERVER_DEFAULT_SCENARIOS: ${SERVER_DEFAULT_SCENARIOS:-}  # test cases of a run that does not say, 1-20; empty: 4
+  SERVER_MAX_SCENARIOS: ${SERVER_MAX_SCENARIOS:-}  # the most a run may ask for, 1-20; empty: 20
   SERVER_PRICE_INPUT_PER_MTOK: ${SERVER_PRICE_INPUT_PER_MTOK:-0}
   SERVER_PRICE_OUTPUT_PER_MTOK: ${SERVER_PRICE_OUTPUT_PER_MTOK:-0}
   SERVER_REQUIRE_DOMAIN_PROOF: ${SERVER_REQUIRE_DOMAIN_PROOF:-true}

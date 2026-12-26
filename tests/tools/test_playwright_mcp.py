@@ -5,6 +5,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.tools import BaseTool, StructuredTool
@@ -24,6 +25,8 @@ from agentic_qa.tools.playwright_mcp import (
     OriginGuard,
     PlaywrightToolsError,
     SecretFiller,
+    WholeSnapshots,
+    guards,
     is_allowed_url,
     link_urls,
     page_urls,
@@ -429,7 +432,7 @@ def test_plan_paths_finds_paths_and_same_origin_urls_only() -> None:
     assert plan_paths(text, TARGET) == {"/orders", "/cart", "/checkout"}
 
 
-@pytest.mark.parametrize(("ollama", "first"), [(True, "OneAtATime"), (False, "OriginGuard")])
+@pytest.mark.parametrize(("ollama", "first"), [(True, "OneAtATime"), (False, "WholeSnapshots")])
 async def test_one_at_a_time_is_added_for_ollama_only(
     monkeypatch: pytest.MonkeyPatch, ollama: bool, first: str
 ) -> None:
@@ -463,3 +466,33 @@ async def test_the_password_is_hidden_in_playwrights_code_too() -> None:
     assert isinstance(result, CallToolResult) and isinstance(result.content[0], TextContent)
     expected = f"fill('{PASSWORD_PLACEHOLDER}'); value: {PASSWORD_PLACEHOLDER}"
     assert result.content[0].text == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "sent"),
+    [
+        ({"target": "body", "boxes": False, "depth": 3, "filename": ""}, {"boxes": False}),
+        ({"filename": "../../pyproject.toml"}, {}),  # never saved, whatever the name
+        ({"target": "f3e12", "depth": 5}, {"target": "f3e12"}),
+        ({"target": None}, {}),
+        ({}, {}),
+    ],
+)
+async def test_a_snapshot_is_of_the_whole_page_or_of_a_ref(
+    args: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    handler = AsyncMock(return_value=_page(f"{TARGET}/cart"))
+    await WholeSnapshots()(_request("browser_snapshot", args), handler)
+    assert handler.await_args is not None and handler.await_args.args[0].args == sent
+
+
+async def test_other_tools_keep_their_arguments_for_the_guard_to_refuse() -> None:
+    args = {"target": "body", "filename": "x"}
+    handler = AsyncMock(return_value=_result("ok"))
+    await WholeSnapshots()(_request("browser_click", args), handler)
+    assert handler.await_args is not None and handler.await_args.args[0].args == args
+
+
+def test_snapshots_are_made_whole_before_the_guard_sees_them(sandbox_settings: Settings) -> None:
+    first, second, *_ = guards(sandbox_settings, "")
+    assert isinstance(first, WholeSnapshots) and isinstance(second, OriginGuard)

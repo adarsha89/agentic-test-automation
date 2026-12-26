@@ -3,6 +3,7 @@
 rewritten as the comment says, at most MAX_FAILURE_CHANGES times, apart from the change
 requests of "Review the tests". The rewritten tests are reviewed and run again."""
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -20,10 +21,17 @@ from agentic_qa.graph import (
 )
 from agentic_qa.state import (
     MAX_FAILURE_CHANGES,
+    ApprovalDecision,
     ExecutionResult,
     FailureCategory,
     FailureDiagnosis,
+    GeneratedScript,
+    NodeEvent,
+    RepoChanges,
+    RepoFileChange,
+    Scenario,
     TestOutcome,
+    TestPlan,
     WorkflowState,
 )
 
@@ -36,11 +44,17 @@ def _change(comment: str) -> dict[str, Any]:
     return {"approved": False, "change_requested": True, "reviewer": "qa", "comment": comment}
 
 
-def _graph(statuses: list[Status], category: FailureCategory = "product_bug") -> Workflow:
+HEAL = {"approved": False, "try_healing": True, "reviewer": "qa"}
+GO_ON = {"approved": False, "reviewer": "qa"}
+
+
+def _graph(
+    statuses: list[Status], category: FailureCategory = "product_bug", max_heal_rounds: int = 0
+) -> Workflow:
     return build_graph(
         stub_nodes(statuses=statuses, category=category),
         checkpointer=make_checkpointer(),
-        max_heal_rounds=0,
+        max_heal_rounds=max_heal_rounds,
         max_clarification_rounds=0,
     )
 
@@ -68,7 +82,8 @@ def test_a_failed_run_is_reviewed_and_can_go_on() -> None:
     assert (question["run_number"], question["passed"], question["total"]) == (1, 0, 1)
     [failure] = question["failures"]
     assert failure["diagnosis"] == "product_bug" and failure["root_cause"]
-    out = _answer(graph, APPROVE)  # continue
+    assert question["healable"] == [] and question["to_repository"] is False
+    out = _answer(graph, APPROVE)
     assert not out.interrupts
     nodes = [e.node for e in out.value.events]
     assert nodes[-2:] == ["review_failures", "evaluation"]
@@ -102,14 +117,16 @@ def test_the_tests_are_sent_back_at_most_twice_after_failed_runs() -> None:
     assert out.interrupts[0].value["changes_left"] == 1
     assert out.interrupts[0].value["run_number"] == 2
     out = _answer(graph, _change("wait for the cart to load"))
-    out = _answer(graph, APPROVE)  # run 3 fails: none left, so no question: the run goes on
+    out = _answer(graph, APPROVE)  # run 3 fails: no change request left, but still a decision
+    assert _kind(out) == "review_failures" and out.interrupts[0].value["changes_left"] == 0
+    out = _answer(graph, _change("once more"))  # a stale page: not offered, never an approval
     assert not out.interrupts
     final = out.value
     assert len(final.failure_change_requests) == 2
     assert final.script_change_requests == final.failure_change_requests
-    # asked twice; the third time there is nothing to ask (no event): the run goes on
-    assert [e.node for e in final.events].count("review_failures") == 2
-    assert final.events[-1].node == "evaluation" and final.failure_review is None
+    assert [e.node for e in final.events].count("review_failures") == 3
+    assert final.events[-1].node == "evaluation"
+    assert final.failure_review is not None and not final.failure_review.approved
 
 
 def test_a_change_request_after_tests_review_is_counted_apart() -> None:
@@ -174,6 +191,67 @@ def test_only_a_change_request_goes_back_to_the_writer() -> None:
     assert after_failure_review(state(failure_review=_change("x"))) == "automation"
 
 
+# ---- D117: a person decides whether to repair; approved tests may fail ------------------
+
+
+def test_nothing_is_repaired_before_the_reviewer_asks_for_it() -> None:
+    graph = _graph(["failed", "passed"], "ui_drift", max_heal_rounds=1)
+    _start(graph)
+    out = _answer(graph, APPROVE)
+    assert _kind(out) == "review_failures" and out.interrupts[0].value["healable"]
+    assert "self_healing" not in [e.node for e in out.value.events]
+    out = _answer(graph, HEAL)
+    assert _kind(out) == "approve_heal"
+    out = _answer(graph, APPROVE)  # repaired: run 2 passes
+    assert not out.interrupts and out.value.execution is not None
+    assert out.value.execution.run_number == 2 and not out.value.execution.failed
+
+
+def test_a_repair_that_is_rejected_or_not_offered_never_approves_the_tests() -> None:
+    from agentic_qa.integrations.git import failures_accepted
+
+    graph = _graph(["failed"], "ui_drift", max_heal_rounds=1)
+    _start(graph)
+    _answer(graph, APPROVE)
+    _answer(graph, HEAL)
+    out = _answer(graph, GO_ON)  # the repair is rejected: the reviewer decides again
+    assert _kind(out) == "review_failures"
+    question = out.interrupts[0].value
+    assert question["healable"] == [] and question["repair_tried"] is True
+    assert question["changes_left"] == 2
+    out = _answer(graph, HEAL)  # a stale page: no round is left
+    assert not out.interrupts and not failures_accepted(out.value)
+
+
+def test_approved_failing_tests_may_go_to_the_repository() -> None:
+    from agentic_qa.integrations.git import (
+        asks_about_failing_tests,
+        commit_draft,
+        failures_accepted,
+        marked_scripts,
+        should_commit,
+    )
+
+    graph = _graph(["failed"])
+    _start(graph)
+    _answer(graph, APPROVE)
+    red = graph.get_state(CONFIG).values
+    assert not should_commit(WorkflowState.model_validate(red))  # not approved yet
+    final = _answer(graph, APPROVE).value
+    assert failures_accepted(final) and should_commit(final)
+    assert not asks_about_failing_tests(final)
+    assert marked_scripts(final) == [(s.path, s.code) for s in final.scripts]  # stays red
+    draft = commit_draft(final.model_copy(update={"run_id": "0" * 32}))
+    assert draft is not None and "A reviewer approved them as they are" in draft.message
+    assert "Failing tests: " in draft.message and "0 of 1 passed" in draft.message
+
+
+@pytest.mark.parametrize("extra", [{"approved": True}, {"change_requested": True, "comment": "x"}])
+def test_trying_a_repair_is_no_other_answer(extra: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ApprovalDecision.model_validate({**HEAL, **extra})
+
+
 # ---- the terminal and the policy ---------------------------------------------------------
 
 QUESTION = {
@@ -183,33 +261,49 @@ QUESTION = {
     "passed": 1,
     "total": 2,
     "failures": [{"test_id": "SC-2"}],
+    "healable": [],
     "changes_left": 2,
     "change_requests": [],
 }
 
 
-def test_the_terminal_goes_on_or_sends_the_tests_back(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("typed", "extra", "answer"),
+    [
+        (["y"], {}, APPROVE),
+        (["  "], {}, GO_ON),  # nothing typed never approves failing tests
+        (["use the badge"], {}, _change("use the badge")),
+        (["h"], {"healable": ["SC-2"]}, HEAL),
+        (["h", ""], {}, GO_ON),  # no repair on offer: asked again
+        (["use the badge", "y"], {"changes_left": 0}, APPROVE),  # none left: asked again
+    ],
+)
+def test_the_terminal_asks_what_to_do_about_the_failures(
+    monkeypatch: pytest.MonkeyPatch, typed: list[str], extra: dict[str, Any], answer: dict[str, Any]
+) -> None:
     from agentic_qa.cli import ask_human
 
-    monkeypatch.setattr("builtins.input", lambda _: "  ")
-    assert ask_human(QUESTION, "qa") == APPROVE
-    monkeypatch.setattr("builtins.input", lambda _: "use the badge")
-    assert ask_human(QUESTION, "qa") == _change("use the badge")
+    answers = iter(typed)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert ask_human({**QUESTION, **extra}, "qa") == answer
 
 
-def test_a_policy_always_goes_on(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("policy", ["scripts", "reject"])
+def test_a_policy_repairs_or_goes_on_but_never_approves_failing_tests(policy: Any) -> None:
     from agentic_qa.cli import decide
 
-    assert decide(QUESTION, "qa", "reject")["approved"] is True
-    assert "review_failures: approved" in capsys.readouterr().out
+    assert decide(QUESTION, "qa", policy)["approved"] is False
+    answer = decide({**QUESTION, "healable": ["SC-2"]}, "qa", policy)
+    assert answer["try_healing"] is True and answer["approved"] is False
 
 
 def test_the_approval_text_says_what_follows() -> None:
     from agentic_qa.approvals import describe_approval
 
     text = describe_approval(QUESTION)
-    assert "keep run 1 as it is (1/2 passed; failed: SC-2)" in text.approve
-    assert "a red run never goes to the repository" in text.approve
+    assert "accept run 1 as it is (1/2 passed; failed: SC-2)" in text.approve
+    assert "go on to the repository steps" in text.approve
+    assert "stay out of the repository" in text.reject
 
 
 def test_the_error_summary_names_what_was_checked_and_why_it_failed() -> None:
@@ -228,3 +322,94 @@ def test_the_error_summary_names_what_was_checked_and_why_it_failed() -> None:
         "2 elements"
     )
     assert error_summary(None) == ""
+
+
+def test_a_rerun_never_sends_its_tests_back() -> None:
+    """2026-12-24: it has the earlier run's plan but only the stub Automation Agent, which
+    replaced the test with a placeholder. Also when a stale page still offers it."""
+    plan = TestPlan(
+        story_id="KAN-1",
+        scenarios=(
+            Scenario(
+                id="SC-1",
+                title="Log in",
+                kind="positive",
+                criterion_ids=("AC-1",),
+                steps=("log in",),
+                expected=("Products",),
+            ),
+        ),
+    )
+    script = GeneratedScript(path="sc-1.spec.ts", scenario_ids=("SC-1",), code="// the test")
+    start = WorkflowState(
+        run_id="run-1", story_id="KAN-1", story="x", entry="execution", plan=plan, scripts=(script,)
+    )
+    for answer in (APPROVE, _change("use demoPassword")):
+        graph = build_graph(
+            stub_nodes(statuses=["failed"]),
+            checkpointer=make_checkpointer(),
+            max_heal_rounds=0,
+            max_clarification_rounds=0,
+            entry="execution",
+        )
+        out = graph.invoke(start, CONFIG, version="v2")
+        question = out.interrupts[0].value
+        assert question["changes_left"] == 0 and question["rerun"] is True
+        out = _answer(graph, answer)
+        if out.interrupts:  # the failed run is reviewed, but offers no change either
+            assert _kind(out) == "review_failures"
+            assert out.interrupts[0].value["changes_left"] == 0
+            out = _answer(graph, _change("use demoPassword"))
+        assert not out.interrupts
+        assert out.value.scripts == (script,)
+        nodes = [e.node for e in out.value.events]
+        assert "automation" not in nodes
+        assert ("execution" in nodes) is (answer is APPROVE)
+
+
+def test_approved_failing_tests_reach_the_draft_pull_request() -> None:
+    """The whole way: red run, approved, rewritten for the repository, draft pull request, its
+    review; the review names the failing tests."""
+    from agentic_qa.integrations.git import should_commit
+
+    changes = RepoChanges(
+        repo_commit="c" * 40,
+        branch="agentic-qa/kan-1-00000000",
+        files=(
+            RepoFileChange(
+                path="tests/a.spec.ts",
+                action="create",
+                content="x",
+                sha256="0" * 64,
+                added=1,
+                removed=0,
+            ),
+        ),
+        diff="+x",
+    )
+
+    def repo_write(state: WorkflowState) -> dict[str, Any]:
+        written = {"repo_changes": changes} if should_commit(state) else {}
+        return {**written, "events": [NodeEvent(node="repo_write")]}
+
+    def open_pull_request(_: WorkflowState) -> dict[str, Any]:
+        return {"events": [NodeEvent(node="open_pull_request")]}
+
+    for answer, opened in ((APPROVE, True), (GO_ON, False)):
+        graph = build_graph(
+            dataclasses.replace(
+                stub_nodes(statuses=["failed"], category="product_bug"),
+                repo_write=repo_write,
+                open_pull_request=open_pull_request,
+            ),
+            checkpointer=make_checkpointer(),
+            max_heal_rounds=1,
+            max_clarification_rounds=0,
+        )
+        _start(graph)
+        _answer(graph, APPROVE)
+        out = _answer(graph, answer)
+        assert ("open_pull_request" in [e.node for e in out.value.events]) is opened
+        if opened:
+            assert _kind(out) == "approve_repo_changes"
+            assert len(out.interrupts[0].value["failing_tests"]) == 1

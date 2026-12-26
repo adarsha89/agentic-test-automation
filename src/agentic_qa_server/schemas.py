@@ -17,6 +17,7 @@ from pydantic import (
 from agentic_qa.engine.config import origin
 from agentic_qa.integrations.jira import ISSUE_KEY
 from agentic_qa.integrations.sources import MAX_SOURCES
+from agentic_qa.state import MAX_PLAN_SCENARIOS
 
 Role = Literal["viewer", "tester", "reviewer", "admin"]
 RANK: dict[str, int] = {"viewer": 0, "tester": 1, "reviewer": 2, "admin": 3}
@@ -166,9 +167,13 @@ class NewRun(Model):
     uploads: tuple[uuid.UUID, ...] = ()
     jira: str | None = None
     confluence: tuple[Annotated[str, StringConstraints(max_length=500)], ...] = ()
+    # which part of the story to test, in the customer's words; "": every criterion
+    focus: str = Field(default="", max_length=500)
     use_repository: bool = False
     open_pull_request: bool = False
     file_bugs: bool = False
+    # most test cases of this run; None: SERVER_DEFAULT_SCENARIOS (4)
+    max_scenarios: int | None = Field(default=None, ge=1, le=MAX_PLAN_SCENARIOS)
     # rerun / repo_tests
     source_run: uuid.UUID | None = None
     tests: tuple[Annotated[str, StringConstraints(min_length=1, max_length=200)], ...] = Field(
@@ -193,6 +198,8 @@ class NewRun(Model):
             raise ValueError(f"give 1 to {MAX_SOURCES} story sources")
         if self.mode != "create" and count:
             raise ValueError("story sources belong to a run that creates tests")
+        if self.mode != "create" and self.focus.strip():
+            raise ValueError("what to cover belongs to a run that creates tests")
         if self.mode == "rerun" and self.source_run is None:
             raise ValueError("choose the run whose tests to run again")
         if self.open_pull_request and not (self.use_repository or self.mode == "repo_tests"):
@@ -227,6 +234,8 @@ class Decision(Model):
     # "Review the tests" / "Review the failed run": send the tests back to be rewritten as
     # the comment asks
     request_changes: bool = False
+    # "Review the failed run": look for a repair, then ask again
+    try_healing: bool = False
     # "Review the tests": file these bugs now (one per mismatch shown), then review again
     file_bugs: list[BugText] = Field(default_factory=list, max_length=20)
 
