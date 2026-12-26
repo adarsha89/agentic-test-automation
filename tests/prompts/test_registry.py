@@ -559,7 +559,8 @@ def test_write_prompts_include_scenario_data_and_supported_pom_actions(name: str
     text = _flat(spec.template)
     assert "<test_cases> (when given)" in text
     assert "<locators> (when given)" in text
-    assert "Supported page-object action steps are click, fill, check, uncheck, select_option and press" in text
+    actions = "click, fill, check, uncheck, select_option and press"
+    assert f"Supported page-object action steps are {actions}" in text
     assert all(i in _flat(spec.template) for i in spec.instructions)
 
 

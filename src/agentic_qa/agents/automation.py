@@ -87,6 +87,7 @@ from agentic_qa.state import (
     NOT_A_ROLE,
     AutomationDraft,
     AutomationTestCase,
+    DroppedTest,
     ExpectationMismatch,
     GeneratedPage,
     GeneratedScript,
@@ -524,6 +525,37 @@ def reported_mismatches(
 
 
 MAX_PREVIOUS_TEST_CHARS = 30_000  # the tests a reviewer sent back, all files together
+
+
+_TRIES = re.compile(r"^no gated script for \S+ after (\d+) answers \(gate: [^)]*\): ")
+
+
+def dropped_tests(plan: TestPlan, why: Mapping[str, str]) -> tuple[DroppedTest, ...]:
+    """scenario id -> error, in the plan's order and as a reviewer reads it: without the name
+    of the folder that keeps the refused answers."""
+    return tuple(
+        DroppedTest(
+            scenario_id=s.id,
+            title=s.title,
+            reason=" ".join(
+                _TRIES.sub(r"after \1 tries: ", why[s.id].split(" (sent and answered: ")[0]).split()
+            )[:300],
+        )
+        for s in plan.scenarios
+        if s.id in why
+    )
+
+
+def explored_plan(state: WorkflowState, plan: TestPlan) -> TestPlan:
+    """The plan without the scenarios that could not be explored: a test written from the plan
+    alone would be a guess."""
+    out = {d.scenario_id for d in state.dropped_tests if d.stage == "explore"}
+    left = tuple(s for s in plan.scenarios if s.id not in out)
+    return plan.model_copy(update={"scenarios": left}) if out else plan
+
+
+def not_explored(state: WorkflowState) -> tuple[DroppedTest, ...]:
+    return tuple(d for d in state.dropped_tests if d.stage == "explore")
 
 
 def change_request_message(
@@ -1377,6 +1409,7 @@ def make_automation_node(
                 refused = ""  # why the last repair was not used, as the model reads it
                 answered: dict[str, str] = {}  # its code, before eslint fixed anything in it
                 dropped: list[str] = []
+                drop_error = ""
                 # Repair rounds: only the specs that failed go back; the rest stay frozen. A
                 # repair may bring page objects that were missing.
                 while (
@@ -1439,6 +1472,7 @@ def make_automation_node(
                         dropped = sorted(
                             s.scenario_ids[0] for s in scripts if s.path in failing_paths
                         )
+                        drop_error = error
                         log.warning(
                             "%s: dropping %s, still failing the gate after %d repair rounds: %s",
                             plan.story_id,
@@ -1487,6 +1521,10 @@ def make_automation_node(
                         "scripts": tuple(scripts),
                         "pages": tuple(page_objects),
                         "expectation_mismatches": mismatches,
+                        "dropped_tests": (
+                            *not_explored(state),
+                            *dropped_tests(plan, dict.fromkeys(dropped, drop_error)),
+                        ),
                         "tool_calls": calls,
                         "usage": usage,
                         "events": [NodeEvent(node="automation", detail=detail)],
@@ -1529,7 +1567,7 @@ def make_automation_node(
         if plan is None:
             raise AutomationAgentError("automation ran without a test plan")
         if not write_tools or explored_before:  # nothing here uses a browser
-            return await run(state, plan, None)
+            return await run(state, explored_plan(state, plan), None)
         # One browser from exploring to the last write attempt. An error leaving this block
         # would be wrapped by the MCP client's task group in an ExceptionGroup, which the CLI
         # can't turn into exit 5: it is raised again, as it was, once the browser is closed.

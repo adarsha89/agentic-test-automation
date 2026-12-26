@@ -354,6 +354,25 @@ test('approve_scripts: actions the test case leaves out are shown', () => {
   expect(within(note).getByRole('listitem').textContent).toBe('SC-2: "Add Coffee Mug to cart" was used before "Checkout"');
 });
 
+test('approve_scripts: planned tests that could not be written are shown', () => {
+  const question = {
+    kind: 'approve_scripts', scripts: [], pages: [], files: [], changes_left: 2,
+    dropped_tests: [
+      { scenario_id: 'SC-3', title: 'First Name', stage: 'explore' as const, reason: 'Step 2 was not seen' },
+      { scenario_id: 'SC-2', title: 'Cancel', stage: 'write' as const, reason: 'after 5 tries: no check' },
+    ],
+  };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  const note = screen.getByRole('note');
+  expect(note.textContent).toContain('Some planned tests are missing.');
+  expect(note.textContent).toContain('those that could not be written are tried again');
+  expect(note.textContent).toContain('Those that could not be explored need a new run');
+  expect(within(note).getAllByRole('listitem').map((i) => i.textContent)).toEqual([
+    'SC-3: First NameCould not be explored in your app: Step 2 was not seen',
+    'SC-2: CancelCould not be written: after 5 tries: no check',
+  ]);
+});
+
 test('approve_scripts: checks that exploring did not confirm are shown', () => {
   const question = {
     kind: 'approve_scripts', scripts: [], pages: [], files: [], changes_left: 0,

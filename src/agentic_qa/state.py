@@ -457,6 +457,17 @@ class ExpectationMismatch(Artifact):
     observed: str = Field(min_length=1, max_length=300)
 
 
+class DroppedTest(Artifact):
+    """A planned test that is not there, shown at "Review the tests": it could not be explored
+    (at least `min_explored_test_cases` were, D123) or could not be written (at least
+    `min_gated_fraction` of the explored ones were, D122)."""
+
+    scenario_id: ScenarioId
+    stage: Literal["explore", "write"] = "write"
+    title: str = ""
+    reason: str = Field(default="", max_length=300)
+
+
 class MismatchBug(Artifact):
     """A bug the reviewer wrote at "Review the tests" for the ExpectationMismatches of one
     cause (2026-12-18): their own words, edited in the dialog and approved there. Filed in
@@ -1437,6 +1448,8 @@ class WorkflowState(BaseModel):
     failure_review: ApprovalDecision | None = None
     # pages that contradicted a value the plan expects, as the writer reported them
     expectation_mismatches: tuple[ExpectationMismatch, ...] = ()
+    # planned tests that are not there; each writing replaces its own, those not explored stay
+    dropped_tests: tuple[DroppedTest, ...] = ()
     execution: ExecutionResult | None = None
     diagnoses: tuple[FailureDiagnosis, ...] = ()
     patches: tuple[HealingPatch, ...] = ()
@@ -1477,6 +1490,7 @@ class WorkflowState(BaseModel):
 STATE_TYPES: tuple[type[BaseModel], ...] = (
     WorkflowState,
     ExpectationMismatch,
+    DroppedTest,
     MismatchBug,
     StorySource,
     AcceptanceCriterion,

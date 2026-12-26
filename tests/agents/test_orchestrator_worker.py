@@ -123,6 +123,62 @@ async def test_the_node_leaves_test_cases_locators_and_pages(sandbox_settings: S
     )
 
 
+def _explores(monkeypatch: pytest.MonkeyPatch, *fails: str) -> None:
+    async def fake(_m: Any, _t: Any, _p: Any, scenario: Scenario, *_: Any, **__: Any) -> Any:
+        found = explored(scenario)
+        if scenario.id in fails:  # drafted, but not every step was seen in the app
+            found = replace(found, coverage_problems=("Step 2: Type the username",))
+        return found
+
+    monkeypatch.setattr("agentic_qa.agents.orchestrator_worker.explore_scenario", fake)
+
+
+async def test_one_explored_test_case_is_enough(
+    sandbox_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _explores(monkeypatch, "SC-1")
+    node = make_explore_scenarios_node(
+        fake_model(), EXPLORE, settings=sandbox_settings, tools_factory=TwoPages()
+    )
+    update = await node(STATE)
+    assert [c.scenario_id for c in update["test_cases"]] == ["SC-2"]
+    (missing,) = update["dropped_tests"]
+    assert (missing.scenario_id, missing.stage) == ("SC-1", "explore")
+    assert missing.reason == "Step 2: Type the username"
+    assert "test_cases=1 " in update["events"][0].detail
+    assert " dropped=SC-1" in update["events"][0].detail
+
+
+@pytest.mark.parametrize(
+    ("fails", "least"), [(("SC-1", "SC-2"), 1), (("SC-1",), 2), (("SC-1",), 9)]
+)
+async def test_too_few_explored_test_cases_end_the_run(
+    sandbox_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: tuple[str, ...],
+    least: int,
+) -> None:
+    _explores(monkeypatch, *fails)
+    settings = sandbox_settings.model_copy(update={"min_explored_test_cases": least})
+    node = make_explore_scenarios_node(
+        fake_model(), EXPLORE, settings=settings, tools_factory=TwoPages()
+    )
+    with pytest.raises(AutomationAgentError, match="could not prove .*SC-1: Step 2"):
+        await node(STATE)
+
+
+async def test_a_plan_smaller_than_the_minimum_needs_all_of_its_own(
+    sandbox_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _explores(monkeypatch)
+    settings = sandbox_settings.model_copy(update={"min_explored_test_cases": 9})
+    node = make_explore_scenarios_node(
+        fake_model(), EXPLORE, settings=settings, tools_factory=TwoPages()
+    )
+    update = await node(STATE)
+    assert len(update["test_cases"]) == 2 and update["dropped_tests"] == ()
+
+
 async def test_no_page_at_all_ends_the_run(sandbox_settings: Settings) -> None:
     node = make_explore_scenarios_node(
         fake_model(*[final_turn("")] * 8),

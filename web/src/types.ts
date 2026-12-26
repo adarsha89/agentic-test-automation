@@ -149,6 +149,8 @@ export type Question = {
   unproven_checks?: { scenario_id: string; steps: string[] }[];
   // approve_scripts: what exploring did in the app on the way and the test case does not say
   left_out?: { scenario_id: string; steps: string[] }[];
+  // approve_scripts: planned tests that could not be explored or written, and why
+  dropped_tests?: { scenario_id: string; title: string; stage: 'explore' | 'write'; reason: string }[];
   // approve_change_plan / approve_scripts: criteria that "What to cover" left out
   not_covered?: string[];
   // approve_scripts: the bugs filed for the mismatches from this screen, and Jira's answer if filing failed

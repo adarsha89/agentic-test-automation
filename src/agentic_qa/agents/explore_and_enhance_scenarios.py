@@ -810,7 +810,9 @@ def build_scenario_graph(
             signature = (first.number, first.step, first.reason)
             log.info("coverage gate re-explores %s", first.describe())
             before_verified = sum(len(names) for names in pages.verified_locators.values())
-            before_pages = {_page for snapshot in pages.snapshots if (_page := snapshot_path(snapshot))}
+            before_pages = {
+                _page for snapshot in pages.snapshots if (_page := snapshot_path(snapshot))
+            }
             updated: dict[str, Any] = {}
             try:
                 async for value in agent.astream(
@@ -857,7 +859,9 @@ def build_scenario_graph(
             if not remaining:
                 return case, history, [], [gap.describe() for gap in found]
             after_verified = sum(len(names) for names in pages.verified_locators.values())
-            after_pages = {_page for snapshot in pages.snapshots if (_page := snapshot_path(snapshot))}
+            after_pages = {
+                _page for snapshot in pages.snapshots if (_page := snapshot_path(snapshot))
+            }
             progressed = (
                 len(remaining) < len(gaps)
                 or after_verified > before_verified

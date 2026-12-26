@@ -401,6 +401,30 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
               {q.bug_error && <p role="alert">The bugs were not filed. Jira answered: {q.bug_error}</p>}
             </div>
           )}
+          {(q.dropped_tests?.length ?? 0) > 0 && (
+            <div className="problem" role="note">
+              <p>
+                <strong>Some planned tests are missing.</strong> They are not in this run or in
+                the pull request.
+                {(q.changes_left ?? 0) > 0 && q.dropped_tests!.some((d) => d.stage === 'write')
+                  && ' If you request changes, those that could not be written are tried again.'}
+                {q.dropped_tests!.some((d) => d.stage === 'explore')
+                  && ' Those that could not be explored need a new run.'}
+              </p>
+              <ul>
+                {q.dropped_tests!.map((d) => (
+                  <li key={d.scenario_id}>
+                    {d.scenario_id}: {d.title}
+                    <br />
+                    <small>
+                      {d.stage === 'explore' ? 'Could not be explored in your app' : 'Could not be written'}
+                      {d.reason && `: ${d.reason}`}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {(q.step_problems?.length ?? 0) > 0 && (
             <div className="problem" role="note">
               <p>

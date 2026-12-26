@@ -480,6 +480,8 @@ async def test_a_spec_still_failing_is_dropped_when_enough_passed(
     assert gate.seen[-1][1] == ["sc-1.spec.ts"]  # the gate passed without it
     detail = update["events"][0].detail
     assert detail.endswith("repairs=1 dropped=SC-2 gate=eslint,repair,eslint,passed")
+    (missing,) = update["dropped_tests"]  # the reviewer is told
+    assert missing.scenario_id == "SC-2" and missing.title and missing.reason
 
 
 class Temperatures(ToolCallingFake):
@@ -516,7 +518,8 @@ async def test_twice_the_same_code_goes_on_to_a_warmer_attempt(sandbox_settings:
     turns = [*_explore_turns(), script_call(_shop11_draft()), repair_call(SAME), repair_call(SAME)]
     model = Temperatures(messages=iter([*turns, script_call(DRAFT)]), used=[])
     gate = ScriptedGate(_unused(), PASSED)  # max_repair_rounds is 3: the third is not used
-    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+    settings = sandbox_settings.model_copy(update={"min_gated_fraction": 0.75})  # 1 of 2: too few
+    update = await _node(model, settings, gate, FakeBrowser())(STATE)
 
     assert update["events"][0].detail.startswith("attempt=2 ")
     assert model.used[-3:] == [None, 0.4, 0.4]

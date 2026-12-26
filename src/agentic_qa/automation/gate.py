@@ -229,7 +229,8 @@ def pom_problems(
                 found.append(
                     GateProblem(
                         script.path,
-                        f"page-object fixture {fixture!r} is used but missing from the test callback",
+                        f"page-object fixture {fixture!r} is used but missing from the "
+                        "test callback",
                         line,
                         "pom-fixture",
                     )

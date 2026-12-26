@@ -6,7 +6,11 @@ from typing import Any
 import pytest
 
 import agentic_qa.agents.write_orchestrator_worker as module
-from agentic_qa.agents.automation import AutomationAgentError, change_plan_limits
+from agentic_qa.agents.automation import (
+    AutomationAgentError,
+    change_plan_limits,
+    dropped_tests,
+)
 from agentic_qa.agents.write_orchestrator_worker import (
     make_write_scenarios_node,
     plan_for,
@@ -21,6 +25,7 @@ from agentic_qa.state import (
     AutomationTestCase,
     ChangeItem,
     ChangePlan,
+    DroppedTest,
     GeneratedScript,
     ModelUsage,
     NodeEvent,
@@ -254,18 +259,47 @@ async def test_folders_of_an_earlier_start_are_emptied(
 async def test_a_failed_test_is_dropped_when_enough_are_left(
     sandbox_settings: Settings, folder: Path
 ) -> None:
-    settings = sandbox_settings.model_copy(update={"min_gated_fraction": 0.5})
+    assert sandbox_settings.min_gated_fraction == 0.5  # the default: 1 of 2 is enough
     writers = Writers(sandbox_settings, fails=("SC-1",))
-    node = make_write_scenarios_node(writers, settings=settings, gate=ScriptedGate(PASSED))
+    node = make_write_scenarios_node(writers, settings=sandbox_settings, gate=ScriptedGate(PASSED))
     update = await node(START)
     assert [s.path for s in update["scripts"]] == ["sc-2.spec.ts"]
     assert "dropped=SC-1" in update["events"][0].detail
+    (missing,) = update["dropped_tests"]  # the reviewer is told
+    assert missing.scenario_id == "SC-1" and missing.title and missing.reason
     assert len(update["usage"]) == 2  # what the failed one cost still counts
 
 
-async def test_too_few_tests_end_the_run(sandbox_settings: Settings, folder: Path) -> None:
-    writers = Writers(sandbox_settings, fails=("SC-1",))
+async def test_what_was_not_explored_is_not_written(
+    sandbox_settings: Settings, folder: Path
+) -> None:
+    out = DroppedTest(scenario_id="SC-1", stage="explore", title="t", reason="not seen")
+    old = DroppedTest(scenario_id="SC-2", title="t", reason="of the writing before this one")
+    state = START.model_copy(update={"test_cases": CASES[1:], "dropped_tests": (out, old)})
+    writers = Writers(sandbox_settings)
     node = make_write_scenarios_node(writers, settings=sandbox_settings, gate=ScriptedGate(PASSED))
+    update = await node(state)
+    assert writers.order == ["SC-2"]  # and one of one is all of them
+    assert update["dropped_tests"] == (out,)  # still named after a rewrite
+
+
+def test_why_a_test_is_missing_as_the_reviewer_reads_it() -> None:
+    assert START.plan is not None
+    error = (
+        "no gated script for SC-2 after 5 answers (gate: pages,checks): (checks) assert the\n"
+        "  expected result (sent and answered: /app/sandbox/work/x/_failed/x-sc-2)"
+    )
+    (missing,) = dropped_tests(START.plan, {"SC-2": error})
+    assert missing.reason == "after 5 tries: (checks) assert the expected result"
+    (long,) = dropped_tests(START.plan, {"SC-1": "x " * 900})
+    assert len(long.reason) == 300
+    assert dropped_tests(START.plan, {}) == ()
+
+
+async def test_too_few_tests_end_the_run(sandbox_settings: Settings, folder: Path) -> None:
+    settings = sandbox_settings.model_copy(update={"min_gated_fraction": 0.75})
+    writers = Writers(sandbox_settings, fails=("SC-1",))
+    node = make_write_scenarios_node(writers, settings=settings, gate=ScriptedGate(PASSED))
     with pytest.raises(AutomationAgentError, match="no gated scripts .*1 of 2 .*SC-1: ") as raised:
         await node(START)
     assert len(raised.value.usage) == 2

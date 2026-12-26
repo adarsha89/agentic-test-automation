@@ -30,6 +30,7 @@ from agentic_qa.state import (
     AutomationTestCase,
     ChangeItem,
     ChangePlan,
+    DroppedTest,
     ExecutionResult,
     FailureCategory,
     FailureDiagnosis,
@@ -779,6 +780,27 @@ def test_the_test_review_shows_where_the_app_contradicts_the_story() -> None:
     out = _graph(["passed"]).invoke(start, CONFIG, version="v2")
     assert out.interrupts[0].value["mismatches"] == [seen.model_dump()]
     assert _start(_graph(["passed"])).interrupts[0].value["mismatches"] == []
+
+
+def test_the_reviewer_sees_which_planned_tests_are_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def answer(payload: dict[str, Any], **_: Any) -> ApprovalDecision:
+        asked.append(payload)
+        return ApprovalDecision(approved=True, reviewer="qa")
+
+    monkeypatch.setattr("agentic_qa.graph.interrupt", answer)
+    missing = {
+        "scenario_id": "SC-2",
+        "stage": "write",
+        "title": "Cancel",
+        "reason": "after 5 tries: no check",
+    }
+    state = WorkflowState(
+        run_id="r", story_id="KAN-1", story="s", dropped_tests=(DroppedTest(**missing),)
+    )
+    approve_scripts(state)
+    assert asked[0]["dropped_tests"] == [missing]
 
 
 def test_the_reviewer_sees_which_test_case_skips_a_page(monkeypatch: pytest.MonkeyPatch) -> None:

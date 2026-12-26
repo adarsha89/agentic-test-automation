@@ -220,6 +220,8 @@ def approve_scripts(state: WorkflowState) -> Update:
             for c in state.test_cases
             if c.left_out
         ],
+        # planned tests that could not be written: the others go on without them
+        "dropped_tests": [d.model_dump() for d in state.dropped_tests],
         "not_covered": _not_covered(state),
         # the bugs filed for the mismatches from this screen, and Jira's answer when filing failed
         "filed_bugs": [

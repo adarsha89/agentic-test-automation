@@ -40,9 +40,12 @@ from agentic_qa.agents.automation import (
     MAX_LAST_ERROR_CHARS,
     AutomationAgentError,
     Gate,
+    dropped_tests,
+    explored_plan,
     fixed_codes,
     gate_error_text,
     latest_per_page,
+    not_explored,
     without_origin,
 )
 from agentic_qa.automation.exploration import copy_for_scenario, load_snapshots
@@ -186,8 +189,7 @@ def build_write_graph(
                 result = await add(state["suite"], written)
         except Exception as exc:  # defensive boundary around injected/third-party add handlers
             result = SuiteAddResult(stage="unknown", error=str(exc) or type(exc).__name__)
-        if result.ok:
-            assert written is not None and result.suite is not None
+        if result.ok and written is not None and result.suite is not None:
             return next_scenario(state) | {
                 "suite": result.suite,
                 "accepted": state["accepted"] | {scenario.id: written},
@@ -330,6 +332,7 @@ def make_write_scenarios_node(
         plan = state.plan
         if plan is None:
             raise AutomationAgentError("automation ran without a test plan")
+        plan = explored_plan(state, plan)
         folder = run_dir(settings, state.run_id)
         snapshots = load_snapshots(folder)
         if not snapshots:
@@ -490,6 +493,7 @@ def make_write_scenarios_node(
             "scripts": tuple(suite.scripts),
             "pages": tuple(suite.pages),
             "expectation_mismatches": tuple(mismatches),
+            "dropped_tests": (*not_explored(state), *dropped_tests(plan, dropped)),
             "tool_calls": calls,
             "usage": usage,
             "events": [NodeEvent(node="automation", detail=detail)],

@@ -160,6 +160,9 @@ class EngineConfig(BaseModel):
     # only when they can't disturb each other: they log in as the same test users, and
     # ShopFlow keeps the cart per user.
     explore_workers: int = Field(default=1, ge=1, le=4)
+    # The subgraph: test cases that must be explored for the run to go on. The others are left
+    # out and named at "Review the tests" (D123). A plan with fewer needs all of its own.
+    min_explored_test_cases: int = Field(default=1, ge=1)
     # The subgraph: model calls per scenario before the test case is written from what was seen
     # (one browser call each at most). 40 ended SHOP-15 at the third of its error messages
     max_scenario_model_calls: int = Field(default=80, ge=3, le=150)
@@ -178,7 +181,7 @@ class EngineConfig(BaseModel):
     max_write_tool_calls: int = Field(default=12, ge=0, le=40)
     max_write_model_calls: int = Field(default=10, ge=2, le=30)  # turns, the answer included
     max_repair_rounds: int = Field(default=3, ge=0, le=5)
-    min_gated_fraction: float = Field(default=0.75, ge=0.0, le=1.0)
+    min_gated_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
 
     # Execution Agent (Step 7, D32). The run's ShopFlow switches are set HERE, never by your
     # shell: Step 8 seeds bugs and Step 9 drifts the UI on purpose. ShopFlow rejects an

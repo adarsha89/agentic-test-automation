@@ -25,7 +25,12 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Send
 from pydantic import BaseModel
 
-from agentic_qa.agents.automation import AutomationAgentError, ToolsFactory, scenario_lines
+from agentic_qa.agents.automation import (
+    AutomationAgentError,
+    ToolsFactory,
+    dropped_tests,
+    scenario_lines,
+)
 from agentic_qa.agents.explore_and_enhance_scenarios import (
     AppMemory,
     ExploredScenario,
@@ -200,35 +205,42 @@ def make_explore_scenarios_node(
             for r in results
         }
         save_exploration(folder, shown, final["report"])
-        coverage_failures = []
+        # a test case is used only when every action of it was seen to work in the app
+        failures: dict[str, str] = {}
+        cases: list[AutomationTestCase] = []
         for result in results:
-            if result.explored.coverage_problems:
-                reason = "; ".join(result.explored.coverage_problems[:3])
-                coverage_failures.append(f"{result.scenario.id}: {reason}")
-            elif result.explored.test_case is None:
+            case, problems = result.explored.test_case, result.explored.coverage_problems
+            if problems:
+                failures[result.scenario.id] = "; ".join(problems[:3])
+            elif case is None:
                 reason = result.explored.error or "no drafted test case to check"
-                coverage_failures.append(f"{result.scenario.id}: no case to gate ({reason})")
-        if coverage_failures:
-            details = " | ".join(coverage_failures)
-            log.error("exploration coverage gate stopped the run: %s", details[:1000])
-            raise AutomationAgentError(
-                f"exploration coverage gate could not prove every test action or route: "
-                f"{details[:1500]}"
+                failures[result.scenario.id] = f"no case to gate ({reason})"
+            else:
+                cases.append(case)
+        if failures:
+            details = " | ".join(f"{i}: {why}" for i, why in failures.items())
+            if len(cases) < min(settings.min_explored_test_cases, len(results)):
+                log.error("exploration coverage gate stopped the run: %s", details[:1000])
+                raise AutomationAgentError(
+                    f"exploration coverage gate could not prove every test action or route: "
+                    f"{details[:1500]}"
+                )
+            log.warning(
+                "%d of %d test cases explored; left out: %s",
+                len(cases),
+                len(results),
+                details[:1000],
             )
-        cases: list[AutomationTestCase] = [
-            r.explored.test_case for r in results if r.explored.test_case is not None
-        ]
         skipping = [c.scenario_id for c in cases if c.step_problems]
         partly = [c.scenario_id for c in cases if c.not_reached]
         shorter = [c.scenario_id for c in cases if c.left_out]
         unproven = sum(len(c.unproven_checks) for c in cases)
-        missing = [r.scenario.id for r in results if r.explored.test_case is None]
         calls = [c for r in results for c in r.explored.calls]
         detail = (
             f"scenarios={len(results)} test_cases={len(cases)} snapshots={len(snapshots)} "
             f"locators={len(locator_lines(locators_file, snapshots=snapshots))} "
             f"tool_calls={len(calls)}"
-            + (f" not_drafted={','.join(missing)}" if missing else "")
+            + (f" dropped={','.join(failures)}" if failures else "")
             + (f" wrong_pages={','.join(skipping)}" if skipping else "")
             + (f" ended_early={','.join(partly)}" if partly else "")
             + (f" unconfirmed_checks={unproven}" if unproven else "")
@@ -236,6 +248,9 @@ def make_explore_scenarios_node(
         )
         return {
             "test_cases": tuple(cases),
+            "dropped_tests": tuple(
+                d.model_copy(update={"stage": "explore"}) for d in dropped_tests(plan, failures)
+            ),
             "tool_calls": calls,
             "usage": [u for r in results for u in r.explored.usage],
             "events": [NodeEvent(node="explore_scenarios", detail=detail)],
