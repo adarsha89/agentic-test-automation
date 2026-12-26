@@ -50,3 +50,6 @@ src/ai-knowledge-rag-app/chroma_db/
 deploy/local/.secrets.env
 deploy/local/server.env
 web/dist/
+
+# Temp App Exploration folder
+app_exploration/
