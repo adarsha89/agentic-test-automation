@@ -1,0 +1,6 @@
+#!/bin/sh
+# `uv run --project target_app --locked uvicorn ARGS…` -> the installed uvicorn, no network.
+while [ "$#" -gt 0 ] && [ "$1" != "uvicorn" ]; do shift; done
+[ "$#" -gt 0 ] || { echo "only the demo shop can be started here" >&2; exit 2; }
+shift
+cd /app/target_app && exec /app/target_app/.venv/bin/uvicorn "$@"

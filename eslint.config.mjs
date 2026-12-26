@@ -14,7 +14,7 @@ export default defineConfig(
     languageOptions: { parserOptions: { projectService: true } },
   },
   {
-    files: ['e2e/**/*.ts', 'sandbox/**/*.ts'],
+    files: ['e2e/**/*.ts', 'web/e2e/**/*.ts', 'sandbox/**/*.ts'],
     extends: [playwright.configs['flat/recommended']],
   },
   // Generated specs (Step 6 gate, D25): the AST ban list. `sandbox/**`, not only
@@ -54,7 +54,7 @@ export default defineConfig(
           message: 'Generated tests use the page and demoPassword fixtures only.',
         },
         {
-          selector: "CallExpression[callee.object.name='test'][callee.property.name=/^(only|skip|fixme|describe|use|beforeAll|beforeEach|afterAll|afterEach)$/]",
+          selector: "CallExpression[callee.object.name='test'][callee.property.name=/^(only|skip|fixme|fail|describe|use|beforeAll|beforeEach|afterAll|afterEach)$/]",
           message: 'One plain test(...) per file.',
         },
         // Page Object Model (D47, D53): locators live only in page objects.

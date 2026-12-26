@@ -10,7 +10,7 @@ from pathlib import Path
 
 from agentic_qa.automation.writer import run_dir
 from agentic_qa.automation_repo.suite import SuiteError, repo_run_dir, verify_manifest
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.repo_runner import run_repo_playwright
 from agentic_qa.execution.report import ReportError, captured_pages, parse_report
 from agentic_qa.execution.runner import ApprovalMismatch, RunOutput, run_playwright, verify_approved
@@ -18,15 +18,15 @@ from agentic_qa.graph import Node, Update
 from agentic_qa.snapshots import store
 from agentic_qa.state import ExecutionResult, NodeEvent, RepoSuite, WorkflowState
 
-Runner = Callable[[Path, Settings], RunOutput]
-RepoRunner = Callable[[Path, Settings, RepoSuite], RunOutput]
+Runner = Callable[[Path, EngineConfig], RunOutput]
+RepoRunner = Callable[[Path, EngineConfig, RepoSuite], RunOutput]
 
 
 class ExecutionAgentError(RuntimeError):
     """No test results (D28), no approval, or approved files changed (D30)."""
 
 
-def run_folder(settings: Settings, state: WorkflowState) -> Path:
+def run_folder(settings: EngineConfig, state: WorkflowState) -> Path:
     """Where this run's tests are: the writer's folder, or the team repo's copy (D87)."""
     if state.repo_suite is not None:
         return repo_run_dir(settings, state.run_id)
@@ -34,7 +34,10 @@ def run_folder(settings: Settings, state: WorkflowState) -> Path:
 
 
 def make_execution_node(
-    settings: Settings, *, run: Runner = run_playwright, run_repo: RepoRunner = run_repo_playwright
+    settings: EngineConfig,
+    *,
+    run: Runner = run_playwright,
+    run_repo: RepoRunner = run_repo_playwright,
 ) -> Node:
     """`run` / `run_repo` are the seams for tests: no Node, no browser, no ShopFlow."""
 

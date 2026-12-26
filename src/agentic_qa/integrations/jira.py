@@ -19,8 +19,10 @@ from agentic_qa.integrations.sources import SourceText, make_source
 from agentic_qa.state import (
     DefectDraft,
     ExecutionResult,
+    ExpectationMismatch,
     FailureDiagnosis,
     FiledDefect,
+    MismatchBug,
     TestPlan,
 )
 from agentic_qa.tools.mcp_client import ToolCaller, loads
@@ -103,7 +105,10 @@ def defect_drafts(
     run_id: str,
     secrets: Sequence[str],
     roots: Sequence[Path],
+    mismatches: Sequence[ExpectationMismatch] = (),
 ) -> tuple[DefectDraft, ...]:
+    """One draft per product_bug diagnosis; failures whose scenarios showed the same
+    mismatch (the same value on the page) are one bug (same_cause)."""
     outcomes = {o.test_id: o for o in execution.outcomes} if execution else {}
     scenarios = {s.id: s for s in plan.scenarios} if plan else {}
     story_key = story_id if ISSUE_KEY.fullmatch(story_id) else None
@@ -141,6 +146,85 @@ def defect_drafts(
                 ],
                 description=description,
                 fingerprint=fingerprint(story_id, d.test_id, o.error_location if o else None, "pb"),
+            )
+        )
+    return same_cause(drafts, mismatches, scenarios={k: v.title for k, v in scenarios.items()})
+
+
+def cause_of(observed: str) -> str:
+    """Two mismatches with this same text are one cause (the page showed one wrong value)."""
+    return " ".join(observed.lower().split()).rstrip(" .")
+
+
+def same_cause(
+    drafts: Sequence[DefectDraft],
+    mismatches: Sequence[ExpectationMismatch],
+    *,
+    scenarios: Mapping[str, str],
+) -> tuple[DefectDraft, ...]:
+    """Merge the drafts whose scenarios showed the same mismatch into the first of them: one
+    bug, however many tests fail because of it."""
+    cause = {m.scenario_id: cause_of(m.observed) for m in mismatches}
+    groups: dict[str, list[DefectDraft]] = {}
+    for d in drafts:
+        groups.setdefault(cause.get(d.test_id, f"\0{d.test_id}"), []).append(d)
+    out: list[DefectDraft] = []
+    for group in groups.values():
+        first = group[0]
+        if len(group) == 1:
+            out.append(first)
+            continue
+        ids = tuple(d.test_id for d in group)
+        also = "\n".join(f"- {i}: {scenarios.get(i, i)}" for i in ids[1:])
+        note = f"\n\nThe same cause also fails:\n{also}"
+        summary = first.summary.replace(f" {first.test_id}:", f" {', '.join(ids)}:", 1)
+        out.append(
+            first.model_copy(
+                update={
+                    "scenario_ids": ids,
+                    "summary": summary[:120],
+                    "description": (first.description[: 4000 - len(note)] + note)[:4000],
+                }
+            )
+        )
+    return tuple(out)
+
+
+def mismatch_drafts(
+    bugs: Sequence[MismatchBug],
+    mismatches: Sequence[ExpectationMismatch],
+    filed: Sequence[FiledDefect],
+    *,
+    story_id: str,
+    run_id: str,
+    reviewer: str,
+) -> tuple[DefectDraft, ...]:
+    """The bugs a reviewer approved at "Review the tests", as the reviewer wrote them, each
+    for the scenarios of one cause. Only scenarios the writer reported and that have no bug
+    yet; code adds the story, where it came from, and what each scenario expects."""
+    seen = {m.scenario_id: m for m in mismatches}
+    done = {i for f in filed for i in f.test_ids}
+    story_key = story_id if ISSUE_KEY.fullmatch(story_id) else None
+    drafts: list[DefectDraft] = []
+    for bug in bugs:
+        ids = tuple(i for i in bug.scenario_ids if i in seen and i not in done)
+        if not ids:
+            continue
+        # no scenario ids in the bug's text: what the story expects, once each
+        expects = "\n".join(f"- {e}" for e in dict.fromkeys(seen[i].expected for i in ids))
+        origin = (
+            f'\n\n---\nStory: {story_id}\nFiled from "Review the tests" by {reviewer}'
+            f" (agentic-qa run {run_id}).\nThe story expects:\n{expects}\n"
+            f"The app shows: {seen[ids[0]].observed}"
+        )[:1500]
+        drafts.append(
+            DefectDraft(
+                test_id=ids[0],
+                story_key=story_key,
+                summary=bug.summary.strip()[:120],
+                description=(bug.description.strip()[: 4000 - len(origin)] + origin)[:4000],
+                fingerprint=fingerprint(story_id, ",".join(ids), "expectation-mismatch", "pb"),
+                scenario_ids=ids,
             )
         )
     return tuple(drafts)

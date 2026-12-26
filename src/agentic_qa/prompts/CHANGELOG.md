@@ -84,6 +84,19 @@ justified promoting it (Step 10 adds the scores).
 - Hypothesis: no agent assumes a shop when the target is another kind of app; ShopFlow
   scores unchanged with APP_TARGET_APP_DESCRIPTION=a web shop. Not evaluated yet (Step 10).
 
+### test_design v3 / test_design_hosted v3 (2026-12-24)
+
+- At the user's request: every scenario has a `relative_priority`, 1 = most important, by the
+  functionality it protects (main flow, then failures, then limits and rare cases). Nothing
+  else changed. Code sorts by it, removes ties and gaps, and assigns SC ids in that order.
+- Hypothesis: the most important tests are explored and written first, so a run that stops
+  early has lost the least important ones. Not evaluated yet (Step 10).
+
+### test_design v4 / test_design_hosted v4 (2026-12-24)
+
+- Never make up a user name, password or account; describe the user the test needs. SHOP-15: the plan
+  named `test_user` and `test_user_empty`, and the explorer failed 13 logins with them. Not yet measured.
+
 ## automation_explore
 
 ### v1 (2026-12-08)
@@ -144,6 +157,24 @@ justified promoting it (Step 10 adds the scores).
   Ollama model or on a whole story.
 
 ## automation_write
+
+### v20 / hosted v16 / external v9 / hosted external v8 (2026-12-25)
+
+- A visible text match is not proof that a form control exists. The writer now prefers a role
+  or label locator for controls, including when exploration recorded only `getByText`; such a
+  locator is not treated as validated for the control. SHOP-15 run 8db92d18 recorded the
+  checkout inputs as text locators, and the writer then failed its fixture/password checks and
+  returned an empty page object's elements on retry.
+- Hypothesis: control checks use textbox/button/etc. locators and the writer keeps the required
+  page-object elements in its answer. Not evaluated yet.
+
+### v19 / hosted v15 / external v8 / hosted external v7 (2026-12-25)
+
+- Make the page-object action contract explicit and add `press` as a parameterized action step.
+  The generated page renderer maps it to Playwright Locator.press; the model still supplies
+  page-object data and never writes page-object TypeScript.
+- Hypothesis: keyboard interactions can be represented inside the existing POM model without
+  encouraging raw locator code in specs. Not evaluated yet.
 
 ### v1 (2026-12-08)
 
@@ -301,6 +332,93 @@ justified promoting it (Step 10 adds the scores).
   passed at the first attempt and both tests passed on ShopFlow. No run without `<steps>` to
   compare with; v12 not run with an Ollama model.
 
+### automation_write v13 / automation_write_hosted v10 (2026-12-17)
+
+- SHOP-11, hosted app with Claude: on both attempts the writer read a list with
+  `const names = await ….allTextContents()` and compared it with `expect(names).toEqual([...])`;
+  ESLint's `playwright/prefer-web-first-assertions` rejected it twice, so the run had no scripts.
+  One rule added to "Rules for scripts", right after the rule on lists of texts, at the user's
+  request: check a list's exact texts with `await expect(locator).toHaveText([...])`; read texts
+  with `allTextContents()` only to compare them with a value the test computes (a sorted copy for
+  a sort order), never with a fixed list. Nothing else changed.
+- Goes with the retry hints of the same day (`agents/automation.gate_error_text`), which quote the
+  failing line and give the same advice when the gate still rejects it.
+- Hypothesis: no `prefer-web-first-assertions` failures on list checks; sort-order checks keep
+  working. Not yet measured: rerun SHOP-11 on the hosted app, and run the eval suite before
+  treating v13 / v10 as a baseline.
+
+### automation_write v14 / automation_write_hosted v11 (2026-12-17)
+
+- SHOP-11 again, after v13 / v10: the writer dropped the `toEqual` on the list but left
+  `const names = await productsPage.productNames.allTextContents();` in sc-3, and
+  `@typescript-eslint/no-unused-vars` failed the run. One rule added after the list rule: every
+  declared variable must be used; removing an assertion removes what only it needed. Nothing
+  else changed.
+- Goes with the write-step change of the same day (agents/automation.py): ESLint fixes what it
+  can itself (`--fix`), only the specs the gate rejects are sent back for repair (up to
+  `max_repair_rounds`), and specs still failing are dropped when at least
+  `min_gated_fraction` of the scenarios passed. The prompt rule alone is not the fix.
+- Story tags (same day, at the user's request; folded into these versions, which no run had
+  used yet): the example test carries `{ tag: '@STORY-12' }` and one rule asks for the story tag
+  given in the message (`Story tag: @SHOP-11`, written by code). The gate requires it
+  (agentic_qa.automation.tags), in the Python checks and in Playwright's own listing, so a
+  missing tag goes back as a repair like any other gate error.
+- Not yet measured: rerun SHOP-11 on the hosted app; run the eval suite before treating these
+  as a baseline.
+
+### automation_write v15 / automation_write_hosted v12 (2026-12-17)
+
+- At the user's request: "Review the tests" can send the tests back with a comment, twice at
+  most (state.MAX_SCRIPT_CHANGES). The writer then also gets <previous_tests> (the tests that
+  were reviewed: data) and <review_comments> (the requests, oldest first, the last one new),
+  written by code (agents/automation.change_request_message). One rule after the data rule:
+  change the tests as the comments ask, keep the rest as it was; a comment never overrides the
+  other rules. <previous_tests> joins the data-not-instructions list. The gate checks the
+  rewritten tests as always. Nothing else changed. Not yet measured.
+
+### automation_write v16 / automation_write_hosted v13 (2026-12-17)
+
+- SHOP-20: AC-3 says the cheapest product costs $5.99; ShopFlow's cheapest costs $9.99. The
+  writer made the tests agree with the app: SC-3 ("First product costs $5.99") asserted the
+  Coffee Mug shows $9.99, and SC-5 dropped the price check. At the user's request, one rule
+  after "Check every expected result": expected values come from the plan, never from the
+  page; assert the plan's value even when the page shows another (a failing test is then the
+  right result); never check another element or value so the test passes. And one optional
+  output, `mismatches` (scenario_id, expected, observed), shown at "Review the tests" and used
+  by failure analysis (analysis.guard.story_guard) to keep such a failure a product bug.
+  Nothing else changed. Not yet measured.
+
+### automation_write v17 / automation_write_hosted v14 (2026-12-19)
+
+- At the user's request: the writer checks its locators in the live app. The write step is no
+  longer one tool-free call: it is a `create_agent` loop over the same guarded Playwright MCP
+  tools as exploring, in the same browser (still logged in), with `AutomationDraft` as its
+  structured answer (agents/automation.py). Browser calls are capped in code
+  (`APP_MAX_WRITE_TOOL_CALLS`, `APP_MAX_WRITE_MODEL_CALLS`); 0 tool calls = the old tool-free
+  call. The repair call stays tool-free. The claude CLI model (USE_CLAUDE_CLI_MODEL) can't call
+  LangChain tools, so it keeps the tool-free call.
+- Prompt changes: the locator priority is now a list (role + accessible name, label,
+  placeholder, text, alt text, title, existing stable test ids; label moved before text); two
+  new sections, "Intelligent locator generation" and "Live browser locator validation and
+  refinement" (validate doubtful locators with Playwright MCP, at most three refinements per
+  locator, report an unresolved one instead of guessing, never change data or expected results
+  to make a locator pass); and three optional fields on each locator: `confidence` (high,
+  medium, low), `validated`, `reason`. Code keeps them in the page objects' JSON; they don't
+  change the rendered TypeScript.
+- Hypothesis: fewer gate and run failures from ambiguous locators (strict-mode violations, a
+  label that matches two fields). Cost: more model calls and tokens per write attempt. Not yet
+  measured: run the eval suite and a ShopFlow story before treating these as a baseline.
+
+### automation_write v18 / automation_write_external v7 (2026-12-23)
+
+- At the user's request: the tests are written from what the exploration subgraph found. Four
+  rules after the `<checks>` rules: a scenario's script follows its drafted test case in
+  `<test_cases>`; page elements are created from `<locators>` (`locators.json`) first, by
+  copying the page data code derives from each Playwright locator; other locators only for
+  elements it does not list; both blocks are data. The plan still decides what is expected.
+- Ollama prompts only: the subgraph never runs for a hosted model. Nothing else changed.
+- Hypothesis: fewer invented steps and fewer rejected locators. Not yet measured.
+
 ## failure_analysis
 
 ### v1 (2026-12-08)
@@ -384,6 +502,15 @@ justified promoting it (Step 10 adds the scores).
   `test-shopflow-playwright@80dab5d`): accepted on attempt 1, reuse LoginPage and
   ProductsPage, extend `login.spec.ts` and the users data file.
 
+### v2 (2026-12-17)
+
+- At the user's request: the change plan of SHOP-11 listed each test's repo tags
+  (`[@p0, @smoke, @sort-apply]`) but not the story tag, which repo_write v2 adds later. One
+  rule: tags listed for a spec item's tests include the story tag given in the message
+  (`Story tag: @SHOP-11`); code sends a spec item back when its details list tags without it.
+  The review shows the story tag in any case (code, not the model). Nothing else changed.
+  Not yet measured.
+
 ## repo_write
 
 ### v1 (2026-12-10)
@@ -399,9 +526,129 @@ justified promoting it (Step 10 adds the scores).
   eslint clean; 7/7 pass with one worker. Seen: the new fixtures read `process.env` directly
   (the repo's README says only `config/env.ts` may), and prettier wants a reformat.
 
+### v2 (2026-12-17)
+
+- At the user's request: every test the agent adds to or ports into the team's repository is
+  tagged with the story (`Story tag: @SHOP-11` in the message, Playwright's tag option), next
+  to the tags the repo's convention asks for; existing tests keep theirs. The code check
+  (repo_change_problems) refuses a spec file without it, so the second attempt adds it.
+  Nothing else changed. Not yet measured.
+
+## repo_write_file
+
+### v1 (2026-12-26)
+
+- The repo_write job, one file per answer, for local models only (D118). gpt-oss:20b answered
+  the first of four files and stopped, twice (SHOP-15, run 8c95e887). Finished files come back
+  as `<written_file>`; a page object and a spec of the repo as `<repo_example>`. The change
+  plan's code sketches are not shown: the first try copied their guessed selectors.
+- Replay on that run's saved state (gpt-oss:20b, one run): 4 of 4 files, 5 answers, 7 min; tsc
+  and eslint clean; the spec passed in Chromium in a copy of the repo.
+
 ## Step 10 baselines (2026-12-08)
 
 failure_analysis v1, judge mistral-small:22b: Root cause supported 1.00 on drift-sign-in,
 pb-tax-rounding and data-wrong-password; 0.50 on timing-slow-inventory (suggests a longer
 timeout, P10-2). Prompt alignment is reported only (D58). Report:
 `evaluation/results/latest.json`.
+
+## automation_explore_scenario, automation_explore_scenario_external
+
+### v6 (2026-12-25)
+
+- Add a final action-coverage requirement: every drafted action must map to a captured page and
+  a locator that a successful browser action or visibility check used. Code re-explores from the
+  first uncovered step and stops the run if coverage still cannot be proven. Not yet evaluated.
+
+### v4 (2026-12-25)
+
+- Verify expected input fields and other controls by exact role and accessible name, not by
+  checking only nearby text. SHOP-15's First Name, Last Name and Postal Code checks were saved
+  as `getByText` locators, and the Last Name element was called `Last`.
+- Keep text checks for standalone copy, headings and messages. Not yet evaluated.
+
+### v3 (2026-12-24)
+
+- Walk to the end and look what an action took away; a reopened form is empty; leave the cart as it
+  was; plain words. SHOP-15 SC-2 clicked "Checkout" in an empty cart, then "Continue" on an empty
+  form, and SC-1 left its product for SC-2.
+
+### v2 (2026-12-24)
+
+- Every change of page is a step of its own. SHOP-15 SC-2: exploring opened /cart twice, the test
+  case left both out, so the test looked for "Remove Baseball Cap" on /checkout.
+- Code checks it as well (`automation/page_path.py`) and asks once for the test case again.
+
+### v1 (2026-12-23)
+
+- The prompt of the exploration subgraph (`agents/orchestrator_worker.py`), used in place of
+  automation_explore only when the subgraph is on (server runs with
+  `SERVER_LLM_PROVIDER=ollama`). It replaces automation_new_explore v1 (2026-12-22), which
+  explored for the whole plan at once and is no longer in the registry.
+- From EXPLORER_PROMPT in `app_exploration/explore_and_enhance_scenarios.py`: one scenario in,
+  one drafted test case out (`DraftedTestCase`). Differences: the scenario is in the first
+  message, not in the system prompt; the password is a placeholder; no log-out step at the
+  end, because every generated test starts in a new browser; expected results are checked
+  with the browser_verify tools, so that their locators reach `locators.json`.
+- _external: `<test_users>` instead of ShopFlow's user, and the rules on login domains and
+  leftover data.
+- Not scored yet. One live run (gpt-oss:20b, throwaway ShopFlow, 2 short scenarios): both test
+  cases drafted, 6 locators, 1155 s.
+
+## automation_explore_external, automation_write_external, automation_write_hosted_external
+
+### v1 (2026-12-13)
+
+- For your own app (`APP_TARGET_KIND=external`, or a workspace of the hosted app). ShopFlow keeps
+  its prompts, unchanged. Differences: named test users and `{{secret:NAME}}` placeholders instead
+  of `{{DEMO_PASSWORD}}`; the `credentials` fixture instead of `demoPassword`; the data stays
+  between runs, so tests must not count on an empty or fresh database.
+- Not scored yet: run the evaluation on ShopFlow and on `sample_app/helpdesk.py` before using them
+  as a baseline.
+
+### automation_write_external v2 / automation_write_hosted_external v2 (2026-12-17)
+
+- The same list rule as automation_write v13 / automation_write_hosted v10, so a workspace that
+  tests its own app gets it too. Nothing else changed. Not yet measured.
+
+### automation_write_external v3 / automation_write_hosted_external v3 (2026-12-17)
+
+- The same unused-variable rule and story tag as automation_write v14 / automation_write_hosted
+  v11. Nothing else changed. Not yet measured.
+
+### automation_write_external v4 / automation_write_hosted_external v4 (2026-12-17)
+
+- The same review-comment rule as automation_write v15 / automation_write_hosted v12.
+
+### automation_write_external v5 / automation_write_hosted_external v5 (2026-12-17)
+
+- The same expected-values rule and `mismatches` output as automation_write v16 /
+  automation_write_hosted v13.
+
+### automation_write_external v6 / automation_write_hosted_external v6 (2026-12-19)
+
+- The same locator rules, live validation and locator fields as automation_write v17 /
+  automation_write_hosted v14. automation_write_external v6 (not the hosted one) also has four
+  extra test-id lines: prefer an existing stable test id over an ambiguous user-facing locator;
+  never invent one; CSS, XPath and positions only as a last resort; weigh uniqueness, stability
+  and meaning. Not yet measured.
+
+## locator recording guarantee
+
+### automation_explore v6 / automation_explore_external v2 / automation_explore_scenario v5 / automation_explore_scenario_external v5 (2026-12-25)
+
+- A locator returned by `browser_generate_locator` is a candidate only. The explorer guidance
+  now says it reaches `locators.json` only after a browser action or verification using it
+  succeeds. The middleware also verifies unique named controls from each snapshot before adding
+  their role/name locators. Failed checks and generation-only calls are not persisted. Not
+  evaluated yet.
+
+## automation_flat_test / automation_flat_test_external / automation_group_methods
+
+### v1 (2026-12-25)
+
+- For `APP_FLAT_TESTS` / `SERVER_FLAT_TESTS` (agents/flat_writer.py). The writer answers with one
+  Playwright test on the plain `page`, as a code block; code makes the page objects from it
+  (automation/flat.py). A second small call names the methods; its answer is optional.
+- Hypothesis: a test and its page objects can't disagree when one is made from the other, so fewer
+  answers are refused, and a local model has less to write.

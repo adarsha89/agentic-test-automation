@@ -10,9 +10,9 @@ from pytest_mock import MockerFixture
 
 from agentic_qa.automation.writer import run_dir, write_scripts
 from agentic_qa.config import PROJECT_ROOT, Settings
+from agentic_qa.engine.config import E2E_DEMO_PASSWORD
 from agentic_qa.execution.runner import (
     BIN,
-    E2E_DEMO_PASSWORD,
     ApprovalMismatch,
     run_playwright,
     verify_approved,
@@ -83,6 +83,9 @@ def fake_run(mocker: MockerFixture, folder: Path) -> Any:
         report_file = Path(kwargs["env"]["PLAYWRIGHT_JSON_OUTPUT_FILE"])
         report_file.parent.mkdir(parents=True, exist_ok=True)
         report_file.write_text(json.dumps(recorded_report("one-pass-one-fail", folder)))
+        html = Path(kwargs["env"]["PLAYWRIGHT_HTML_OUTPUT_DIR"])
+        html.mkdir()  # fails if an earlier one is still there
+        (html / "index.html").write_text("this run")
         return subprocess.CompletedProcess(argv, 1, "", f"1 failed {PROJECT_ROOT}/x\n")
 
     return mocker.patch("agentic_qa.execution.runner.subprocess.run", side_effect=run)
@@ -102,7 +105,7 @@ def test_runs_this_folder_with_a_minimal_env(
         str(BIN / "playwright"),
         "test",
         "--project=generated",
-        "--reporter=json",
+        "--reporter=json,html",
         f"--output={folder / 'test-results'}",
     ]
     assert kwargs["cwd"] == PROJECT_ROOT and kwargs["timeout"] == settings.execution_timeout_s
@@ -115,6 +118,9 @@ def test_runs_this_folder_with_a_minimal_env(
     assert not {"OPENAI_API_KEY", "SHOPFLOW_BUGS"} & env.keys()  # nothing else from the shell
     assert out.exit_code == 1 and out.report is not None
     assert str(PROJECT_ROOT) not in out.stderr_tail
+    run_playwright(folder, settings)  # again, as after a repair: only the last report is kept
+    assert (folder / "test-results/html-report/index.html").read_text() == "this run"
+    assert not (folder / "playwright-report").exists()
 
 
 def test_an_old_report_is_never_read(
@@ -123,6 +129,7 @@ def test_an_old_report_is_never_read(
     old = folder / "test-results" / "report.json"
     old.parent.mkdir(parents=True)
     old.write_text('{"suites": []}')
+    (old.parent / "html-report").mkdir()
     mocker.patch("agentic_qa.execution.runner.free_port", return_value=8199)
     mocker.patch(
         "agentic_qa.execution.runner.subprocess.run",
@@ -130,6 +137,7 @@ def test_an_old_report_is_never_read(
     )
     out = run_playwright(folder, sandbox_settings)
     assert out.report is None and out.stderr_tail == "crashed"
+    assert not (old.parent / "html-report").exists()
 
 
 def test_a_hung_run_times_out(

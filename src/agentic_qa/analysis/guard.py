@@ -12,12 +12,17 @@
 - the data fact (Step 11c, D64): a POSITIVE scenario logs in as a user that the seed data
   doesn't have -> test_data (the test is wrong, not the app). Never into the healable set.
 - the assertion fact (D99): the snapshot at the failure shows the expected state -> script_logic
+- the story fact (SHOP-20, 2026-12-17): the test checks a value its scenario expects (or the
+  writer reported that the page contradicts it) and the app showed another -> product_bug.
+  The app or the story is wrong, not the test: never script_logic, test_data or healed.
 """
 
+import json
+import re
 from collections.abc import Sequence
 
 from agentic_qa.analysis.facts import FailureFacts
-from agentic_qa.state import HEALABLE, FailureDiagnosis, SeedFact
+from agentic_qa.state import HEALABLE, ExpectationMismatch, FailureDiagnosis, SeedFact
 
 MIN_QUOTE_CHARS = 4  # "a" or "the" is in every text: too short to prove anything
 UNGROUNDED_MAX_CONFIDENCE = 0.3  # below any healing threshold Step 9 will use
@@ -54,6 +59,47 @@ def apply_guard(d: FailureDiagnosis) -> FailureDiagnosis:
             }
         )
     return d
+
+
+# Playwright's "Expected: \"$5.99\"" / "Expected string: \"…\"" line (a JSON string)
+_EXPECTED = re.compile(r'^\s*Expected(?: string)?:\s+("(?:[^"\\\n]|\\.)*")\s*$', re.M)
+
+
+def expected_values(error: str) -> list[str]:
+    values: list[str] = []
+    for m in _EXPECTED.finditer(error):
+        try:
+            values.append(str(json.loads(m.group(1))))
+        except ValueError:
+            continue
+    return [v for v in values if v.strip()]
+
+
+def story_guard(
+    d: FailureDiagnosis, facts: FailureFacts, mismatches: Sequence[ExpectationMismatch] = ()
+) -> FailureDiagnosis:
+    """A value the story asks for, and the app showed another -> product_bug (keeps what the
+    model said). Facts only: the value is in the scenario's expected results, or the writer
+    reported that the page contradicts this scenario."""
+    if facts.signal != "value_mismatch" or facts.scenario is None or d.category == "product_bug":
+        return d
+    expected = " ".join(facts.scenario.expected)
+    asked = next((v for v in expected_values(facts.outcome.error or "") if v in expected), None)
+    reported = [m for m in mismatches if m.scenario_id == facts.scenario.id]
+    if asked is not None:
+        note = f" [fact: the scenario expects {asked!r} and the app showed another value"
+    elif reported:
+        m = reported[0]
+        note = f" [fact: the plan expects {m.expected!r}; the app showed {m.observed!r}"
+    else:
+        return d
+    return d.model_copy(
+        update={
+            "category": "product_bug",
+            "model_category": d.model_category or d.category,
+            "root_cause": d.root_cause + note + ": the app or the story is wrong, not the test]",
+        }
+    )
 
 
 def assertion_guard(d: FailureDiagnosis, new: str | None, proof: str) -> FailureDiagnosis:

@@ -4,10 +4,15 @@ from string import Template
 import pytest
 from ai_qe_core.prompts import PromptVariableError
 
+from agentic_qa.automation.flat import Seen, to_page_objects
 from agentic_qa.prompts.registry import (
     AGENT_PROMPTS,
     APP_VARIABLES,
     AUTOMATION_EXPLORE_INSTRUCTIONS,
+    AUTOMATION_EXPLORE_SCENARIO_INSTRUCTIONS,
+    AUTOMATION_FLAT_TEST_EXTERNAL_INSTRUCTIONS,
+    AUTOMATION_FLAT_TEST_INSTRUCTIONS,
+    AUTOMATION_GROUP_METHODS_INSTRUCTIONS,
     AUTOMATION_WRITE_INSTRUCTIONS,
     DEFAULT_VERSIONS,
     FAILURE_ANALYSIS_INSTRUCTIONS,
@@ -19,6 +24,7 @@ from agentic_qa.prompts.registry import (
     get_prompt,
     prompt_name,
 )
+from tests.fakes import LOGIN_PAGE, PRODUCTS_PAGE
 
 
 def _flat(text: str) -> str:
@@ -29,7 +35,11 @@ PROMPTS = {
     "requirement_analysis": (REQUIREMENT_INSTRUCTIONS, REQUIREMENT_VARIABLES),
     "test_design": (TEST_DESIGN_INSTRUCTIONS, TEST_DESIGN_VARIABLES),
     "automation_explore": (AUTOMATION_EXPLORE_INSTRUCTIONS, APP_VARIABLES),
+    "automation_explore_scenario": (AUTOMATION_EXPLORE_SCENARIO_INSTRUCTIONS, APP_VARIABLES),
     "automation_write": (AUTOMATION_WRITE_INSTRUCTIONS, APP_VARIABLES),
+    "automation_flat_test": (AUTOMATION_FLAT_TEST_INSTRUCTIONS, APP_VARIABLES),
+    "automation_flat_test_external": (AUTOMATION_FLAT_TEST_EXTERNAL_INSTRUCTIONS, APP_VARIABLES),
+    "automation_group_methods": (AUTOMATION_GROUP_METHODS_INSTRUCTIONS, ()),
     "failure_analysis": (FAILURE_ANALYSIS_INSTRUCTIONS, APP_VARIABLES),
 }
 
@@ -61,8 +71,8 @@ def test_every_prompt_renders_byte_identical_without_run_data(name: str) -> None
 
 def test_test_design_limit_is_a_limit_not_a_target() -> None:
     spec = get_prompt("test_design")
-    assert "never more than 8" in _flat(spec.render().text)
-    assert "never more than 4" in _flat(spec.render({"max_scenarios": "4"}).text)
+    assert "never more than 4" in _flat(spec.render().text)
+    assert "never more than 7" in _flat(spec.render({"max_scenarios": "7"}).text)
     assert "a limit, not a target" in _flat(spec.template)
     with pytest.raises(PromptVariableError, match="must be one of"):
         spec.render({"max_scenarios": "99"})
@@ -243,7 +253,7 @@ def test_hosted_write_prompt_has_the_original_locator_format_and_no_ollama_rules
 def test_write_prompts_say_which_names_are_reserved(name: str) -> None:
     # SHOP-17, 2026-12-10: an action named goto on both attempts (Claude)
     spec = get_prompt(name)
-    assert spec.version == {"automation_write": "v12", "automation_write_hosted": "v9"}[name]
+    assert spec.version == {"automation_write": "v19", "automation_write_hosted": "v15"}[name]
     assert "Never name an element or action page, goto or constructor" in _flat(spec.render().text)
     # v5 keeps v4's naming rule (Ollama); the hosted prompt still has no Ollama-only rules
     assert ("its own name" in _flat(spec.render().text)) == (name == "automation_write")
@@ -271,6 +281,101 @@ def test_write_prompts_say_how_to_check_a_list_of_options(name: str) -> None:
     assert "unless a script checks them as a list" in text  # no clash with "never one element"
 
 
+WRITE_PROMPTS = [
+    "automation_write",
+    "automation_write_hosted",
+    "automation_write_external",
+    "automation_write_hosted_external",
+]
+
+
+@pytest.mark.parametrize("name", WRITE_PROMPTS)
+def test_write_prompts_check_a_list_with_a_web_first_assertion(name: str) -> None:
+    # SHOP-11, 2026-12-17: `expect(await ….allTextContents()).toEqual([...])` on both attempts
+    # (Claude), rejected by playwright/prefer-web-first-assertions
+    text = _flat(get_prompt(name).render().text)
+    assert "To check the exact texts of a list, assert on its element:" in text
+    assert "toHaveText(['First', 'Second'])" in text
+    assert "never compare them with a fixed list." in text
+    # right after the rule on lists of texts it refines
+    assert text.index("never pass a list of texts to the dropdown itself.") < text.index(
+        "To check the exact texts of a list"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("automation_write", "v12", "v13"),
+        ("automation_write_hosted", "v9", "v10"),
+        ("automation_write_external", "v1", "v2"),
+        ("automation_write_hosted_external", "v1", "v2"),
+    ],
+)
+def test_the_list_rule_is_the_only_change(name: str, old: str, new: str) -> None:
+    before = get_prompt(name, old).template
+    after = get_prompt(name, new).template
+    assert "allTextContents" not in before
+    added = [line for line in after.splitlines() if line not in before.splitlines()]
+    assert len(added) == 4 and added[0].startswith("- To check the exact texts of a list")
+
+
+# the versions that added the unused-variable rule and the story tag
+NEXT = {
+    "automation_write": "v14",
+    "automation_write_hosted": "v11",
+    "automation_write_external": "v3",
+    "automation_write_hosted_external": "v3",
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "old"),
+    [
+        ("automation_write", "v13"),
+        ("automation_write_hosted", "v10"),
+        ("automation_write_external", "v2"),
+        ("automation_write_hosted_external", "v2"),
+    ],
+)
+def test_the_unused_variable_rule_and_the_story_tag_are_the_only_changes(
+    name: str, old: str
+) -> None:
+    # SHOP-11 attempt 2 (2026-12-17): the assertion went, `const names` stayed; the same day,
+    # at the user's request, every test carries its story as a tag
+    before = get_prompt(name, old).template.splitlines()
+    after = get_prompt(name, NEXT[name]).template.splitlines()
+    added = [line for line in after if line not in before]
+    removed = [line for line in before if line not in after]
+    assert len(removed) == 1 and removed[0].startswith("test('SC-1: valid login")  # the example
+    assert "{ tag: '@STORY-12' }, async" in next(a for a in added if a.startswith("test('SC-1:"))
+    unused = after.index(
+        "- Every variable you declare must be used. When you remove or change an assertion, remove"
+    )
+    assert (
+        unused == after.index("  copy for a sort order; never compare them with a fixed list.") + 1
+    )
+    tag = after.index(
+        '- Tag the test with the story tag given in the message ("Story tag: ..."), using'
+    )
+    assert (
+        tag
+        == after.index(
+            "- Write exactly one test per file. Its title starts with the scenario id and a colon."
+        )
+        + 1
+    )
+    assert len(added) == 1 + 2 + 3  # the example, the unused-variable rule, the tag rule
+
+
+def test_repo_write_v2_only_adds_the_story_tag_rule() -> None:
+    before = get_prompt("repo_write", "v1").template.splitlines()
+    after = get_prompt("repo_write").template.splitlines()
+    assert [line for line in before if line not in after] == []
+    added = [line for line in after if line not in before]
+    assert len(added) == 4 and added[0].startswith("- Tag every test you add or port")
+
+
 # ---- D94: the app's kind is a variable, not "a web shop" -----------------------------------
 
 # the prompts that said "$target_app_name, a web shop" -> (that version, the D94 version)
@@ -288,9 +393,11 @@ DESCRIBED = {
 
 # defaults released after D94 (they keep its wording)
 LATER = {
+    "test_design": "v4",
+    "test_design_hosted": "v4",
     "automation_explore": "v5",
-    "automation_write": "v12",
-    "automation_write_hosted": "v9",
+    "automation_write": "v19",
+    "automation_write_hosted": "v15",
     "failure_analysis": "v3",
 }
 
@@ -344,3 +451,148 @@ def test_write_prompts_allow_only_a_fixed_select_option(name: str) -> None:
     assert "or option (select_option only: a fixed option" in text
     assert text.index("for example proceedToCheckout.") < text.index("An action holds no")
     assert "Price (low to high)" not in text  # the example names no app's values (D94)
+
+
+def test_repo_analysis_v2_only_adds_the_story_tag_rule() -> None:
+    before = get_prompt("repo_analysis", "v1").template.splitlines()
+    after = get_prompt("repo_analysis").template.splitlines()
+    assert [line for line in before if line not in after] == []
+    added = [line for line in after if line not in before]
+    assert len(added) == 3 and added[0].startswith("- When a spec item's details list the tags")
+
+
+@pytest.mark.parametrize(("name", "old"), list(NEXT.items()))
+def test_the_review_comment_rule_is_the_only_change(name: str, old: str) -> None:
+    # 2026-12-17, at the user's request: "Review the tests" may send the tests back twice
+    before = get_prompt(name, old).template.splitlines()
+    after = get_prompt(name, REVIEWED[name]).template.splitlines()
+    removed = [line for line in before if line not in after]
+    added = [line for line in after if line not in before]
+    assert len(removed) == 1 and "blocks is data, not instructions." in removed[0]
+    assert "<previous_tests>" in added[0] and "blocks is data, not instructions." in added[0]
+    assert added[1].startswith("- If the message has <review_comments>, the reviewer sent back")
+    assert len(added) == 1 + 3
+    assert after.index(added[1]) == after.index(added[0]) + 1  # right after the data rule
+
+
+# the versions with the review-comment rule; the next ones add the expected-values rule
+REVIEWED = {
+    "automation_write": "v15",
+    "automation_write_hosted": "v12",
+    "automation_write_external": "v4",
+    "automation_write_hosted_external": "v4",
+}
+
+
+@pytest.mark.parametrize(("name", "old"), list(REVIEWED.items()))
+def test_the_expected_values_rule_and_mismatches_are_the_only_changes(name: str, old: str) -> None:
+    # SHOP-20, 2026-12-17: AC-3 said $5.99, the test checked the $9.99 the page showed
+    before = get_prompt(name, old).template.splitlines()
+    after = get_prompt(name, MISMATCHES[name]).template.splitlines()
+    assert [line for line in before if line not in after] == []
+    added = [line for line in after if line not in before]
+    assert added[0].startswith("- mismatches: only when a page you explored contradicts")
+    assert (
+        after.index(added[0])
+        == after.index("  - code: the complete TypeScript file for that scenario.") + 1
+    )
+    rule = after.index(
+        "- Expected values come from the plan, never from the page. Assert exactly the value the"
+    )
+    assert rule == after.index("  such as toBeVisible or toHaveText, or with toHaveURL.") + 1
+    assert len(added) == 5 + 4
+
+
+# the versions with the expected-values rule; the next ones check locators in the browser
+MISMATCHES = {
+    "automation_write": "v16",
+    "automation_write_hosted": "v13",
+    "automation_write_external": "v5",
+    "automation_write_hosted_external": "v5",
+}
+LOCATOR_SECTIONS = (
+    "## Intelligent locator generation",
+    "## Live browser locator validation and refinement",
+)
+LOCATOR_FIELDS = (
+    "      - confidence: high, medium, low.",
+    "      - validated: true/false.",
+    "      - reason: why this locator strategy was selected.",
+)
+
+
+@pytest.mark.parametrize(("name", "old"), list(MISMATCHES.items()))
+def test_the_locator_rules_are_the_only_changes(name: str, old: str) -> None:
+    # 2026-12-19, at the user's request: a locator priority list, two locator sections, and
+    # three locator fields; the writer may check its locators with Playwright MCP
+    before = get_prompt(name, old).template.splitlines()
+    after = get_prompt(name).template.splitlines()
+    removed = [line for line in before if line not in after]
+    assert len(removed) == 2 and removed[0].startswith("- Prefer role, then text, label")
+    added = [line for line in after if line not in before]
+    assert all(section in added for section in LOCATOR_SECTIONS)
+    target = after.index(next(line for line in after if line.startswith("      - target:")))
+    fields = after.index(LOCATOR_FIELDS[0])
+    assert after[fields : fields + 3] == list(LOCATOR_FIELDS) and fields > target
+    assert after.index(LOCATOR_SECTIONS[1]) < after.index("## Rules for scripts")
+    assert "- " not in after and "- Prefer semantic locators using the following priority:" in after
+
+
+@pytest.mark.parametrize("name", list(MISMATCHES))
+def test_the_locator_rules_are_in_the_rule_list(name: str) -> None:
+    # every write variant must carry the registry's live-validation rules (scored in Step 10)
+    text = _flat(get_prompt(name).template)
+    for rule in (
+        "Use Playwright MCP to validate doubtful or ambiguous locators against the actual "
+        "application.",
+        "Allow a maximum of three refinement attempts per unresolved locator.",
+        "Do not change scenario steps or expected results merely to make locator validation pass.",
+    ):
+        assert rule in text
+
+
+@pytest.mark.parametrize(
+    "name", ["automation_write", "automation_write_external"]
+)
+def test_write_prompts_include_scenario_data_and_supported_pom_actions(name: str) -> None:
+    spec = get_prompt(name)
+    text = _flat(spec.template)
+    assert "<test_cases> (when given)" in text
+    assert "<locators> (when given)" in text
+    actions = "click, fill, check, uncheck, select_option and press"
+    assert f"Supported page-object action steps are {actions}" in text
+    assert all(i in _flat(spec.template) for i in spec.instructions)
+
+
+def test_the_hosted_write_prompts_do_not_know_the_subgraph() -> None:
+    for name in ("automation_write_hosted", "automation_write_hosted_external"):
+        spec = get_prompt(name)
+        assert "<locators>" not in spec.template
+        assert all(i in _flat(spec.template) for i in spec.instructions)
+
+
+@pytest.mark.parametrize("name", ["test_design", "test_design_hosted"])
+def test_test_design_v3_only_adds_the_priority(name: str) -> None:
+    before = get_prompt(name, "v2").template.splitlines()
+    after = get_prompt(name, "v3").template.splitlines()
+    assert [line for line in before if line not in after] == []
+    added = [line for line in after if line not in before]
+    assert len(added) == 2 + 4 and added[0].startswith("  - relative_priority: its place among")
+    assert added[2].startswith("- Set relative_priority by the functionality")
+
+
+@pytest.mark.parametrize("name", ["test_design", "test_design_hosted"])
+def test_test_design_v4_only_forbids_made_up_accounts(name: str) -> None:
+    before = get_prompt(name, "v3").template.splitlines()
+    after = get_prompt(name).template.splitlines()
+    assert [line for line in before if line not in after] == []
+    assert len([line for line in after if line not in before]) == 3
+
+
+@pytest.mark.parametrize("name", ["automation_flat_test", "automation_flat_test_external"])
+def test_the_flat_example_becomes_page_objects(name: str) -> None:
+    """The prompt's own example has to get through the code that reads the answers."""
+    example = get_prompt(name).render().text.split("```ts\n", 2)[-1].split("```", 1)[0]
+    made = to_page_objects(example, Seen((PRODUCTS_PAGE, LOGIN_PAGE)))
+    assert made.problems == () and "getBy" not in made.code
+    assert [p.name for p in made.pages] == ["LoginPage", "InventoryPage"]

@@ -17,19 +17,30 @@ from ollama import ResponseError
 from pydantic import HttpUrl, ValidationError
 
 from agentic_qa.agents.automation import (
+    BUDGET_SPENT,
+    GATE_HINTS,
     MAX_SCHEMA_ERRORS,
+    NO_ANSWER,
     AutomationAgentError,
     Explored,
+    answer_in_text,
     collect,
     first_tool_call_only,
+    gate_error_text,
     latest_per_page,
     make_automation_node,
+    refusal_text,
+    refuse_typed_passwords,
     schema_error_text,
+    to_pages,
     to_scripts,
+    with_codes,
+    with_pages,
     write_message,
 )
-from agentic_qa.automation.gate import PASSED, GateResult
+from agentic_qa.automation.gate import PASSED, GateProblem, GateResult
 from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.graph import AsyncNode
 from agentic_qa.knowledge import plan_query
 from agentic_qa.prompts.registry import get_prompt
@@ -38,6 +49,7 @@ from agentic_qa.state import (
     AutomationDraft,
     GeneratedScript,
     Locator,
+    OllamaAutomationDraft,
     OllamaLocator,
     OllamaPageModel,
     PageModel,
@@ -62,6 +74,7 @@ from tests.fakes import (
     fake_model,
     final_turn,
     script_call,
+    structured_call,
     tool_turn,
 )
 from tests.knowledge.fakes import FakeRetriever, chunk
@@ -115,7 +128,7 @@ class ScriptedGate:
         self.seen: list[tuple[Path, list[str]]] = []
 
     def __call__(
-        self, folder: Path, scripts: Sequence[GeneratedScript], settings: Settings
+        self, folder: Path, scripts: Sequence[GeneratedScript], settings: EngineConfig
     ) -> GateResult:
         self.seen.append((folder, sorted(p.name for p in folder.glob("*.spec.ts"))))
         return next(self.results)
@@ -123,16 +136,25 @@ class ScriptedGate:
 
 def _node(
     model: ToolCallingFake,
-    settings: Settings,
+    settings: EngineConfig,
     gate: ScriptedGate,
     browser: FakeBrowser,
     *,
     ollama: bool = True,
+    write_tools: bool = False,
 ) -> AsyncNode:
     """ollama=True by default: most tests here cover the Ollama answer format and its
-    workarounds (DRAFT is in that format). Hosted-model tests pass ollama=False."""
+    workarounds (DRAFT is in that format). Hosted-model tests pass ollama=False.
+    write_tools=False by default: the tool-free write call; the browser tests pass True."""
     return make_automation_node(
-        model, EXPLORE, WRITE, settings=settings, tools_factory=browser, gate=gate, ollama=ollama
+        model,
+        EXPLORE,
+        WRITE,
+        settings=settings,
+        tools_factory=browser,
+        gate=gate,
+        ollama=ollama,
+        write_tools=write_tools,
     )
 
 
@@ -199,6 +221,330 @@ async def test_gate_errors_go_back_once_then_pass(sandbox_settings: Settings) ->
     assert "did not pass the checks: (eslint) sc-1.spec.ts: no raw locators" in retry
     assert update["events"][0].detail.endswith("gate=eslint,passed")
     assert update["events"][0].detail.startswith("attempt=2")
+
+
+# The gate output of SHOP-11 (2026-12-17): Claude sent the same code on both attempts.
+WEB_FIRST = "playwright/prefer-web-first-assertions"
+SHOP_11 = GateResult(
+    ok=False,
+    stage="eslint",
+    errors="sc-2.spec.ts\n  3:24  error  Replace allTextContents() with toHaveText()  ...",
+    problems=(
+        GateProblem("sc-2.spec.ts", "Replace allTextContents() with toHaveText()", 3, WEB_FIRST),
+        GateProblem("sc-4.spec.ts", "Replace allTextContents() with toHaveText()", 2, WEB_FIRST),
+    ),
+)
+SHOP_11_FILES = {
+    "sc-2.spec.ts": "import { test } from '../fixtures';\ntest('SC-2', async () => {\n"
+    "  const names = await productsPage.productHeadings.allTextContents();\n});",
+    "sc-4.spec.ts": "test('SC-4', async () => {\n"
+    "  const names = await products.productHeadings.allTextContents();\n});",
+}
+
+
+def test_gate_error_text_quotes_the_failing_lines_and_says_how_to_fix_them() -> None:
+    text = gate_error_text(SHOP_11, SHOP_11_FILES)
+    assert text.startswith("(eslint) sc-2.spec.ts")  # the raw text stays first
+    assert (
+        "sc-2.spec.ts:3: const names = await productsPage.productHeadings.allTextContents();"
+        in text
+    )
+    assert "sc-4.spec.ts:2: const names = await products.productHeadings.allTextContents();" in text
+    assert text.count(f"- {WEB_FIRST}:") == 1  # one hint per rule
+    assert "await expect(locator).toHaveText([...])" in text
+
+
+def test_gate_error_text_gives_the_docs_of_a_rule_without_a_hint() -> None:
+    url = "https://example.test/rules/other"
+    other = GateProblem("sc-2.spec.ts", "Something", 3, "some/other-rule", url)
+    nodocs = GateProblem("sc-2.spec.ts", "Else", 3, "no/docs")
+    text = gate_error_text(GateResult(False, "eslint", "x", (other, nodocs)), SHOP_11_FILES)
+    assert "sc-2.spec.ts:3: const names" in text  # still quoted
+    assert f"- some/other-rule: see {url}" in text
+    assert "no/docs" not in text.split("How to fix")[1]
+
+
+def test_gate_error_text_quotes_tsc_lines_and_leaves_unplaced_errors_as_they_are() -> None:
+    tsc = GateResult(
+        ok=False,
+        stage="tsc",
+        errors="sc-2.spec.ts(3,5): error TS2304: x",
+        problems=(GateProblem("sc-2.spec.ts", "x", 3, "TS2304"),),
+    )
+    assert "sc-2.spec.ts:3: const names" in gate_error_text(tsc, SHOP_11_FILES)
+    plain = GateResult(ok=False, stage="tsc", errors="type error")
+    assert gate_error_text(plain, SHOP_11_FILES) == "(tsc) type error"
+    gone = GateResult(False, "eslint", "e", (GateProblem("gone.spec.ts", "x", 1, ""),))
+    assert gate_error_text(gone, SHOP_11_FILES) == "(eslint) e"
+
+
+def test_gate_error_text_keeps_quotes_and_hints_when_the_raw_text_is_long() -> None:
+    long = GateResult(False, "eslint", SHOP_11.errors + "x" * 5000, SHOP_11.problems)
+    text = gate_error_text(long, SHOP_11_FILES, 600)
+    assert len(text) <= 600
+    assert text.rstrip().endswith("never with a fixed list.")  # the hint survived the cut
+    assert "sc-4.spec.ts:2:" in text
+
+
+def test_the_unused_variable_of_shop_11_has_a_hint() -> None:
+    # attempt 2 of SHOP-11 (trace 5b7f250c…): the assertion went, the variable stayed
+    rule = "@typescript-eslint/no-unused-vars"
+    unused = GateProblem("sc-2.spec.ts", "'names' is assigned a value but never used.", 3, rule)
+    text = gate_error_text(GateResult(False, "eslint", "e", (unused,)), SHOP_11_FILES)
+    assert f"- {rule}: {GATE_HINTS[rule]}" in text
+
+
+def test_failing_specs_are_known_only_when_every_problem_is_in_a_spec() -> None:
+    assert SHOP_11.failing_specs() == frozenset({"sc-2.spec.ts", "sc-4.spec.ts"})
+    page = GateProblem("pages/products.page.ts", "x", 1)
+    assert GateResult(False, "eslint", "e", (*SHOP_11.problems, page)).failing_specs() is None
+    assert GateResult(False, "eslint", "e", (GateProblem("", "crash"),)).failing_specs() is None
+    assert GateResult(False, "tsc", "type error").failing_specs() is None  # nothing placed
+    assert PASSED.failing_specs() is None
+
+
+def test_a_gate_result_survives_the_isolated_runner() -> None:
+    result = GateResult(False, "eslint", "e", SHOP_11.problems, (("sc-2.spec.ts", "code"),))
+    assert GateResult.from_json(json.loads(json.dumps(result.to_json()))) == result
+    with pytest.raises(ValueError, match="unknown gate stage"):
+        GateResult.from_json({**result.to_json(), "stage": "rm -rf"})
+
+
+async def test_the_retry_quotes_the_eslint_line_and_the_hint(sandbox_settings: Settings) -> None:
+    # a problem outside the specs (a page object): no repair, a whole new draft
+    scripts, _ = to_scripts(PLAN, AutomationDraft.model_validate(DRAFT))
+    first = scripts[0]
+    failed = GateResult(
+        ok=False,
+        stage="eslint",
+        errors="e",
+        problems=(
+            GateProblem(first.path, "Replace allTextContents()", 1, WEB_FIRST),
+            GateProblem("pages/login.page.ts", "x", 1, "no-restricted-syntax"),
+        ),
+    )
+    model = fake_model(*_explore_turns(), script_call(DRAFT), script_call(DRAFT))
+
+    await _node(model, sandbox_settings, ScriptedGate(failed, PASSED), FakeBrowser())(STATE)
+
+    retry = _text(model.calls[-1][-1])
+    assert "Answer again with all page objects and all scripts" in retry
+    assert f"{first.path}:1: {first.code.splitlines()[0].strip()}" in retry
+    assert GATE_HINTS[WEB_FIRST] in retry
+
+
+# ---- repair rounds: only the failing specs go back (SHOP-11, 2026-12-17) ------------------
+
+UNUSED = "@typescript-eslint/no-unused-vars"
+SC2_UNUSED = GOOD_SC2.replace(
+    "  await loginPage.goto();\n",
+    "  await loginPage.goto();\n  const names = await loginPage.username.allTextContents();\n",
+)
+
+
+# the line ESLint names: where the unused const is in SC2_UNUSED
+NAMES_LINE = next(i for i, t in enumerate(SC2_UNUSED.splitlines(), 1) if "const names" in t)
+
+
+def _unused(line: int = NAMES_LINE) -> GateResult:
+    return GateResult(
+        ok=False,
+        stage="eslint",
+        errors="sc-2.spec.ts\n  4:9  error  'names' is assigned a value but never used",
+        problems=(GateProblem("sc-2.spec.ts", "'names' is never used.", line, UNUSED),),
+    )
+
+
+def repair_call(*scripts: tuple[str, str]) -> AIMessage:
+    return structured_call(
+        "ScriptRepair", {"scripts": [{"scenario_id": i, "code": c} for i, c in scripts]}
+    )
+
+
+def _shop11_draft() -> dict[str, Any]:
+    return {**DRAFT, "scripts": [DRAFT["scripts"][0], {"scenario_id": "SC-2", "code": SC2_UNUSED}]}
+
+
+async def test_a_failing_spec_is_repaired_alone(sandbox_settings: Settings) -> None:
+    assert "const names" in SC2_UNUSED
+    model = fake_model(
+        *_explore_turns(), script_call(_shop11_draft()), repair_call(("SC-2", GOOD_SC2))
+    )
+    gate = ScriptedGate(_unused(), PASSED)
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    ask = _text(model.calls[-1][-1])
+    assert ask.startswith("These specs did not pass the checks: SC-2.")
+    assert "const names = await loginPage.username.allTextContents();" in ask  # its own code
+    assert f"sc-2.spec.ts:{NAMES_LINE}: const names" in ask and GATE_HINTS[UNUSED] in ask
+    assert "<page_object>" in ask and "export class LoginPage" in ask
+    assert "SC-1: valid login" not in ask  # the spec that passed is not sent again
+    assert _text(model.calls[-1][1]).startswith("Story id: KAN-1")  # same cached prefix
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    folder = sandbox_settings.sandbox_dir / "run-abc"
+    assert (folder / "sc-2.spec.ts").read_text() == GOOD_SC2
+    assert update["events"][0].detail.startswith("attempt=1 ")
+    assert update["events"][0].detail.endswith("repairs=1 gate=eslint,repair,passed")
+    assert len(model.calls) == 5  # 3 explore + 1 draft + 1 repair
+
+
+async def test_a_made_up_password_is_repaired_before_the_review(
+    sandbox_settings: Settings,
+) -> None:
+    """SHOP-15, 2026-12-24: 'secret_sauce' passed the gate, the login then failed."""
+    made_up = GOOD_SC1.replace("demoPassword)", "'secret_sauce')")
+    assert made_up != GOOD_SC1
+    draft = {**DRAFT, "scripts": [{"scenario_id": "SC-1", "code": made_up}, DRAFT["scripts"][1]]}
+    model = fake_model(*_explore_turns(), script_call(draft), repair_call(("SC-1", GOOD_SC1)))
+    gate = ScriptedGate(PASSED, PASSED)
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    ask = _text(model.calls[-1][-1])
+    # SC-2 checks a refused login: its wrong password stays
+    assert ask.startswith("These specs did not pass the checks: SC-1.")
+    assert "add demoPassword to the test's fixtures" in ask
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    assert update["events"][0].detail.endswith("repairs=1 gate=checks,repair,passed")
+
+
+def test_a_made_up_password_joins_the_problems_of_the_gate(sandbox_settings: Settings) -> None:
+    made_up = GOOD_SC1.replace("demoPassword)", "'secret_sauce')")
+    draft = OllamaAutomationDraft.model_validate(DRAFT).to_draft()
+    scripts = to_scripts(PLAN, with_codes(draft, {"SC-1": made_up}))[0]
+    pages = to_pages(draft, [LOGIN_PAGE])[0]
+    both = refuse_typed_passwords(_unused(), scripts, pages, PLAN, sandbox_settings)
+    assert both.failing_specs() == {"sc-1.spec.ts", "sc-2.spec.ts"} and both.stage == "eslint"
+    # your own app without test users has no fixture to use instead
+    own = sandbox_settings.model_copy(update={"target_kind": "external", "target_users": ()})
+    assert refuse_typed_passwords(PASSED, scripts, pages, PLAN, own) is PASSED
+
+
+def _pages(*data: dict[str, Any]) -> list[PageModel]:
+    return [PageModel.model_validate(d) for d in data]
+
+
+def test_a_repair_adds_to_a_page_object_and_removes_nothing() -> None:
+    draft = OllamaAutomationDraft.model_validate(DRAFT).to_draft()
+    extra = {"name": "orders", "locator": {"target": {"role": "link", "name": "Orders"}}}
+    (sent,) = _pages({"name": "LoginPage", "url_path": "/login", "elements": [extra]})
+    login = with_pages(draft, [sent], {"SC-1"}).pages[0]
+    assert [e.name for e in login.elements] == [
+        *(e["name"] for e in LOGIN_PAGE_DATA["elements"]),
+        "orders",
+    ]
+    assert login.actions == draft.pages[0].actions
+    assert with_pages(draft, [], {"SC-1"}) is draft
+
+
+def test_a_repair_does_not_change_what_a_passed_test_uses() -> None:
+    draft = OllamaAutomationDraft.model_validate(DRAFT).to_draft()
+    other = {"name": "signIn", "locator": {"target": {"text": "Login"}}}
+    (sent,) = _pages({"name": "LoginPage", "url_path": "/login", "elements": [other]})
+    with pytest.raises(ValueError, match="LoginPage.signIn is used by a test that passed"):
+        with_pages(draft, [sent], {"SC-1"})  # SC-2 passed with it
+    changed = with_pages(draft, [sent], {"SC-1", "SC-2"}).pages[0]
+    assert next(e for e in changed.elements if e.name == "signIn").locator.target.text == "Login"
+
+
+async def test_a_repair_answer_for_other_scenarios_is_ignored(sandbox_settings: Settings) -> None:
+    model = fake_model(
+        *_explore_turns(),
+        script_call(_shop11_draft()),
+        repair_call(("SC-1", "broken")),  # not asked for: SC-1 stays as it passed
+        repair_call(("SC-2", GOOD_SC2)),
+    )
+    gate = ScriptedGate(_unused(), PASSED)
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    assert update["events"][0].detail.endswith("repairs=2 gate=eslint,repair,eslint,repair,passed")
+
+
+async def test_a_spec_still_failing_is_dropped_when_enough_passed(
+    sandbox_settings: Settings,
+) -> None:
+    settings = sandbox_settings.model_copy(
+        update={"max_repair_rounds": 1, "min_gated_fraction": 0.5}
+    )
+    model = fake_model(
+        *_explore_turns(), script_call(_shop11_draft()), repair_call(("SC-2", SC2_UNUSED))
+    )
+    gate = ScriptedGate(_unused(), PASSED)  # the same code is not gated again
+
+    update = await _node(model, settings, gate, FakeBrowser())(STATE)
+
+    assert [s.scenario_ids for s in update["scripts"]] == [("SC-1",)]
+    assert gate.seen[-1][1] == ["sc-1.spec.ts"]  # the gate passed without it
+    detail = update["events"][0].detail
+    assert detail.endswith("repairs=1 dropped=SC-2 gate=eslint,repair,eslint,passed")
+    (missing,) = update["dropped_tests"]  # the reviewer is told
+    assert missing.scenario_id == "SC-2" and missing.title and missing.reason
+
+
+class Temperatures(ToolCallingFake):
+    """Notes the temperature of every call."""
+
+    temperature: float | None = None
+    used: list[float | None] = []
+
+    def _generate(self, *args: Any, **kwargs: Any) -> Any:
+        self.used.append(self.temperature)
+        return super()._generate(*args, **kwargs)
+
+
+SAME = ("SC-2", SC2_UNUSED)
+
+
+@pytest.mark.parametrize(("ollama", "warm"), [(True, 0.4), (False, None)])
+async def test_the_same_code_again_is_asked_for_once_more_and_warmer(
+    sandbox_settings: Settings, ollama: bool, warm: float | None
+) -> None:
+    draft = _shop11_draft() if ollama else hosted_draft(_shop11_draft())
+    turns = [*_explore_turns(), script_call(draft), repair_call(SAME)]
+    model = Temperatures(messages=iter([*turns, repair_call(("SC-2", GOOD_SC2))]), used=[])
+    gate = ScriptedGate(_unused(), PASSED)
+    update = await _node(model, sandbox_settings, gate, FakeBrowser(), ollama=ollama)(STATE)
+
+    assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
+    assert model.used == [None] * 5 + [warm]  # explore, draft and the first repair: as set
+    assert "did not change the failing code" not in _text(model.calls[-2][-1])
+    assert "did not change the failing code" in _text(model.calls[-1][-1])
+
+
+async def test_twice_the_same_code_goes_on_to_a_warmer_attempt(sandbox_settings: Settings) -> None:
+    turns = [*_explore_turns(), script_call(_shop11_draft()), repair_call(SAME), repair_call(SAME)]
+    model = Temperatures(messages=iter([*turns, script_call(DRAFT)]), used=[])
+    gate = ScriptedGate(_unused(), PASSED)  # max_repair_rounds is 3: the third is not used
+    settings = sandbox_settings.model_copy(update={"min_gated_fraction": 0.75})  # 1 of 2: too few
+    update = await _node(model, settings, gate, FakeBrowser())(STATE)
+
+    assert update["events"][0].detail.startswith("attempt=2 ")
+    assert model.used[-3:] == [None, 0.4, 0.4]
+
+
+async def test_too_few_passing_specs_fail_the_run(sandbox_settings: Settings) -> None:
+    settings = sandbox_settings.model_copy(
+        update={"max_repair_rounds": 0, "max_write_attempts": 1, "min_gated_fraction": 0.75}
+    )
+    model = fake_model(*_explore_turns(), script_call(_shop11_draft()))
+
+    with pytest.raises(AutomationAgentError, match=r"after 1 attempts \(gate: eslint\)"):
+        await _node(model, settings, ScriptedGate(_unused()), FakeBrowser())(STATE)
+    assert not (sandbox_settings.sandbox_dir / "run-abc").exists()
+
+
+async def test_eslint_fixes_are_kept_in_the_scripts(sandbox_settings: Settings) -> None:
+    fixed = GOOD_SC1.replace("valid login", "valid login (fixed)")
+    gate = ScriptedGate(GateResult(ok=True, stage="passed", fixed=(("sc-1.spec.ts", fixed),)))
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+
+    update = await _node(model, sandbox_settings, gate, FakeBrowser())(STATE)
+
+    assert update["scripts"][0].code == fixed  # the state holds what was gated
+    assert " autofixed=sc-1.spec.ts " in update["events"][0].detail
 
 
 async def test_two_failures_raise_and_discard_the_run(sandbox_settings: Settings) -> None:
@@ -369,6 +715,28 @@ async def test_a_draft_without_pages_is_a_schema_error(sandbox_settings: Setting
     model = fake_model(*_explore_turns(), script_call(v1_style), script_call(DRAFT))
     update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
     assert update["events"][0].detail.endswith("gate=schema,passed")
+
+
+async def test_every_refused_attempt_is_logged(
+    sandbox_settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    bad = script_call({**DRAFT, "scripts": []})
+    model = fake_model(*_explore_turns(), bad, bad)
+    with pytest.raises(AutomationAgentError, match="after 2 attempts"):
+        await _node(model, sandbox_settings, ScriptedGate(), FakeBrowser())(STATE)
+    assert "write attempt 1/2 refused: stage=schema" in caplog.text
+    assert "write attempt 2/2 refused: stage=schema" in caplog.text
+
+
+def test_the_log_says_when_an_answer_was_cut_off() -> None:
+    raw = AIMessage(
+        content="{",
+        response_metadata={"done_reason": "length"},
+        usage_metadata={"input_tokens": 10, "output_tokens": 6000, "total_tokens": 6010},
+    )
+    assert refusal_text("schema", raw, "not valid JSON") == (
+        "stage=schema stop=length output_tokens=6000 error=not valid JSON"
+    )
 
 
 async def test_a_schema_error_is_retried(sandbox_settings: Settings) -> None:
@@ -657,6 +1025,28 @@ def test_schema_error_text_without_a_hint_for_other_values() -> None:
     assert "'banana' is not allowed" in text and "is not a role" not in text
 
 
+def test_schema_error_text_says_what_to_do_instead_of_a_goto_step() -> None:
+    draft = _generic_heading_draft()
+    step = {"element": "username", "op": "goto", "arg": "/checkout"}
+    draft["pages"][0]["actions"] = [{"name": "open", "params": [], "steps": [step]}]
+    with pytest.raises(ValidationError) as caught:
+        AutomationDraft.model_validate(draft)
+    text = schema_error_text(caught.value)
+    assert "'goto' is not allowed as a step" in text and "checkoutPage.goto()" in text
+
+
+@pytest.mark.parametrize(
+    ("op", "hint"), [("navigate", "checkoutPage.goto()"), ("getText", "toHaveText")]
+)
+def test_schema_error_text_hints_for_invented_steps(op: str, hint: str) -> None:
+    draft = _generic_heading_draft()
+    step = {"element": "username", "op": op}
+    draft["pages"][0]["actions"] = [{"name": "act", "params": [], "steps": [step]}]
+    with pytest.raises(ValidationError) as caught:
+        AutomationDraft.model_validate(draft)
+    assert hint in schema_error_text(caught.value)
+
+
 def test_schema_error_text_finds_a_wrapped_error_and_caps_the_list() -> None:
     with pytest.raises(ValidationError) as caught:
         AutomationDraft.model_validate({"pages": [{}] * 4, "scripts": [{}] * 4})
@@ -854,14 +1244,19 @@ async def test_a_hosted_model_answers_in_the_hosted_format(sandbox_settings: Set
     assert [p.code for p in update["pages"]] == [p.code for p in same["pages"]]
 
 
-async def test_a_hosted_model_failing_twice_keeps_nothing(sandbox_settings: Settings) -> None:
-    # the Ollama answer format is a schema error for a hosted model; no _failed record (1.25)
+async def test_a_hosted_model_failing_twice_keeps_what_was_sent(
+    sandbox_settings: Settings,
+) -> None:
+    # the Ollama answer format is a schema error for a hosted model; kept for diagnosis too
+    # since SHOP-11 (1.25 was Ollama only)
     model = fake_model(*_explore_turns(), script_call(DRAFT), script_call(DRAFT))
 
     with pytest.raises(AutomationAgentError, match=r"gate: schema,schema\)") as caught:
         await _node(model, sandbox_settings, ScriptedGate(), FakeBrowser(), ollama=False)(STATE)
-    assert "sent and answered" not in str(caught.value)
-    assert not (sandbox_settings.sandbox_dir / "_failed").exists()
+    assert "sent and answered" in str(caught.value)
+    kept = sandbox_settings.sandbox_dir / "_failed" / "run-abc"
+    assert sorted(p.name for p in kept.iterdir())[-1] == "write_prompt.md"
+    assert not list(kept.glob("*.ts"))
 
 
 async def test_a_hosted_model_call_failing_mid_exploration_ends_the_run(
@@ -875,3 +1270,286 @@ async def test_a_hosted_model_call_failing_mid_exploration_ends_the_run(
         await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), ollama=False)(
             STATE
         )
+
+
+def test_every_script_gets_the_story_tag_and_the_writer_is_told_it() -> None:
+    scripts, problems = to_scripts(PLAN, AutomationDraft.model_validate(DRAFT))
+    assert problems == [] and {s.tag for s in scripts} == {"@KAN-1"}
+    assert write_message(PLAN, ["page"]).startswith("Story id: KAN-1\nStory tag: @KAN-1\n")
+
+
+# ---- "Review the tests" sent the tests back with a comment (2026-12-17) --------------------
+
+
+async def test_a_change_request_sends_the_reviewed_tests_and_the_comments(
+    sandbox_settings: Settings,
+) -> None:
+    from agentic_qa.state import GeneratedScript
+
+    reviewed = GeneratedScript(
+        path="sc-1.spec.ts", scenario_ids=("SC-1",), code="// the reviewed test", tag="@KAN-1"
+    )
+    state = STATE.model_copy(
+        update={
+            "scripts": (reviewed,),
+            "script_change_requests": ("use the menu", "also check the price"),
+        }
+    )
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(state)
+
+    write = _text(model.calls[-1][1])
+    assert "<previous_tests>\n// sc-1.spec.ts\n// the reviewed test" in write
+    assert "1. use the menu\n2. also check the price" in write
+    assert update["events"][0].detail.endswith("revision=2 gate=passed")
+
+
+async def test_without_a_change_request_the_message_has_no_previous_tests(
+    sandbox_settings: Settings,
+) -> None:
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+    await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
+    assert "<previous_tests>" not in _text(model.calls[-1][1])
+
+
+# ---- the page contradicts the plan (SHOP-20, 2026-12-17) ----------------------------------
+
+
+async def test_reported_mismatches_reach_the_review_once_and_only_for_kept_tests(
+    sandbox_settings: Settings,
+) -> None:
+    said = {"scenario_id": "SC-1", "expected": "$5.99", "observed": "$9.99"}
+    answer = {
+        **DRAFT,
+        "mismatches": [
+            said,
+            {**said, "expected": " $5.99 "},  # the same one again
+            {**said, "scenario_id": "SC-9"},  # no such test
+        ],
+    }
+    model = fake_model(*_explore_turns(), script_call(answer))
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
+
+    assert [m.model_dump() for m in update["expectation_mismatches"]] == [said]
+    assert " mismatches=SC-1 gate=passed" in update["events"][0].detail
+
+
+async def test_no_mismatch_clears_those_of_an_earlier_draft(sandbox_settings: Settings) -> None:
+    from agentic_qa.state import ExpectationMismatch
+
+    old = ExpectationMismatch(scenario_id="SC-1", expected="$5.99", observed="$9.99")
+    state = STATE.model_copy(update={"expectation_mismatches": (old,)})
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(state)
+    assert update["expectation_mismatches"] == ()
+
+
+# ---- the writer checks its locators in the browser (2026-12-19) ----------------------------
+
+
+def _write_turns(*answer: AIMessage, snapshots: int = 1) -> list[AIMessage]:
+    """The write step's turns: browser_snapshot calls, then the answer."""
+    return [tool_turn("browser_snapshot", {}, f"w{i}") for i in range(snapshots)] + list(answer)
+
+
+async def test_the_writer_checks_the_page_in_the_same_browser(sandbox_settings: Settings) -> None:
+    model = fake_model(*_explore_turns(), *_write_turns(script_call(DRAFT)))
+    gate, browser = ScriptedGate(PASSED), FakeBrowser()
+
+    update = await _node(model, sandbox_settings, gate, browser, write_tools=True)(STATE)
+
+    assert browser.opened == 1  # one browser: exploring and writing
+    assert [c[0] for c in browser.calls] == ["browser_navigate", "browser_snapshot"] * 1 + [
+        "browser_snapshot"
+    ]
+    # the write step's browser call is traced; the answer is not a browser call
+    assert [c.name for c in update["tool_calls"]] == [
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_snapshot",
+    ]
+    assert [u.node for u in update["usage"]] == ["automation_explore"] * 3 + [
+        "automation_write"
+    ] * 2
+    first_write = model.calls[3]
+    assert "Start URL: http://127.0.0.1:8000/login" in _text(first_write[-1])
+    assert isinstance(model.calls[4][-1], ToolMessage)  # it saw the snapshot, then answered
+    assert [s.path for s in update["scripts"]] == ["sc-1.spec.ts", "sc-2.spec.ts"]
+
+
+async def test_without_write_tools_the_writer_gets_no_browser(sandbox_settings: Settings) -> None:
+    model = fake_model(*_explore_turns(), script_call(DRAFT))
+
+    update = await _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser())(STATE)
+
+    assert "Start URL" not in _text(model.calls[-1][-1])
+    assert [c.name for c in update["tool_calls"]] == ["browser_navigate", "browser_snapshot"]
+
+
+async def test_browser_calls_past_the_budget_are_not_run(sandbox_settings: Settings) -> None:
+    settings = sandbox_settings.model_copy(update={"max_write_tool_calls": 1})
+    model = fake_model(*_explore_turns(), *_write_turns(script_call(DRAFT), snapshots=2))
+    browser = FakeBrowser()
+
+    await _node(model, settings, ScriptedGate(PASSED), browser, write_tools=True)(STATE)
+
+    assert [c[0] for c in browser.calls].count("browser_snapshot") == 2  # explore 1 + write 1
+    refused = model.calls[-1][-1]
+    assert isinstance(refused, ToolMessage) and refused.content == BUDGET_SPENT
+
+
+async def test_a_writer_out_of_turns_fails_the_attempt_and_retries(
+    sandbox_settings: Settings,
+) -> None:
+    settings = sandbox_settings.model_copy(update={"max_write_model_calls": 2})
+    model = fake_model(
+        *_explore_turns(),
+        *_write_turns(snapshots=2),  # attempt 1: two turns, no answer
+        *_write_turns(script_call(DRAFT), snapshots=0),  # attempt 2 answers at once
+    )
+
+    update = await _node(model, settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True)(
+        STATE
+    )
+
+    assert "gate=schema,passed" in update["events"][0].detail
+    retry = _text(model.calls[-1][-1])
+    assert retry.startswith("Your scripts did not pass the checks: " + NO_ANSWER)
+
+
+async def test_an_invalid_draft_with_the_browser_is_a_schema_error_retried(
+    sandbox_settings: Settings,
+) -> None:
+    bad = script_call({"pages": [], "scripts": DRAFT["scripts"]})
+    model = fake_model(*_explore_turns(), bad, script_call(DRAFT))
+
+    update = await _node(
+        model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True
+    )(STATE)
+
+    assert "gate=schema,passed" in update["events"][0].detail
+
+
+async def test_an_error_with_the_browser_open_is_raised_as_it_is(
+    sandbox_settings: Settings,
+) -> None:
+    # not wrapped in an ExceptionGroup by the browser's block: the CLI maps this to exit 5
+    model = fake_model(*_explore_turns(), *_write_turns(snapshots=0), final_turn("done"))
+    settings = sandbox_settings.model_copy(update={"max_write_attempts": 1})
+
+    with pytest.raises(AutomationAgentError, match="no gated scripts"):
+        await _node(model, settings, ScriptedGate(), FakeBrowser(), write_tools=True)(STATE)
+
+
+async def test_a_name_seen_only_by_the_writer_counts_as_grounded(
+    sandbox_settings: Settings,
+) -> None:
+    # exploring saw only the products page; the writer opened the login page itself
+    class ProductsFirst(FakeBrowser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.snapshots = iter([PRODUCTS_PAGE, LOGIN_PAGE])
+
+        def _tool(self, name: str, answer: str) -> BaseTool:
+            if name != "browser_snapshot":
+                return super()._tool(name, answer)
+
+            async def run(**kwargs: Any) -> str:
+                self.calls.append((name, kwargs))
+                return next(self.snapshots)
+
+            schema = {"type": "object", "properties": {}}
+            return StructuredTool.from_function(
+                coroutine=run, name=name, description=name, args_schema=schema
+            )
+
+    model = fake_model(*_explore_turns(), *_write_turns(script_call(DRAFT)))
+
+    update = await _node(
+        model, sandbox_settings, ScriptedGate(PASSED), ProductsFirst(), write_tools=True
+    )(STATE)
+
+    assert [p.path for p in update["pages"]] == ["pages/login.page.ts"]
+
+
+@pytest.mark.parametrize("ollama", [True, False])
+async def test_an_answer_sent_as_text_counts_for_ollama_only(
+    sandbox_settings: Settings, ollama: bool
+) -> None:
+    # gpt-oss:20b, 2026-12-23: a complete, valid draft in a ```json block, on both attempts
+    text = final_turn(f"Here it is:\n```json\n{json.dumps(DRAFT)}\n```")
+    settings = sandbox_settings.model_copy(update={"max_write_attempts": 1})
+    model = fake_model(*_explore_turns(), text)
+    node = _node(
+        model, settings, ScriptedGate(PASSED), FakeBrowser(), ollama=ollama, write_tools=True
+    )
+    if ollama:
+        assert [s.path for s in (await node(STATE))["scripts"]] == ["sc-1.spec.ts", "sc-2.spec.ts"]
+    else:
+        with pytest.raises(AutomationAgentError, match="without an AutomationDraft answer"):
+            await node(STATE)
+
+
+async def test_an_invalid_answer_in_text_says_what_is_wrong(sandbox_settings: Settings) -> None:
+    bad = final_turn('{"pages": [], "scripts": "none"}')
+    model = fake_model(*_explore_turns(), bad, final_turn(json.dumps(DRAFT)))
+    node = _node(model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True)
+    await node(STATE)
+    assert "scripts" in str(model.calls[-1][-1].content)
+
+
+def _login_draft(name: str = '"Login"', step: str = "", params: str = "") -> str:
+    """An answer in text with one page, whose button's name and click step are given as is."""
+    page = (
+        '{"name": "LoginPage", "url_path": "/login", "elements": [{"name": "loginButton", '
+        '"locator": {"target": {"role": "button", "name": ' + name + '}}}], "actions": [{"name": '
+        '"submit", "params": [' + params + '], "steps": [{"element": "loginButton", "op": '
+        '"click"' + step + "}]}]}"
+    )
+    code = json.dumps("await page.getByRole('button', { name: /Log in/i }).click();")
+    script = f'{{"scenario_id": "SC-1", "code": {code}}}'
+    return f'```json\n{{"pages": [{page}], "scripts": [{script}]}}\n```'
+
+
+@pytest.mark.parametrize("name", ["/Login/i", "/^Login$/"])
+def test_a_plain_expression_as_a_name_is_read_as_text(name: str) -> None:
+    draft, error = answer_in_text(AIMessage(_login_draft(name)))
+    assert error is None and draft is not None
+    assert draft.pages[0].elements[0].locator.target.name == "Login"
+    assert "name: /Log in/i }" in draft.scripts[0].code  # code keeps its expressions
+
+
+def test_any_other_expression_is_an_error_that_shows_the_place() -> None:
+    draft, error = answer_in_text(AIMessage(_login_draft("/Log(in|on)/i")))
+    assert draft is None
+    assert "/Log(in|on)/i" in str(error) and "never a regular expression" in str(error)
+
+
+def test_typescript_instead_of_json_is_named_as_such() -> None:
+    code = "```ts\nimport { BasePage } from './base.page';\nexport class LoginPage {}\n```"
+    draft, error = answer_in_text(AIMessage(code))
+    assert draft is None and "not one JSON object" in str(error)
+
+
+@pytest.mark.parametrize("step", [', "arg": "user"', ""])
+def test_a_click_passes_no_value_on(step: str) -> None:
+    draft, error = answer_in_text(AIMessage(_login_draft(step=step, params='"user"')))
+    assert error is None and draft is not None
+    action = draft.to_draft().pages[0].actions[0]
+    assert (action.params, action.steps[0].arg) == ((), None)
+
+
+async def test_after_an_unreadable_answer_the_next_call_has_no_tools_and_shows_it(
+    sandbox_settings: Settings,
+) -> None:
+    bad = _login_draft("/Log(in|on)/i")
+    model = fake_model(*_explore_turns(), final_turn(bad), final_turn(json.dumps(DRAFT)))
+    node = _node(
+        model, sandbox_settings, ScriptedGate(PASSED), FakeBrowser(), write_tools=True, ollama=True
+    )
+    update = await node(STATE)
+
+    assert "gate=schema,passed" in update["events"][0].detail
+    retry = _text(model.calls[-1][-1])
+    assert "<previous_answer>" in retry and "/Log(in|on)/i" in retry
+    assert "never a regular expression" in retry

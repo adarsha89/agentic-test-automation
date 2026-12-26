@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_qa.automation.pages import pages_json, render_fixtures
-from agentic_qa.config import PROJECT_ROOT, Settings
+from agentic_qa.engine.config import PROJECT_ROOT, EngineConfig
 from agentic_qa.state import GeneratedPage, GeneratedScript
 
 E2E_FIXTURES = PROJECT_ROOT / "e2e" / "fixtures"  # demoPassword + sameOriginOnly (Step 1)
@@ -34,7 +34,7 @@ class SandboxError(ValueError):
     """A path would leave the sandbox."""
 
 
-def run_dir(settings: Settings, run_id: str) -> Path:
+def run_dir(settings: EngineConfig, run_id: str) -> Path:
     if not _RUN_ID.fullmatch(run_id):  # the run id becomes a folder name
         raise SandboxError(f"unsafe run id: {run_id!r}")
     root = settings.sandbox_dir.resolve()
@@ -111,14 +111,14 @@ def discard(folder: Path) -> None:
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def failed_dir(settings: Settings, run_id: str) -> Path:
+def failed_dir(settings: EngineConfig, run_id: str) -> Path:
     """<sandbox>/_failed/<run_id>: kept for diagnosis after a run's specs never passed."""
     run_dir(settings, run_id)  # same run id rules
     return settings.sandbox_dir.resolve() / "_failed" / run_id
 
 
 def keep_failed(
-    settings: Settings, run_id: str, prompt: str, attempts: Sequence[dict[str, Any]]
+    settings: EngineConfig, run_id: str, prompt: str, attempts: Sequence[dict[str, Any]]
 ) -> Path:
     """Write what the write step was sent (write_prompt.md) and each answer with its error
     (attempt-N.json). The password never appears: the model only ever sees the placeholder."""

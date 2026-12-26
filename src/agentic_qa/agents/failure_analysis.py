@@ -11,12 +11,14 @@ The model never edits code, files a ticket, or decides alone whether a test is h
 A sync node, like the Execution Agent: LangGraph runs it in a thread under ainvoke.
 """
 
+import logging
 from typing import Any, cast
 
 from ai_qe_core.prompts import RenderedPrompt
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
+from ollama import ResponseError
 
 from agentic_qa.agents.automation import scenario_lines
 from agentic_qa.agents.execution import run_folder
@@ -29,10 +31,11 @@ from agentic_qa.analysis.guard import (
     data_guard,
     drift_guard,
     role_guard,
+    story_guard,
     ungrounded,
 )
 from agentic_qa.automation_repo.suite import suite_files
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.graph import Node, Update
 from agentic_qa.healing.assertions import find_fix
 from agentic_qa.integrations.db import users_of
@@ -45,6 +48,8 @@ from agentic_qa.state import (
     NodeEvent,
     WorkflowState,
 )
+
+log = logging.getLogger(__name__)
 
 NODE = "failure_analysis"
 MAX_ERROR_CHARS = 1000  # of a schema error, in the retry message
@@ -109,7 +114,14 @@ def diagnose(
     messages: list[BaseMessage] = [system, HumanMessage(shown)]
     usage: list[ModelUsage] = []
     for attempt in (1, 2):
-        out = cast(dict[str, Any], structured.invoke(messages))
+        try:
+            out = cast(dict[str, Any], structured.invoke(messages))
+        except ResponseError as exc:
+            # Ollama stopped the answer ("token repeat limit reached"). One test without a
+            # diagnosis must not end the run (SHOP-15, 2026-12-26): a person reviews it.
+            log.warning("%s: the model call failed: %s", facts.outcome.test_id, exc)
+            messages.append(HumanMessage("Your last answer was cut off. Answer again, shorter."))
+            continue
         raw = cast(AIMessage, out["raw"])
         usage.append(usage_from(raw, node=NODE, prompt_version=prompt.version_id))
         draft = out["parsed"]
@@ -133,7 +145,7 @@ def diagnose(
 
 
 def make_failure_analysis_node(
-    model: BaseChatModel, prompt: RenderedPrompt, settings: Settings
+    model: BaseChatModel, prompt: RenderedPrompt, settings: EngineConfig
 ) -> Node:
     # Built once per run: the same SystemMessage for every failure -> stable, cacheable prefix.
     structured = model.with_structured_output(DiagnosisDraft, include_raw=True)
@@ -178,6 +190,8 @@ def make_failure_analysis_node(
                 },
                 kinds.get(outcome.test_id),
             )
+            # the story's value against the app's: a product bug, never the test (SHOP-20)
+            checked = story_guard(checked, facts, state.expectation_mismatches)
             diagnoses.append(
                 assertion_guard(checked, fix.new if fix else None, fix.proof if fix else "")
             )

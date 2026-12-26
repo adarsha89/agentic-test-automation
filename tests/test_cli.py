@@ -68,6 +68,7 @@ PLAN: dict[str, Any] = {
         {
             "title": "Valid login shows Products",
             "kind": "positive",
+            "relative_priority": 1,
             "criterion_ids": ["AC-1"],
             "steps": ["log in with valid credentials"],
             "expected": ["the Products page is shown"],
@@ -75,10 +76,16 @@ PLAN: dict[str, Any] = {
     ]
 }
 NO_COVERAGE: dict[str, Any] = {"scenarios": [{**PLAN["scenarios"][0], "criterion_ids": ["AC-9"]}]}
-# The fake browser shows only the login page: a login-only page object and spec.
+# The fake browser shows only the login page: a login-only page object and spec. SC-1 is a valid
+# login, so not with the made-up password of GOOD_SC2.
+LOGIN_SPEC = (
+    GOOD_SC2.replace("'SC-2: ", "'SC-1: ")
+    .replace("'not-the-password'", "demoPassword")
+    .replace("loginPage })", "loginPage, demoPassword })")
+)
 SCRIPTS: dict[str, Any] = {
     "pages": [LOGIN_PAGE_DATA],
-    "scripts": [{"scenario_id": "SC-1", "code": GOOD_SC2.replace("'SC-2: ", "'SC-1: ")}],
+    "scripts": [{"scenario_id": "SC-1", "code": LOGIN_SPEC}],
 }
 HEALTH = "http://127.0.0.1:8000/health"
 
@@ -317,8 +324,9 @@ def test_failed_test_prints_the_error_and_artifacts(
     model = fake_model(draft_call(DRAFT), plan_call(PLAN), *_automation_calls(), diagnosis)
     _use_model(monkeypatch, model)
     # approve the scripts; the real failure analysis says locator_issue; the real healer
-    # can't find a page-object element (this recorded spec has none): no patch, no 2nd gate
-    monkeypatch.setattr("builtins.input", _answers("y"))
+    # can't find a page-object element (this recorded spec has none): no patch, no heal gate;
+    # "Review the failed run": try a repair, then (none found) an empty answer goes on
+    monkeypatch.setattr("builtins.input", _answers("y", "h", ""))
 
     assert main(STORY) == 0  # a failing TEST is a result (D28); Step 12 decides CI exit codes
     assert len(model.calls) == 7  # ... + one Failure Analysis call for the one failed test
@@ -327,7 +335,7 @@ def test_failed_test_prints_the_error_and_artifacts(
     out = capsys.readouterr().out
     assert "SC-2 failed" in out and "toBeVisible() failed" in out
     assert "artifacts: " in out and "/test-results" in out
-    assert "failure_analysis → self_healing → evaluation" in out
+    assert "failure_analysis → review_failures → self_healing → review_failures → evaluation" in out
     assert "not healed: SC-2 at locate: " in out
 
 
@@ -498,9 +506,12 @@ def test_the_report_is_written_into_the_run_folder(
 ) -> None:
     monkeypatch.setattr("builtins.input", _answers("y"))
     assert main(WITH_REPORT) == 0
-    line = capsys.readouterr().out.strip().splitlines()[-1]
+    line, short = capsys.readouterr().out.strip().splitlines()[-2:]
     assert line.startswith("report: ") and line.endswith("report.md (+ report.html)")
+    assert short.startswith("run report: ") and short.endswith("(+ run-report.html)")
     [md] = list(sandbox_settings.sandbox_dir.glob("*/report.md"))
+    brief = (md.parent / "run-report.md").read_text()
+    assert "## Were bugs drafted?" in brief and "## Was a draft pull request created?" in brief
     text = md.read_text()
     assert "## Results of run 1" in text and "| SC-1 | passed |" in text
     assert (md.parent / "report.html").read_text().startswith("<!DOCTYPE html>")
@@ -694,7 +705,7 @@ def _repo_files_answer(root: Path) -> dict[str, Any]:
     spec = (root / "tests" / "login.spec.ts").read_text(encoding="utf-8")
     head, _, _ = spec.rstrip().rpartition("});")
     added = (
-        "\n  test('SC-1: wrong password keeps you on login', { tag: '@regression' }, "
+        "\n  test('SC-1: wrong password keeps you on login', { tag: ['@regression', '@KAN-1'] }, "
         "async ({ page, loginPage, demoUser }) => {\n"
         "    await loginPage.open();\n"
         "    await loginPage.login(demoUser, 'not-the-password');\n"
@@ -748,7 +759,10 @@ def test_automation_repo_plans_first_and_the_write_step_gets_the_plan(
         plan_call(PLAN),
         structured_call("ChangePlanDraft", CHANGE_PLAN_ANSWER),
         *_automation_calls(),
-        structured_call("RepoChangesDraft", _repo_files_answer(root)),
+        # a local model writes one file per answer (D118): only the content
+        structured_call(
+            "RepoFileText", {"content": _repo_files_answer(root)["files"][0]["content"]}
+        ),
     )
     _use_model(monkeypatch, model)
     args = [a for a in STORY if a != "--no-report"]
@@ -767,7 +781,9 @@ def test_automation_repo_plans_first_and_the_write_step_gets_the_plan(
     repo_prompt = str(model.calls[-1][1].content)  # repo_write: current file + green tests
     assert "<repo_file>\npath: tests/login.spec.ts\naction: extend" in repo_prompt
     assert "<generated_spec>\nfile: sc-1.spec.ts" in repo_prompt
-    assert "evaluation → repo_write → approve_repo_changes → apply_repo_changes\n" in out
+    trail = "repo_write → approve_repo_changes → apply_repo_changes → check_repo_changes\n"
+    assert f"evaluation → {trail}" in out
+    assert "automation repo check: not run (run `npm ci` in" in out  # the copy has no Playwright
     branch = git(root, "branch", "--show-current")
     assert branch.startswith("agentic-qa/kan-1-")
     assert f"automation repo: 1 files changed on branch {branch}" in out
@@ -802,7 +818,7 @@ def test_a_rejected_change_plan_writes_no_tests(
     assert path == "requirement → test_design → repo_analysis → approve_change_plan"
 
 
-def test_no_change_plan_after_two_answers_is_its_own_exit(
+def test_no_change_plan_after_the_last_answer_is_its_own_exit(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _fake_repo(monkeypatch)
@@ -810,8 +826,7 @@ def test_no_change_plan_after_two_answers_is_its_own_exit(
     model = fake_model(
         draft_call(DRAFT),
         plan_call(PLAN),
-        structured_call("ChangePlanDraft", bad),
-        structured_call("ChangePlanDraft", bad),
+        *[structured_call("ChangePlanDraft", bad)] * 3,  # Ollama: three attempts
     )
     _use_model(monkeypatch, model)
     assert main([*STORY, "--automation-repo"]) == EXIT_NO_CHANGE_PLAN

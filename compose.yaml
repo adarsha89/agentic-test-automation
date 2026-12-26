@@ -1,0 +1,213 @@
+# The whole hosted stack on one laptop. Start it with ./deploy/local/up.sh (it makes the
+# passwords and builds the images). Only ports on 127.0.0.1 are published.
+name: agentic-qa
+
+x-server: &server
+  image: agentic-qa-server:local
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=512m"]
+
+x-server-env: &server-env
+  AWS_ACCESS_KEY_ID: test          # LocalStack takes any key
+  AWS_SECRET_ACCESS_KEY: test
+  SERVER_AWS_ENDPOINT_URL: http://localstack:4566
+  SERVER_AWS_PUBLIC_ENDPOINT_URL: http://localhost:4566
+  SERVER_WEB_ORIGIN: http://localhost:8080
+  SERVER_LLM_PROVIDER: ${SERVER_LLM_PROVIDER:-ollama}
+  SERVER_CHAT_MODEL: ${SERVER_CHAT_MODEL:-qwen2.5:14b-instruct}
+  SERVER_WRITE_LLM_PROVIDER: ${SERVER_WRITE_LLM_PROVIDER:-}  # the model that writes the tests: both, or
+  SERVER_WRITE_CHAT_MODEL: ${SERVER_WRITE_CHAT_MODEL:-}  # empty: the one above; needs provider ollama above
+  SERVER_FLAT_TESTS: ${SERVER_FLAT_TESTS:-false}  # true: write a flat test, code makes its page objects
+  SERVER_RUN_TIMEOUT_S: ${SERVER_RUN_TIMEOUT_S:-}  # empty: 3 hours with ollama, else 1 hour
+  SERVER_DEFAULT_SCENARIOS: ${SERVER_DEFAULT_SCENARIOS:-}  # test cases of a run that does not say, 1-20; empty: 4
+  SERVER_MAX_SCENARIOS: ${SERVER_MAX_SCENARIOS:-}  # the most a run may ask for, 1-20; empty: 20
+  SERVER_PRICE_INPUT_PER_MTOK: ${SERVER_PRICE_INPUT_PER_MTOK:-0}
+  SERVER_PRICE_OUTPUT_PER_MTOK: ${SERVER_PRICE_OUTPUT_PER_MTOK:-0}
+  SERVER_REQUIRE_DOMAIN_PROOF: ${SERVER_REQUIRE_DOMAIN_PROOF:-true}
+  SERVER_GITHUB_APP_ID: ${SERVER_GITHUB_APP_ID:-}
+  SERVER_GITHUB_APP_SLUG: ${SERVER_GITHUB_APP_SLUG:-}
+  SERVER_GITHUB_CLIENT_ID: ${SERVER_GITHUB_CLIENT_ID:-}
+  SERVER_GITHUB_CLIENT_SECRET: ${SERVER_GITHUB_CLIENT_SECRET:-}
+  SERVER_GITHUB_PRIVATE_KEY: ${SERVER_GITHUB_PRIVATE_KEY:-}
+  SERVER_SAMPLE_REPOSITORY: ${SERVER_SAMPLE_REPOSITORY:-adarsha89/sample-playwright-test-automation}
+  # customers' GitHub, Jira, Chroma and test sites are reached only through this proxy
+  HTTPS_PROXY: http://egress:3128
+  HTTP_PROXY: http://egress:3128
+  NO_PROXY: localhost,127.0.0.1,postgres,localstack,keycloak,chroma,launcher,mail,host.docker.internal
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/local/up.sh}
+      API_DB_PASSWORD: ${API_DB_PASSWORD}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD}
+      OWNER_DB_PASSWORD: ${OWNER_DB_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql
+      - ./deploy/local/postgres-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agentic_qa"]
+      interval: 3s
+      retries: 30
+    networks: [data]
+
+  migrate:
+    <<: *server
+    restart: "no"
+    command: ["python", "-m", "agentic_qa_server.db.migrate"]
+    environment:
+      SERVER_DATABASE_URL: postgresql+psycopg://aqa_owner:${OWNER_DB_PASSWORD}@postgres/agentic_qa
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [data]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    command: ["start-dev", "--import-realm", "--http-port=8080"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_PASSWORD}
+      KC_HOSTNAME: http://localhost:8081
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres/keycloak
+      KC_DB_USERNAME: postgres
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      JAVA_OPTS_KC_HEAP: -Xms128m -Xmx512m
+    volumes: ["./deploy/local/realm.json:/opt/keycloak/data/import/realm.json:ro"]
+    ports: ["127.0.0.1:8081:8080"]
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [data, front]
+
+  mail:                              # every email of the stack: http://localhost:8025
+    image: axllent/mailpit:v1.35.1
+    restart: unless-stopped
+    ports: ["127.0.0.1:8025:8025"]
+    networks: [data, front]
+
+  localstack:
+    image: localstack/localstack:4.14.0   # the last line that starts without an account
+    restart: unless-stopped
+    environment:
+      SERVICES: s3,sqs,kms
+      PERSISTENCE: "0"
+      WEB_ORIGIN: http://localhost:8080
+      KMS_KEY_MATERIAL: ${KMS_KEY_MATERIAL}
+      EXTRA_CORS_ALLOWED_ORIGINS: http://localhost:8080
+    volumes:
+      - ./deploy/local/localstack-init.sh:/etc/localstack/init/ready.d/10-resources.sh:ro
+    ports: ["127.0.0.1:4566:4566"]
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal kms describe-key --key-id alias/agentic-qa && awslocal sqs get-queue-url --queue-name agentic-qa-ingest"]
+      start_period: 120s
+      start_interval: 5s
+      interval: 60s
+      timeout: 10s
+    networks: [data, front]
+
+  chroma:
+    image: chromadb/chroma:1.5.9
+    restart: unless-stopped
+    environment: { ANONYMIZED_TELEMETRY: "FALSE" }
+    volumes: ["chroma:/data"]
+    networks: [data]                 # no port: only the worker needs it
+
+  egress:
+    <<: *server
+    command: ["python", "-m", "agentic_qa_server.isolation.egress"]
+    environment:
+      EGRESS_ALLOW: "*"
+      EGRESS_PRIVATE: ${ALLOWED_PRIVATE_HOSTS:-helpdesk:8200}
+    networks: [data, egress]
+
+  api:
+    <<: *server
+    command: ["uvicorn", "agentic_qa_server.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      <<: *server-env
+      SERVER_DATABASE_URL: postgresql+psycopg://aqa_api:${API_DB_PASSWORD}@postgres/agentic_qa
+      SERVER_STATE_SECRET: ${STATE_SECRET}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8000/api/health')"]
+      interval: 5s
+      retries: 20
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      localstack: { condition: service_healthy }
+      keycloak: { condition: service_started }
+    networks: [data, front]
+
+  worker:
+    <<: *server
+    command: ["python", "-m", "agentic_qa_server.worker.main"]
+    labels: { agentic-qa.role: worker }
+    stop_grace_period: 20s
+    environment:
+      <<: *server-env
+      SERVER_DATABASE_URL: postgresql+psycopg://aqa_worker:${WORKER_DB_PASSWORD}@postgres/agentic_qa
+      SERVER_LAUNCHER_TOKEN: ${LAUNCHER_TOKEN}
+      SERVER_ALLOWED_PRIVATE_HOSTS: ${ALLOWED_PRIVATE_HOSTS:-helpdesk:8200}
+      SERVER_ANTHROPIC_API_KEY: ${SERVER_ANTHROPIC_API_KEY:-}
+      SERVER_OPENAI_API_KEY: ${SERVER_OPENAI_API_KEY:-}
+      SERVER_SMTP_HOST: mail
+      SERVER_SMTP_PORT: "1025"
+      # Langfuse tracing, one switch for the whole app: values in deploy/local/server.env
+      SERVER_TRACING_ENABLED: ${SERVER_TRACING_ENABLED:-false}
+      SERVER_LANGFUSE_PUBLIC_KEY: ${SERVER_LANGFUSE_PUBLIC_KEY:-}
+      SERVER_LANGFUSE_SECRET_KEY: ${SERVER_LANGFUSE_SECRET_KEY:-}
+      SERVER_LANGFUSE_BASE_URL: ${SERVER_LANGFUSE_BASE_URL:-http://host.docker.internal:3000}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["work:/app/sandbox"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      localstack: { condition: service_healthy }
+      launcher: { condition: service_started }
+      chroma: { condition: service_started }
+    networks: [data, launch, outside]
+
+  launcher:                          # the only service that can use Docker
+    <<: *server
+    user: root                       # to open the Docker socket; it runs no customer code
+    command: ["uvicorn", "agentic_qa_server.isolation.launcher:create_app", "--factory", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
+    environment:
+      LAUNCHER_TOKEN: ${LAUNCHER_TOKEN}
+      LAUNCHER_PRIVATE_HOSTS: ${ALLOWED_PRIVATE_HOSTS:-helpdesk:8200}
+      LAUNCHER_EGRESS_NETWORK: agentic-qa_egress
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    networks: [launch]
+
+  web:
+    image: agentic-qa-web:local
+    restart: unless-stopped
+    environment:
+      CSP_CONNECT: "http://localhost:8081 http://localhost:4566"
+      NGINX_ENVSUBST_FILTER: CSP_
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: { api: { condition: service_healthy } }
+    networks: [front]
+
+  helpdesk:                          # the second sample application, as a customer's test site
+    <<: *server
+    command: ["python", "/app/sample_app/helpdesk.py"]
+    environment: { HELPDESK_HOST: 0.0.0.0, HELPDESK_PROOF: "${HELPDESK_PROOF:-}" }
+    volumes: ["./sample_app:/app/sample_app:ro"]
+    networks: [egress]
+
+networks:
+  front:
+  data: { internal: true }
+  launch: { internal: true }
+  egress:
+  outside:                           # the worker's way to the model (Ollama on this laptop)
+
+volumes:
+  postgres:
+  chroma:
+  work:

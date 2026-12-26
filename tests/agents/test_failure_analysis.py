@@ -265,20 +265,24 @@ def _graph_path(outcome: TestOutcome, answer: dict[str, Any], settings: Settings
     )
     config: RunnableConfig = {"configurable": {"thread_id": "run-1"}}
     graph.invoke(WorkflowState(run_id="run-1", story_id="K", story="s"), config, version="v2")
-    out = graph.invoke(Command(resume={"approved": True, "reviewer": "qa"}), config, version="v2")
+    graph.invoke(Command(resume={"approved": True, "reviewer": "qa"}), config, version="v2")
+    # "Review the failed run": try a repair (goes on when none is offered)
+    heal = {"approved": False, "try_healing": True, "reviewer": "qa"}
+    out = graph.invoke(Command(resume=heal), config, version="v2")
     return [e.node for e in out.value.events]
 
 
 def test_a_guarded_product_bug_goes_to_evaluation_not_healing(sandbox_settings: Settings) -> None:
     path = _graph_path(BADGE.outcome, DRIFT, sandbox_settings)  # model: ui_drift; guard: no
-    assert path[-3:] == ["execution", "failure_analysis", "evaluation"]
+    # not healed: the failed run is reviewed next (review_failures waits for its answer)
+    assert path[-3:] == ["failure_analysis", "review_failures", "evaluation"]
 
 
 def test_a_healable_diagnosis_still_reaches_self_healing(sandbox_settings: Settings) -> None:
     answer = {**TYPO_ANSWER, "evidence": TYPO_ANSWER["evidence"][:1]}  # quotes the error
     path = _graph_path(TYPO.outcome, answer, sandbox_settings)
-    # the stub self_healing proposes a patch; the run then waits for approve_heal
-    assert path[-3:] == ["execution", "failure_analysis", "self_healing"]
+    # the reviewer asked for a repair; the stub proposes one and the run waits for approve_heal
+    assert path[-3:] == ["failure_analysis", "review_failures", "self_healing"]
 
 
 def test_the_role_guard_blocks_healing_when_the_expected_role_is_not_on_the_page(
@@ -309,3 +313,25 @@ def test_page_objects_are_a_delimited_block_when_the_run_has_them(
     text = _human(model.calls[0])
     assert "<page_objects>\n// pages/login.page.ts" in text
     assert text.index("</spec>") < text.index("<page_objects>") < text.index("<error>")
+
+
+def test_an_answer_ollama_stopped_costs_one_diagnosis_not_the_run(
+    sandbox_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SHOP-15, 2026-12-26: "token repeat limit reached" while the second failure was analysed
+    ended the whole run."""
+    from ollama import ResponseError
+
+    class Stopped:
+        calls = 0
+
+        def invoke(self, _: Any) -> Any:
+            self.calls += 1
+            raise ResponseError("prediction aborted, token repeat limit reached")
+
+    stopped = Stopped()
+    model = fake_model(diagnosis_call(TYPO_ANSWER))
+    monkeypatch.setattr(type(model), "with_structured_output", lambda *_a, **_k: stopped)
+    update = _node(model, sandbox_settings)(_state(TYPO, settings=sandbox_settings))
+    assert update["diagnoses"] == () and stopped.calls == 2
+    assert "diagnosed=0" in update["events"][0].detail and "invalid=1" in update["events"][0].detail

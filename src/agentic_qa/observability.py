@@ -9,7 +9,8 @@
 - masking at export time: the demo passwords and the Jira token never leave the process
   (mask_otel_spans runs on every span, the CallbackHandler's included)
 
-Only the CLI builds a client; the agents never import this module.
+Only the CLI and the hosted worker (agentic_qa_server/worker/tracing.py) build a client; the
+agents never import this module.
 """
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -22,7 +23,7 @@ from langfuse import Langfuse, propagate_attributes
 from langfuse.langchain import CallbackHandler
 from langfuse.types import MaskOtelSpansParams, MaskOtelSpansResult, OtelSpanPatch
 
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.state import WorkflowState
 
 TRACE_NAME = "agentic-qa-run"
@@ -142,7 +143,7 @@ class LangfuseTracer:
         self._client.flush()
 
 
-def build_tracer(s: Settings, secrets: Sequence[str]) -> Tracer:
+def build_tracer(s: EngineConfig, secrets: Sequence[str]) -> Tracer:
     if not s.tracing_enabled:
         return NoopTracer()
     if s.langfuse_secret_key is None:  # unreachable: Settings' validator

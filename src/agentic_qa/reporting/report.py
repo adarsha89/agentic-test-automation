@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from agentic_qa.automation_repo.render import change_plan_markdown
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
+from agentic_qa.integrations.git import failures_accepted
 from agentic_qa.state import WorkflowState
 
 HISTORY_FILE = "history.jsonl"
@@ -67,7 +68,7 @@ def _who(decision: Any) -> str:
 # ---- model usage, cost, cache --------------------------------------------------------------
 
 
-def usage_rows(state: WorkflowState, settings: Settings) -> list[tuple[Cell, ...]]:
+def usage_rows(state: WorkflowState, settings: EngineConfig) -> list[tuple[Cell, ...]]:
     acc: dict[tuple[str, str], list[int | None]] = {}
     for u in state.usage:
         row = acc.setdefault((u.node, u.prompt_version), [0, 0, 0, None])
@@ -178,7 +179,7 @@ def _artifact(path: str | None, label: str) -> Cell:
 
 
 def build_sections(
-    state: WorkflowState, settings: Settings, history: Sequence[dict[str, Any]]
+    state: WorkflowState, settings: EngineConfig, history: Sequence[dict[str, Any]]
 ) -> list[Section]:
     s: list[Section] = []
     q = state.quality
@@ -209,14 +210,29 @@ def build_sections(
         lines = [
             f"Clarified: {c.question} → {c.answer} ({c.reviewer})" for c in state.clarifications
         ]
+        if req.not_covered:  # "What to cover" left them out
+            lines.append(f"What to cover: {_cut(state.focus)}")
+            lines += [f"Not covered, {c.id}: {_cut(c.text)}" for c in req.not_covered]
         s.append(Section(f"Requirement: {req.title}", lines, Table(("criterion", "text"), rows)))
 
     if state.plan:
         rows = [
-            (sc.id, sc.kind, ", ".join(sc.criterion_ids), _cut(sc.title))
+            (
+                sc.id,
+                str(sc.relative_priority or "-"),
+                sc.kind,
+                ", ".join(sc.criterion_ids),
+                _cut(sc.title),
+            )
             for sc in state.plan.scenarios
         ]
-        s.append(Section("Test plan", [], Table(("scenario", "kind", "criteria", "title"), rows)))
+        s.append(
+            Section(
+                "Test plan",
+                [],
+                Table(("scenario", "relative priority", "kind", "criteria", "title"), rows),
+            )
+        )
 
     if state.change_plan:
         cp = state.change_plan
@@ -399,6 +415,10 @@ def build_sections(
             f"Jira: {d.key} {'created' if d.created else 'already filed'} ({d.fingerprint})"
             + (f", linked to {d.linked_to}" if d.linked_to else "")
         )
+    if failures_accepted(state):
+        integ.append(f"Failing tests approved as they are: {_who(state.failure_review)}")
+    if state.failing_tests_approval:
+        integ.append(f"Tests failing because of these bugs: {_who(state.failing_tests_approval)}")
     if state.commit_draft:
         integ.append(f"Git: commit on {state.commit_draft.branch}, {_who(state.commit_approval)}")
     if state.commit:
@@ -501,7 +521,7 @@ def render_html(sections: Sequence[Section], title: str) -> str:
 
 
 def write_report(
-    state: WorkflowState, settings: Settings, folder: Path, *, record: bool = True
+    state: WorkflowState, settings: EngineConfig, folder: Path, *, record: bool = True
 ) -> tuple[Path, Path]:
     """report.md + report.html in the run folder; the run is appended to the history first,
     so the comparison includes it."""

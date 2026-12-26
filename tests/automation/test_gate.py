@@ -16,6 +16,7 @@ from agentic_qa.automation.gate import (
     PASSED,
     _env,
     listing_problems,
+    pom_problems,
     run_gate,
     script_problems,
 )
@@ -40,6 +41,25 @@ def _gate(settings: Settings, scripts: Sequence[GeneratedScript]) -> Any:
 
 def test_a_good_spec_has_no_problems() -> None:
     assert script_problems(_script(GOOD_SC1), "s3cret-demo") == []
+
+
+def test_a_page_object_that_does_not_exist_is_named() -> None:
+    code = GOOD_SC1.replace("import {", "// authenticatedPage\nimport {", 1)
+    code = code.replace("{ page, loginPage,", "{ page, authenticatedPage,")
+    models = [p.model.model_dump() for p in PAGES]
+    found = pom_problems(_script(code), models)
+    missing = next(p for p in found if p.rule == "pom-page")
+    assert "no page object for 'authenticatedPage': use one of loginPage, productsPage" in (
+        missing.message
+    )
+    assert "async (" in code.splitlines()[missing.line - 1]  # not the comment
+    assert pom_problems(_script(GOOD_SC1), models) == []
+
+
+def test_a_locator_in_the_spec_is_refused_with_its_line() -> None:
+    code = GOOD_SC1.replace("loginPage.goto()", "page.getByLabel('Username').click()")
+    (problem,) = script_problems(_script(code), "s3cret-demo")
+    assert "in the spec (line 4); an element or page that has none needs one in pages" in problem
 
 
 def test_texts_that_mention_from_or_import_are_no_imports() -> None:
@@ -235,7 +255,7 @@ def test_the_list_stage_checks_what_playwright_really_collected(
 ) -> None:
     # tsc and eslint pass; only the collected title is wrong. Skip the Python stage (it would
     # catch the title first) to prove the list stage checks it again from Playwright's view.
-    mocker.patch("agentic_qa.automation.gate.script_problems", return_value=[])
+    mocker.patch("agentic_qa.automation.gate._script_problems", return_value=[])
     result = _gate(sandbox_settings, [_script(GOOD_SC1.replace("'SC-1: ", "'SC-9: "))])
     assert (result.ok, result.stage) == (False, "list")
     assert "sc-1.spec.ts: test title 'SC-9: valid login" in result.errors
@@ -256,3 +276,96 @@ def test_gate_subprocesses_get_no_secrets(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("APP_DEMO_PASSWORD", "leak")
     env = _env(Path("/x"))
     assert set(env) == {"PATH", "HOME", "E2E_GENERATED_DIR", "NO_COLOR"}
+
+
+# ---- SHOP-11 (2026-12-17): problems are placed, ESLint fixes what it can -------------------
+
+
+def test_an_unused_variable_is_placed_with_its_rule_and_docs(sandbox_settings: Settings) -> None:
+    spec = GOOD_SC1.replace(
+        "  await loginPage.goto();\n",
+        "  await loginPage.goto();\n  const names = await loginPage.username.allTextContents();\n",
+    )
+    result = _gate(sandbox_settings, [_script(spec), _script(GOOD_SC2, "SC-2")])
+    assert (result.ok, result.stage) == (False, "eslint")
+    assert result.failing_specs() == frozenset({"sc-1.spec.ts"})  # only this spec goes back
+    (problem,) = result.problems
+    assert problem.rule == "@typescript-eslint/no-unused-vars"
+    assert spec.splitlines()[problem.line - 1].strip().startswith("const names")
+    assert problem.docs.startswith("https://typescript-eslint.io/rules/no-unused-vars")
+    assert "'names' is assigned a value but never used" in result.errors
+    assert str(PROJECT_ROOT) not in result.errors
+
+
+def test_eslint_fixes_a_read_then_compared_value_and_returns_the_code(
+    sandbox_settings: Settings,
+) -> None:
+    spec = GOOD_SC1.replace(
+        "  await expect(productsPage.heading).toBeVisible();",
+        "  expect(await productsPage.heading.textContent()).toBe('Products');",
+    )
+    assert spec != GOOD_SC1
+    result = _gate(sandbox_settings, [_script(spec)])
+    assert (result.ok, result.stage) == (True, "passed")
+    ((path, code),) = result.fixed
+    assert path == "sc-1.spec.ts"
+    assert "await expect(productsPage.heading).toHaveText('Products');" in code
+    folder = run_dir(sandbox_settings, "gate")
+    assert (folder / path).read_text() == code  # on disk as gated
+
+
+def test_a_type_error_is_placed(sandbox_settings: Settings) -> None:
+    result = _gate(sandbox_settings, [_script(TSC_BAD)])
+    (problem,) = result.problems
+    assert (problem.file, problem.rule) == ("sc-1.spec.ts", "TS2551")
+    assert "usernme" in TSC_BAD.splitlines()[problem.line - 1]
+    assert result.failing_specs() == frozenset({"sc-1.spec.ts"})
+
+
+def test_tsc_problems_outside_the_run_folder_are_not_placed() -> None:
+    from agentic_qa.automation.gate import tsc_problems
+
+    folder = PROJECT_ROOT / "sandbox" / "x"
+    out = (
+        "sandbox/x/sc-1.spec.ts(3,5): error TS2304: Cannot find name 'a'.\n"
+        "e2e/fixtures/index.ts(1,1): error TS1005: ';' expected.\n"
+        "  a continuation line\n"
+    )
+    found = tsc_problems(out, folder)
+    assert [(p.file, p.line, p.rule) for p in found] == [
+        ("sc-1.spec.ts", 3, "TS2304"),
+        ("", 1, "TS1005"),
+    ]
+
+
+# ---- the story tag (2026-12-17) --------------------------------------------------------------
+
+
+def _tagged(code: str, tag: str = "@KAN-1") -> GeneratedScript:
+    return GeneratedScript(path="sc-1.spec.ts", scenario_ids=("SC-1",), code=code, tag=tag)
+
+
+TAGGED_SC1 = GOOD_SC1.replace("async ({", "{ tag: '@KAN-1' }, async ({", 1)
+
+
+def test_a_spec_without_its_story_tag_is_sent_back() -> None:
+    (problem,) = script_problems(_tagged(GOOD_SC1), "s3cret-demo")
+    assert problem == (
+        "sc-1.spec.ts: tag the test with its story: "
+        "test('SC-1: …', { tag: '@KAN-1' }, async ({ page }) => { … })"
+    )
+    assert script_problems(_tagged(TAGGED_SC1), "s3cret-demo") == []
+    assert script_problems(_script(GOOD_SC1), "s3cret-demo") == []  # no tag asked: none needed
+
+
+def test_a_tagged_spec_passes_every_stage(sandbox_settings: Settings) -> None:
+    assert _gate(sandbox_settings, [_tagged(TAGGED_SC1)]) == PASSED
+
+
+def test_playwright_must_see_the_tag(sandbox_settings: Settings, mocker: MockerFixture) -> None:
+    # the Python check fooled (a tag in a comment, say): Playwright's listing still decides
+    mocker.patch("agentic_qa.automation.gate._script_problems", return_value=[])
+    result = _gate(sandbox_settings, [_tagged(GOOD_SC1)])
+    assert (result.ok, result.stage) == (False, "list")
+    assert "sc-1.spec.ts: Playwright sees no @KAN-1 tag" in result.errors
+    assert result.failing_specs() == frozenset({"sc-1.spec.ts"})  # a repair, not a redraft

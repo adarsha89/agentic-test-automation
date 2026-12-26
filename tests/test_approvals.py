@@ -39,6 +39,10 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         "diff": "",
     },
     "defects": {"kind": "approve_defects", "defects": [{"summary": "MODEL TEXT"}, {}]},
+    "failing": {
+        "kind": "approve_failing_tests",
+        "failing_tests": [{"test_id": "SC-2", "bug": "KAN-41", "root_cause": "MODEL TEXT"}],
+    },
     "commit_test_repo": _commit("test_repo"),
     "commit_automation_repo": _commit("automation_repo"),
 }

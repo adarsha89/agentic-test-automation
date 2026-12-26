@@ -11,23 +11,33 @@ from agentic_qa.agents.repo_write import (
     repo_change_problems,
     targets,
 )
+from agentic_qa.automation.expected_failures import mark
 from agentic_qa.automation_repo.apply import sha256
 from agentic_qa.automation_repo.chunking import analyze
 from agentic_qa.automation_repo.inventory import build_profile
+from agentic_qa.integrations.git import repo_commit_draft
 from agentic_qa.prompts.registry import get_prompt
 from agentic_qa.state import (
     ApprovalDecision,
     ChangePlan,
     ChangePlanDraft,
+    ExecutionResult,
+    FiledDefect,
+    GeneratedPage,
+    PageElement,
+    PageModel,
     RepoChangesDraft,
+    RepoCheck,
     RepoProfile,
     RepoWriteAction,
+    RepoWriteResult,
+    TestOutcome,
     WorkflowState,
 )
 from tests.automation_repo.conftest import DATA, git
 from tests.automation_repo.test_chunking_and_inventory import FILES
 from tests.fakes import fake_model, structured_call
-from tests.integrations.data import APPROVED, FAILED, GREEN, state
+from tests.integrations.data import APPROVED, BUG, FAILED, GREEN, state
 
 PROMPT = get_prompt("repo_write").render({})
 URL = "https://github.com/adarsha89/team-tests.git"
@@ -75,7 +85,8 @@ def _current(path: str) -> str:
 def _spec() -> str:
     head, _, _ = _current("tests/login.spec.ts").rstrip().rpartition("});")
     return (
-        head + "\n  test('SC-1: logout returns to login', async ({ page, loginPage }) => {\n"
+        head + "\n  test('SC-1: logout returns to login', { tag: '@KAN-7' }, "
+        "async ({ page, loginPage }) => {\n"
         "    await loginPage.open();\n    await expect(page).toHaveURL(/login/);\n  });\n});\n"
     )
 
@@ -91,7 +102,8 @@ def _page() -> str:
 
 NEW_SPEC = (
     "import { expect, test } from '../fixtures';\n\n"
-    "test('SC-2: wrong password shows an error', async ({ loginPage, demoUser }) => {\n"
+    "test('SC-2: wrong password shows an error', { tag: '@KAN-7' }, "
+    "async ({ loginPage, demoUser }) => {\n"
     "  await loginPage.login(demoUser, 'wrong');\n"
     "  await expect(loginPage.errorMessage).toBeVisible();\n});\n"
 )
@@ -342,3 +354,203 @@ def test_apply_reports_a_changed_clone_instead_of_writing(repo_copy: tuple[Path,
     assert update["events"][0].detail.startswith("error=the clone has uncommitted changes: ")
     assert "repo_write" not in update
     assert not (root / "tests/login-errors.spec.ts").exists()
+
+
+def test_a_ported_spec_without_the_story_tag_goes_back() -> None:
+    from agentic_qa.agents.repo_write import repo_change_problems
+    from agentic_qa.state import RepoChangesDraft
+
+    untagged = NEW_SPEC.replace("{ tag: '@KAN-7' }, ", "")
+    draft = RepoChangesDraft.model_validate(_answer(**{"tests/login-errors.spec.ts": untagged}))
+    problems = repo_change_problems(draft, targets(_plan()), FIXTURE, KNOWN, (), "@KAN-7")
+    assert problems == [
+        "tests/login-errors.spec.ts: tag every test you add with the story, next to the repo's "
+        "own tags: test('SC-1: …', { tag: '@KAN-7' }, async ({ page }) => { … })"
+    ]
+    tagged = RepoChangesDraft.model_validate(_answer())
+    assert repo_change_problems(tagged, targets(_plan()), FIXTURE, KNOWN, (), "@KAN-7") == []
+
+
+def test_a_known_failure_must_carry_its_mark_in_the_repo_file(repo_copy: tuple[Path, str]) -> None:
+    """D116: the tests are approved although they fail; the repo's copy says so, or goes back."""
+    root, commit = repo_copy
+    failed = tuple(
+        TestOutcome(test_id=i, status="failed", duration_ms=1, error="x") for i in ("SC-1", "SC-2")
+    )
+    known = _green(_plan(commit)).model_copy(
+        update={
+            "execution": ExecutionResult(outcomes=failed, exit_code=1),
+            "diagnoses": tuple(BUG.model_copy(update={"test_id": i}) for i in ("SC-1", "SC-2")),
+            "filed_defects": (
+                FiledDefect(
+                    fingerprint="aqa-0000abcd",
+                    key="KAN-50",
+                    created=True,
+                    test_ids=("SC-1", "SC-2"),
+                ),
+            ),
+        }
+    )
+    bugs = {"SC-1": "KAN-50", "SC-2": "KAN-50"}
+    right = _answer(
+        **{
+            "tests/login.spec.ts": mark(_spec(), bugs),
+            "tests/login-errors.spec.ts": mark(NEW_SPEC, bugs),
+        }
+    )
+    node, model = _node(root, commit, _answer(), right)
+    out = node(known)
+    assert "test.fail(true, 'Known bug KAN-50 (SC-1)" in out["repo_changes"].diff
+    asked = str(model.calls[0][-1].content)
+    assert "ran against the app" in asked and "test.fail(true, 'Known bug KAN-50" in asked
+    assert "attempt=2" in out["events"][0].detail
+    assert "missing as the first line" in out["events"][0].detail
+
+
+def test_tests_approved_while_failing_are_ported_as_they_are(repo_copy: tuple[Path, str]) -> None:
+    """D117: "Review the failed run" approved: the failures don't keep the tests out."""
+    root, commit = repo_copy
+    red = _green(_plan(commit)).model_copy(update={"execution": FAILED})
+    accepted = red.model_copy(update={"failure_review": APPROVED})
+    node, model = _node(root, commit, _answer())
+    out = node(accepted)
+    assert out["repo_changes"].files and "test.fail" not in out["repo_changes"].diff
+    asked = str(model.calls[0][-1].content)
+    assert "ran against the app" in asked and "do not fix, weaken or skip them" in asked
+
+    written = RepoWriteResult(
+        branch=out["repo_changes"].branch, files=tuple(f.path for f in out["repo_changes"].files)
+    )
+    check = RepoCheck(ran=True, outcomes=FAILED.outcomes)
+    done = {**out, "repo_changes_approval": APPROVED, "repo_write": written, "repo_check": check}
+    done = {k: v for k, v in done.items() if k in WorkflowState.model_fields and k != "events"}
+    draft = repo_commit_draft(accepted.model_copy(update=done))  # they fail in the repo too
+    assert draft is not None and "Failing tests: " in draft.message
+    assert repo_commit_draft(red.model_copy(update=done)) is None  # nobody approved them
+
+
+def test_an_answer_ollama_stopped_does_not_stop_the_run(
+    repo_copy: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ollama import ResponseError
+
+    class Stopped:
+        def invoke(self, _: Any) -> Any:
+            raise ResponseError("prediction aborted, token repeat limit reached")
+
+    root, commit = repo_copy
+    model = fake_model(structured_call("RepoChangesDraft", _answer()))
+    monkeypatch.setattr(type(model), "with_structured_output", lambda *_a, **_k: Stopped())
+    node = make_repo_write_node(model, PROMPT, root=root, profile=_profile(root, commit))
+    out = node(_green(_plan(commit)))
+    assert "repo_changes" not in out and "token repeat limit" in out["events"][0].detail
+
+
+# ---- one file per answer (D118) ------------------------------------------------------------
+
+FILE_PROMPT = get_prompt("repo_write_file").render({})
+ORDER = ["pages/login.page.ts", "tests/login-errors.spec.ts", "tests/login.spec.ts"]
+
+
+def _file_node(root: Path, commit: str, *contents: str) -> tuple[Any, Any]:
+    model = fake_model(*(structured_call("RepoFileText", {"content": c}) for c in contents))
+    node = make_repo_write_node(
+        model,
+        PROMPT,
+        root=root,
+        profile=_profile(root, commit),
+        secrets=("s3cret-demo",),
+        file_prompt=FILE_PROMPT,
+    )
+    return node, model
+
+
+def _ran(plan: ChangePlan) -> WorkflowState:
+    """A green run whose page used the one locator _page() adds."""
+    alert = PageElement.model_validate({"name": "alert", "locator": {"target": {"role": "alert"}}})
+    page = GeneratedPage(
+        path="pages/login.page.ts",
+        model=PageModel(
+            name="LoginPage",
+            url_path="/login",
+            elements=(alert,),
+        ),
+        code="readonly alert = this.page.getByRole('alert');",
+    )
+    return _green(plan).model_copy(update={"pages": (page,)})
+
+
+def test_files_are_asked_for_one_at_a_time(repo_copy: tuple[Path, str]) -> None:
+    """SHOP-15, 2026-12-26: gpt-oss:20b answered the first of four files and stopped, twice."""
+    root, commit = repo_copy
+    node, model = _file_node(root, commit, _page(), NEW_SPEC, _spec())
+    out = node(_ran(_plan(commit)))
+    assert sorted(f.path for f in out["repo_changes"].files) == sorted(ORDER)
+    assert out["events"][0].detail.endswith(
+        "attempts=login.page.ts:1,login-errors.spec.ts:1,login.spec.ts:1"
+    )
+    asked = [str(m[-1].content) for m in model.calls]
+    for text, path in zip(asked, ORDER, strict=True):
+        assert text.rsplit("Write this file now: ", 1)[1].startswith(path)
+    assert "<written_file>" not in asked[0]
+    assert "<written_file>\npath: pages/login.page.ts" in asked[1]  # the spec sees the page
+    same = asked[0].split("Write this file now")[0]
+    assert all(text.startswith(same) for text in asked)  # Ollama reads the shared part once
+
+
+def test_a_bad_file_is_asked_again_alone(repo_copy: tuple[Path, str]) -> None:
+    root, commit = repo_copy
+    bad = NEW_SPEC.replace("test(", "test.only(")
+    node, model = _file_node(root, commit, _page(), bad, NEW_SPEC, _spec())
+    out = node(_ran(_plan(commit)))
+    assert "login-errors.spec.ts:2" in out["events"][0].detail and len(out["usage"]) == 4
+    again = str(model.calls[2][-1].content)
+    assert "remove .only" in again and "<your_last_answer>" in again and "test.only(" in again
+
+
+def test_a_file_that_never_passes_ends_the_step_not_the_run(repo_copy: tuple[Path, str]) -> None:
+    root, commit = repo_copy
+    guessed = _page().replace("getByRole('alert')", "locator('.error')")
+    node, _ = _file_node(root, commit, guessed, guessed, guessed)
+    out = node(_ran(_plan(commit)))
+    assert "repo_changes" not in out and len(out["usage"]) == 3
+    detail = out["events"][0].detail
+    assert detail.startswith("error=pages/login.page.ts not written after 3 attempts (0 of 3")
+    assert "never used against the app: '.error'" in detail
+
+
+def test_the_plans_code_sketches_are_not_shown(repo_copy: tuple[Path, str]) -> None:
+    root, commit = repo_copy
+    plan = _plan(commit)
+    items = tuple(i.model_copy(update={"details": "input[name=guess]"}) for i in plan.items)
+    node, model = _file_node(root, commit, _page(), NEW_SPEC, _spec())
+    node(_ran(plan.model_copy(update={"items": items})))
+    assert "input[name=guess]" not in str(model.calls[0][-1].content)
+
+
+def test_each_known_bugs_mark_goes_into_its_own_spec(repo_copy: tuple[Path, str]) -> None:
+    root, commit = repo_copy
+    plan = _plan(commit)
+    items = tuple(
+        i.model_copy(update={"scenario_ids": ("SC-2",)}) if "errors" in i.path else i
+        for i in plan.items
+    )
+    failed = tuple(
+        TestOutcome(test_id=i, status="failed", duration_ms=1, error="x") for i in ("SC-1", "SC-2")
+    )
+    filed = FiledDefect(
+        fingerprint="aqa-0000abcd", key="KAN-50", created=True, test_ids=("SC-1", "SC-2")
+    )
+    known = _ran(plan.model_copy(update={"items": items})).model_copy(
+        update={
+            "execution": ExecutionResult(outcomes=failed, exit_code=1),
+            "diagnoses": tuple(BUG.model_copy(update={"test_id": i}) for i in ("SC-1", "SC-2")),
+            "filed_defects": (filed,),
+        }
+    )
+    errors, login = mark(NEW_SPEC, {"SC-2": "KAN-50"}), mark(_spec(), {"SC-1": "KAN-50"})
+    node, model = _file_node(root, commit, _page(), NEW_SPEC, errors, login)
+    out = node(known)
+    assert out["repo_changes"].diff.count("test.fail(true, 'Known bug KAN-50") == 2
+    again = str(model.calls[2][-1].content).rsplit("did not pass the checks", 1)[1]
+    assert "(SC-2)" in again and "(SC-1)" not in again
