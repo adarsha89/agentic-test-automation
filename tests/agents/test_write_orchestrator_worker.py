@@ -147,8 +147,8 @@ async def test_the_suite_is_merged_and_gated_as_a_whole(
     assert update["events"][0].detail == (
         "workers=2 scripts=2 page_objects=1 tool_calls=2 "
         "write_attempts=2 suite_retries=0 "
-        "attempts=SC-1.write1-drafted,SC-1.suite1-accepted,"
-        "SC-2.write1-drafted,SC-2.suite1-accepted "
+        "attempts=SC-1.write1-drafted@writer,SC-1.suite1-accepted@passed,"
+        "SC-2.write1-drafted@writer,SC-2.suite1-accepted@passed "
         "renamed=LoginPage.loginButton->LoginPage.signIn gate=passed"
     )
     # failure analysis and healing read these (D45)

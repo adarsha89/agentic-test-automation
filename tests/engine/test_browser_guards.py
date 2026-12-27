@@ -81,9 +81,13 @@ def test_external_prompts_name_no_shopflow_user() -> None:
 
 def test_the_gate_refuses_a_placeholder_or_password_of_any_user() -> None:
     for leak in ("{{secret:admin}}", "pw-admin"):
-        script = GeneratedScript(
-            path="sc-1.spec.ts", scenario_ids=("SC-1",), code=f"test('SC-1: x', () => '{leak}')"
+        code = (
+            "import { expect, test } from './fixtures';\n"
+            "test('SC-1: x', async ({ loginPage }) => {\n"
+            f"  await expect(loginPage.password).toHaveValue('{leak}');\n"
+            "});\n"
         )
+        script = GeneratedScript(path="sc-1.spec.ts", scenario_ids=("SC-1",), code=code)
         [problem] = script_problems(script, ["pw-admin"], "credentials")
         assert "credentials fixture" in problem
 

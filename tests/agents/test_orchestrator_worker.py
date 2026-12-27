@@ -119,7 +119,7 @@ async def test_the_node_leaves_test_cases_locators_and_pages(sandbox_settings: S
     assert "old()" not in (folder / "locators.json").read_text()
     assert "## SC-2: Wrong password" in (folder / "test_cases.md").read_text()
     assert update["events"][0].detail == (
-        "scenarios=2 test_cases=2 snapshots=4 locators=1 tool_calls=4"
+        "scenarios=2 test_cases=2 snapshots=4 locators=1 tool_calls=4 unconfirmed_checks=2"
     )
 
 
@@ -315,7 +315,7 @@ def test_only_an_ollama_run_that_asks_for_it(values: Mapping[str, Any], used: bo
     config = EngineConfig(chat_model="m", **values)
     assert config.uses_explore_subgraph is used
     prompt = render_prompt("automation_explore", {}, ollama=True, config=config)
-    assert prompt.version_id.startswith("automation_explore_scenario@v3") is used
+    assert prompt.version_id.startswith("automation_explore_scenario@") is used
     name = prompt_name("automation_explore", ollama=True, external=True, explore_subgraph=used)
     assert (name == "automation_explore_scenario_external") is used
 

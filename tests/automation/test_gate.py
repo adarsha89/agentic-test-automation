@@ -198,7 +198,7 @@ def test_a_type_error_fails_at_tsc_with_a_short_relative_message(
 ) -> None:
     result = _gate(sandbox_settings, [_script(TSC_BAD)])
     assert (result.ok, result.stage) == (False, "tsc")
-    assert "sc-1.spec.ts" in result.errors and "usernme" in result.errors
+    assert "sc-1.spec.ts" in result.errors and "toHaveURl" in result.errors
     assert str(PROJECT_ROOT) not in result.errors  # no absolute paths go to the model
 
 
@@ -318,7 +318,7 @@ def test_a_type_error_is_placed(sandbox_settings: Settings) -> None:
     result = _gate(sandbox_settings, [_script(TSC_BAD)])
     (problem,) = result.problems
     assert (problem.file, problem.rule) == ("sc-1.spec.ts", "TS2551")
-    assert "usernme" in TSC_BAD.splitlines()[problem.line - 1]
+    assert "toHaveURl" in TSC_BAD.splitlines()[problem.line - 1]
     assert result.failing_specs() == frozenset({"sc-1.spec.ts"})
 
 

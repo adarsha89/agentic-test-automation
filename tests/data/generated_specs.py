@@ -180,8 +180,8 @@ TSC_BAD = """import { expect, test } from './fixtures';
 
 test('SC-1: valid login shows the Products page', async ({ page, loginPage }) => {
   await loginPage.goto();
-  await loginPage.usernme.fill('standard_user');
-  await expect(page).toHaveURL(/login/);
+  await loginPage.username.fill('standard_user');
+  await expect(page).toHaveURl(/login/);
 });
 """
 

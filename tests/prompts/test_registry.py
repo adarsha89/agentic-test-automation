@@ -214,7 +214,7 @@ def test_failure_prompt_defines_every_category_and_leaks_no_label() -> None:
 def test_explore_v3_is_the_default_and_says_click_do_not_guess_urls() -> None:
     # 2026-12-10: qwen2.5 navigated to a guessed /cart/checkout instead of clicking "Checkout"
     spec = get_prompt("automation_explore")
-    assert spec.version == "v5"
+    assert spec.version == "v6"
     text = _flat(spec.render().text)
     assert "click the link or button in the latest snapshot" in text
     assert "Never guess a URL" in text
@@ -253,7 +253,7 @@ def test_hosted_write_prompt_has_the_original_locator_format_and_no_ollama_rules
 def test_write_prompts_say_which_names_are_reserved(name: str) -> None:
     # SHOP-17, 2026-12-10: an action named goto on both attempts (Claude)
     spec = get_prompt(name)
-    assert spec.version == {"automation_write": "v19", "automation_write_hosted": "v15"}[name]
+    assert spec.version == {"automation_write": "v20", "automation_write_hosted": "v16"}[name]
     assert "Never name an element or action page, goto or constructor" in _flat(spec.render().text)
     # v5 keeps v4's naming rule (Ollama); the hosted prompt still has no Ollama-only rules
     assert ("its own name" in _flat(spec.render().text)) == (name == "automation_write")
@@ -395,9 +395,9 @@ DESCRIBED = {
 LATER = {
     "test_design": "v4",
     "test_design_hosted": "v4",
-    "automation_explore": "v5",
-    "automation_write": "v19",
-    "automation_write_hosted": "v15",
+    "automation_explore": "v6",
+    "automation_write": "v20",
+    "automation_write_hosted": "v16",
     "failure_analysis": "v3",
 }
 
@@ -510,6 +510,13 @@ MISMATCHES = {
     "automation_write_external": "v5",
     "automation_write_hosted_external": "v5",
 }
+# the versions that added the locator rules; later ones reword them
+LOCATOR_RULES = {
+    "automation_write": "v17",
+    "automation_write_hosted": "v14",
+    "automation_write_external": "v6",
+    "automation_write_hosted_external": "v6",
+}
 LOCATOR_SECTIONS = (
     "## Intelligent locator generation",
     "## Live browser locator validation and refinement",
@@ -526,7 +533,7 @@ def test_the_locator_rules_are_the_only_changes(name: str, old: str) -> None:
     # 2026-12-19, at the user's request: a locator priority list, two locator sections, and
     # three locator fields; the writer may check its locators with Playwright MCP
     before = get_prompt(name, old).template.splitlines()
-    after = get_prompt(name).template.splitlines()
+    after = get_prompt(name, LOCATOR_RULES[name]).template.splitlines()
     removed = [line for line in before if line not in after]
     assert len(removed) == 2 and removed[0].startswith("- Prefer role, then text, label")
     added = [line for line in after if line not in before]

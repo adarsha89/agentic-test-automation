@@ -249,7 +249,7 @@ class LoginPages(TwoPages):
 def login_turns(password: str, n: int) -> list[AIMessage]:
     return [
         tool_turn("browser_type", {"element": "Password", "text": password}, f"t{n}"),
-        tool_turn("browser_click", {"element": "Login"}, f"l{n}"),
+        tool_turn("browser_click", {"element": "Login button", "target": "e9"}, f"l{n}"),
     ]
 
 
@@ -326,20 +326,22 @@ SKIPS = {  # Login is on /login, which the test has left
 
 
 @pytest.mark.parametrize("fixed", [True, False])
-async def test_a_test_case_that_skips_a_page_is_asked_for_once_more(
+async def test_a_test_case_that_skips_a_page_is_explored_again(
     sandbox_settings: Settings, fixed: bool
 ) -> None:
     skips = structured_call("DraftedTestCase", SKIPS)
-    model = fake_model(*turns(), skips, DONE if fixed else skips)
+    again = [DONE] if fixed else [structured_call("DraftedTestCase", SKIPS) for _ in range(2)]
+    model = fake_model(*turns(), skips, *again)
     found, _ = await run(model, sandbox_settings)
 
-    assert len(model.calls) == 4 and len(found.usage) == 4
+    assert len(model.calls) == len(found.usage) == (4 if fixed else 5)
     asked = str(model.calls[3][-1].content)
-    assert 'Step 3 uses "Login", which is on /login' in asked and "<test_case>" in asked
-    assert "<page>" in str(model.calls[3][-2].content)  # what the browser saw and did
-    assert found.test_case is not None
-    assert found.test_case.steps == tuple((CASE if fixed else SKIPS)["steps"])
-    assert len(found.test_case.step_problems) == (0 if fixed else 1)
+    assert 'Step 3: Click the "Login" button' in asked and "verified on /login" in asked
+    if fixed:
+        assert found.test_case is not None and found.coverage_problems == ()
+        assert found.test_case.steps == tuple(CASE["steps"])
+    else:  # fail closed: no test case from steps nobody saw work
+        assert found.test_case is None and len(found.coverage_problems) == 1
 
 
 async def test_a_model_that_repeated_itself_goes_on_exploring(sandbox_settings: Settings) -> None:

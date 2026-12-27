@@ -139,8 +139,8 @@ def _script_problems(
         problems.append(f"tag the test with its story: {tag_example(script.tag)}")
     if re.search(r"\b[a-z][a-z0-9+.-]*://", code, re.IGNORECASE):
         problems.append("use relative URLs, for example page.goto('/login')")
-    modules = (next(g for g in m.groups() if g) for m in _MODULE.finditer(code))
-    for module in dict.fromkeys(modules):
+    modules = dict.fromkeys(next(g for g in m.groups() if g) for m in _MODULE.finditer(code))
+    for module in modules:
         if module != ALLOWED_MODULE:
             problems.append(
                 f"imports '{module}'; import only test and expect from './fixtures' "
@@ -158,7 +158,8 @@ def _script_problems(
         if fixture_import
         else set()
     )
-    if imported != {"expect", "test"}:
+    # a wrong module is already reported above, with the same fix
+    if imported != {"expect", "test"} and all(m == ALLOWED_MODULE for m in modules):
         problems.append("import exactly expect and test from './fixtures'")
     built = list(re.finditer(r"\bpage\.(?:getBy[A-Za-z]+|locator|frameLocator)\s*\(", code))
     if built:
