@@ -359,8 +359,7 @@ class PageStoreMiddleware(AgentMiddleware[Any, Any, Any]):
                     and isinstance(accessible_name, str)
                     and accessible_name.strip()
                 ):
-                    locator = role_locator(role, accessible_name)
-                    found = [(f'{role} "{accessible_name}"', locator)]
+                    found = [(f'{role} "{accessible_name}"', role_locator(role, accessible_name))]
             elif name == "browser_verify_text_visible":  # has no target: read the code it ran
                 match = re.search(
                     r"^await expect\(page\.(.+)\)\.toBeVisible\(\);$", text, re.MULTILINE
@@ -814,12 +813,15 @@ def build_scenario_graph(
             updated: dict[str, Any] = {}
             try:
                 async for value in agent.astream(
-                    {
-                        "messages": [
-                            *history,
-                            HumanMessage(COVERAGE_REEXPLORE.format(gap=first.describe())),
-                        ]
-                    },
+                    cast(
+                        Any,
+                        {
+                            "messages": [
+                                *history,
+                                HumanMessage(COVERAGE_REEXPLORE.format(gap=first.describe())),
+                            ]
+                        },
+                    ),
                     stream_mode="values",
                 ):
                     updated = cast(dict[str, Any], value)
@@ -976,7 +978,7 @@ def build_scenario_graph(
             EXPLORED_IN_PART.format(where=where),
             PartOfTestCase,
         )
-        coverage_problems: list[str] = []
+        coverage_problems = []
         unproven = []
         not_reached: list[str] = []
         if drafted is not None:

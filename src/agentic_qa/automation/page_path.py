@@ -311,9 +311,9 @@ def step_coverage_gaps(
         verified.setdefault(_path(page), set()).update(_plain(_key(name)) for name in names)
     by_name: dict[str, set[str]] = {}
     for page, names in verified.items():
-        for name in names:
-            if name:
-                by_name.setdefault(name, set()).add(page)
+        for known in names:
+            if known:
+                by_name.setdefault(known, set()).add(page)
 
     gaps: list[CoverageGap] = []
     here: set[str] = set()
