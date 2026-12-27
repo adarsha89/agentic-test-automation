@@ -2,11 +2,12 @@
 
 Every worker (agents/write_orchestrator_worker.py) writes its own page objects, so two of them
 bring a LoginPage. Pages are the same when they have the same url_path; elements when they
-render the same locator; actions when they do the same steps. What is the same is kept once,
-under the first name. What only shares a name gets a number (submit -> submit2). The specs
-follow every new name.
+render the same locator, or one that differs only in `exact` and finds the same element in every
+snapshot; actions when they do the same steps. What is the same is kept once, under the first
+name. What only shares a name gets a number (submit -> submit2). The specs follow every new name.
 
-    merge_drafts([(spec code, its page models), …]) -> ([spec code, …], [page model, …], renamed)
+    merge_drafts([(spec code, its page models), …], snapshots)
+        -> ([spec code, …], [page model, …], renamed)
 """
 
 import re
@@ -15,8 +16,8 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
-from agentic_qa.automation.pages import render_locator
-from agentic_qa.state import ActionStep, PageAction, PageElement, PageModel
+from agentic_qa.automation.pages import render_locator, snapshot_elements, snapshot_path
+from agentic_qa.state import ActionStep, LocatorSpec, PageAction, PageElement, PageModel
 
 MAX_NAME = 40  # state.Member and PageModel.name
 
@@ -55,9 +56,38 @@ def _body(action: PageAction) -> tuple[object, ...]:
     return (len(action.params), steps)
 
 
-def _merge_page(into: PageModel, page: PageModel) -> tuple[PageModel, dict[str, str]]:
-    """`into` with what `page` adds, and old member -> new member. Raises ValidationError when
-    the result would be too large for one page object."""
+def _loose(spec: LocatorSpec) -> str:
+    """The locator without its `exact`."""
+    target = spec.target.model_copy(update={"exact": False})
+    return render_locator(spec.model_copy(update={"target": target}))
+
+
+def _finds(spec: LocatorSpec, snapshot: str) -> list[tuple[str, str]]:
+    role, name = spec.target.role, spec.target.name or ""
+    return [
+        (r, n)
+        for r, n in snapshot_elements(snapshot)
+        if r == role and (n == name if spec.target.exact else name.casefold() in n.casefold())
+    ]
+
+
+def _same_element(a: LocatorSpec, b: LocatorSpec, shown: Sequence[str]) -> bool:
+    """Only `exact` differs, and in every snapshot of the page both find the same one element.
+    SHOP-15 (2026-12-27): one test had it and the others not, so the suite got checkoutLink2,
+    login2, … "Cart" stays two: with a product in it the link is "Cart 1", not exactly "Cart"."""
+    if a.target.role is None or not a.target.name or _loose(a) != _loose(b):
+        return False
+    if not all(s.rstrip().endswith("```") for s in shown):
+        return False  # cut off: a second match may be further down
+    found = [(_finds(a, s), _finds(b, s)) for s in shown]
+    return any(x for x, _ in found) and all(x == y and len(x) <= 1 for x, y in found)
+
+
+def _merge_page(
+    into: PageModel, page: PageModel, shown: Sequence[str] = ()
+) -> tuple[PageModel, dict[str, str]]:
+    """`into` with what `page` adds, and old member -> new member. shown: the snapshots of this
+    page. Raises ValidationError when the result would be too large for one page object."""
     elements, actions = list(into.elements), list(into.actions)
     by_locator = {render_locator(e.locator): e.name for e in elements}
     # an element must not take the name of an action of the same page that is still to come
@@ -65,6 +95,12 @@ def _merge_page(into: PageModel, page: PageModel) -> tuple[PageModel, dict[str, 
     new_names: dict[str, str] = {}
     for element in page.elements:
         locator = render_locator(element.locator)
+        if locator not in by_locator:
+            twin = next(
+                (e.name for e in elements if _same_element(e.locator, element.locator, shown)), None
+            )
+            if twin is not None:
+                by_locator[locator] = twin
         if locator not in by_locator:
             name = _free(element.name, taken | set(new_names.values()))
             by_locator[locator] = name
@@ -115,9 +151,12 @@ def _rename(code: str, names: dict[str, _Names]) -> str:
     return used.sub(new, code)
 
 
-def merge_drafts(drafts: Sequence[Draft]) -> tuple[list[str], list[PageModel], list[str]]:
+def merge_drafts(
+    drafts: Sequence[Draft], snapshots: Sequence[str] = ()
+) -> tuple[list[str], list[PageModel], list[str]]:
     """The specs with their new names, the page objects of the suite, and what was renamed
-    ("LoginPage.submit->LoginPage.submit2"), in the drafts' order."""
+    ("LoginPage.submit->LoginPage.submit2"), in the drafts' order. snapshots: what exploring
+    saw; without them only locators written the same way are the same element."""
     merged: list[PageModel] = []
     codes: list[str] = []
     renamed: list[str] = []
@@ -131,8 +170,9 @@ def merge_drafts(drafts: Sequence[Draft]) -> tuple[list[str], list[PageModel], l
                 None,
             )
             if at is not None:
+                shown = [s for s in snapshots if snapshot_path(s) == _path(page)]
                 try:
-                    merged[at], members = _merge_page(merged[at], page)
+                    merged[at], members = _merge_page(merged[at], page, shown)
                 except ValidationError:  # too large together: a page object of its own
                     at = None
             if at is None:

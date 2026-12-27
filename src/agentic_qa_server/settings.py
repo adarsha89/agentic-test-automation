@@ -57,8 +57,8 @@ class ServerSettings(BaseSettings):
     # with llm_provider=ollama, as the subgraph it belongs to
     flat_tests: bool = False
     ollama_base_url: str = "http://host.docker.internal:11434"
-    # room for the write prompt, a refused answer and a new one
-    ollama_num_ctx: int = 20_480
+    # room for the write prompt, <repo_profile>, a refused answer and a retry (f3280777 hit 17k)
+    ollama_num_ctx: int = 32_768
     ollama_num_predict: int = 4_000
     # page objects and a test are long; an answer was cut off at 6000 (SHOP-15, 2026-12-25)
     ollama_write_num_predict: int = 10_000

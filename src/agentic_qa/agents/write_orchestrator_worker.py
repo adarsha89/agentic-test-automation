@@ -393,7 +393,8 @@ def make_write_scenarios_node(
                     [
                         ("", [p.model for p in suite.pages]),
                         (script.code, [p.model for p in written.pages]),
-                    ]
+                    ],
+                    snapshots,
                 )
                 scripts = [*suite.scripts, script.model_copy(update={"code": code})]
                 pages = to_generated(prune_unused(models, [s.code for s in scripts])[0])

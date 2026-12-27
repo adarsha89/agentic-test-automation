@@ -3,6 +3,8 @@ renamed, and every spec follows."""
 
 from typing import Any
 
+import pytest
+
 from agentic_qa.automation.merge import merge_drafts
 from agentic_qa.state import PageModel
 
@@ -69,6 +71,50 @@ def test_names_that_swap_are_not_renamed_twice() -> None:
     second = page("CartPage", "/cart", {"a": LOGIN, "b": USER})
     codes, pages, _ = merge_drafts([("", [first]), ("cartPage.a; cartPage.b;", [second])])
     assert codes[1] == "cartPage.b; cartPage.a;" and pages == [first]
+
+
+def shown(path: str, *lines: str, end: str = "\n```") -> str:
+    listed = "\n".join(f"- {line}" for line in lines)
+    return (
+        f"### Page\n- Page URL: http://127.0.0.1:8000{path}\n### Snapshot\n```yaml\n{listed}{end}"
+    )
+
+
+LOOSE = LOGIN | {"exact": False}
+LOGIN_SHOWN = shown("/login", 'textbox "Username" [ref=e1]', 'button "Login" [ref=e2]')
+
+
+@pytest.mark.parametrize(("old", "new"), [(LOOSE, LOGIN), (LOGIN, LOOSE)])
+def test_exact_or_not_is_the_same_element_when_every_snapshot_says_so(
+    old: dict[str, Any], new: dict[str, Any]
+) -> None:
+    """SHOP-15 (2026-12-27): checkoutLink2, and login2 for the action that used the copies."""
+    first = page("LoginPage", "/login", {"loginButton": old}, click("login", "loginButton"))
+    second = page("LoginPage", "/login", {"loginButton": new}, click("login", "loginButton"))
+    code = "loginPage.login(); loginPage.loginButton;"
+    codes, pages, renamed = merge_drafts([("", [first]), (code, [second])], [LOGIN_SHOWN])
+    assert codes[1] == code and renamed == []
+    assert pages == [first]  # the suite's own spelling stays
+
+
+@pytest.mark.parametrize(
+    "snapshots",
+    [
+        [],  # nothing to tell from
+        [shown("/other", 'button "Login"')],  # another page
+        [shown("/login", 'link "Login"')],  # never seen as a button
+        [LOGIN_SHOWN, shown("/login", 'button "Login 1"')],  # as "Cart" became "Cart 1"
+        [shown("/login", 'button "Login"', 'button "Login with a key"')],  # loose finds two
+        [shown("/login", 'button "Login"', 'button "Login"')],  # and so does exact
+        [shown("/login", 'button "Login"', end="\n… (cut)")],  # the rest is unknown
+    ],
+)
+def test_exact_or_not_stays_two_elements_when_they_may_differ(snapshots: list[str]) -> None:
+    first = page("LoginPage", "/login", {"loginButton": LOOSE})
+    second = page("LoginPage", "/login", {"loginButton": LOGIN})
+    codes, pages, _ = merge_drafts([("", [first]), ("loginPage.loginButton;", [second])], snapshots)
+    assert codes[1] == "loginPage.loginButton2;"
+    assert [e.name for e in pages[0].elements] == ["loginButton", "loginButton2"]
 
 
 def test_the_same_class_for_another_page_gets_a_number() -> None:

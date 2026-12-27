@@ -22,11 +22,13 @@ A failure here never fails the run: the sandbox tests are already green, or appr
 
 import posixpath
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
 from ai_qe_core.prompts import RenderedPrompt
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from ollama import ResponseError
@@ -44,6 +46,7 @@ from agentic_qa.automation_repo.apply import (
 )
 from agentic_qa.automation_repo.checkout import CheckoutError, tracked_files
 from agentic_qa.automation_repo.chunking import analyze
+from agentic_qa.automation_repo.inventory import profile_text
 from agentic_qa.automation_repo.port_checks import port_problems
 from agentic_qa.automation_repo.render import change_plan_block
 from agentic_qa.automation_repo.suite import (
@@ -66,10 +69,12 @@ from agentic_qa.integrations.git import (
     marked_scripts,
     should_commit,
 )
-from agentic_qa.llm import usage_from, warmer
+from agentic_qa.llm import for_structured_output, usage_from, warmer
 from agentic_qa.state import (
     ApprovalDecision,
+    ChangeItem,
     ChangePlan,
+    GeneratedPage,
     ModelUsage,
     NodeEvent,
     RepoChangesDraft,
@@ -107,6 +112,10 @@ _IMPORT = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"](\.{1,2}/
 _ONLY = re.compile(r"\b(?:test|it|describe)(?:\.describe)?\.only\s*\(")
 _SKIP = re.compile(r"\b(?:test|it|describe)(?:\.describe)?\.(?:skip|fixme)\s*\(")
 _RESOLVE_SUFFIXES = ("", ".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.js")
+_FENCE = re.compile(r"```([a-zA-Z]*)[ \t]*\n(.*?)\n[ \t]*```", re.DOTALL)
+_NON_IMPORTABLE_SUFFIXES = (".spec.ts", ".test.ts", ".setup.ts", ".teardown.ts")
+_MODULE_SUFFIXES = (".ts", ".tsx", ".js", ".mjs")
+_CALL_ERRORS = (ResponseError, OutputParserException, TimeoutError, httpx.TimeoutException)
 
 
 def _approved(decision: ApprovalDecision | None) -> bool:
@@ -133,6 +142,7 @@ def write_message(
     framework: str,
     plan: ChangePlan,
     listed: str = "Files to write (complete content of each): ",
+    profile: RepoProfile | None = None,
 ) -> str:
     to_write = targets(plan)
     parts = [
@@ -141,6 +151,8 @@ def write_message(
         change_plan_block(plan),
         listed + ", ".join(f"{p} ({a})" for p, a in sorted(to_write.items())),
     ]
+    if profile is not None:
+        parts.append(block("repo_profile", profile_text(profile)))
     shown: set[str] = set()
     for item in plan.items:
         if item.action == "create" or item.path in shown:
@@ -152,6 +164,20 @@ def write_message(
         action = to_write.get(item.path, "reuse")
         body = text[:MAX_REPO_FILE_SHOWN]
         parts.append(block("repo_file", f"path: {item.path}\naction: {action}\n{body}"))
+    if profile is not None:
+        for page_obj in profile.pages:
+            if page_obj.path in shown:
+                continue
+            shown.add(page_obj.path)
+            text = read_current(root, page_obj.path)
+            if text is None:
+                continue
+            parts.append(
+                block(
+                    "repo_file",
+                    f"path: {page_obj.path}\naction: reuse\n{text[:MAX_REPO_FILE_SHOWN]}",
+                )
+            )
     if framework:
         parts.append(framework)
     generated = [
@@ -169,6 +195,139 @@ def write_message(
 
 def _is_spec(path: str) -> bool:
     return path.endswith((".spec.ts", ".test.ts"))
+
+
+def _import_stem(path: str) -> str:
+    for suffix in ("/index.ts", "/index.tsx", "/index.js", "/index.mjs", ".ts", ".tsx"):
+        if path.endswith(suffix):
+            return path.removesuffix(suffix)
+    return path
+
+
+def _relative_import(from_path: str, target_path: str) -> str:
+    rel = posixpath.relpath(_import_stem(target_path), posixpath.dirname(from_path) or ".")
+    return rel if rel.startswith(".") else f"./{rel}"
+
+
+def _importable_modules(files: Iterable[str], *, exclude: str = "") -> list[str]:
+    out: list[str] = []
+    for path in sorted(set(files)):
+        if path == exclude or path.startswith("node_modules/"):
+            continue
+        if not path.endswith(_MODULE_SUFFIXES) or path.endswith(_NON_IMPORTABLE_SUFFIXES):
+            continue
+        if ".config." in posixpath.basename(path):
+            continue
+        out.append(path)
+    return out
+
+
+def valid_imports_for(path: str, files: Iterable[str]) -> list[str]:
+    """Relative import specifiers reachable from `path`."""
+    return [_relative_import(path, f) for f in _importable_modules(files, exclude=path)]
+
+
+def repair_relative_imports(content: str, path: str, known: set[str]) -> str:
+    """Fix off-by-one '../' depth or missing subfolder in relative imports when `known` has
+    exactly one matching module; ambiguous or missing modules are left for validation."""
+    modules = _importable_modules(known, exclude=path)
+    by_stem = {m: _import_stem(m) for m in modules}
+
+    def fix(match: re.Match[str]) -> str:
+        spec = match.group(1)
+        if _resolves(spec, path, known):
+            return match.group(0)
+        tail = spec
+        while tail.startswith(("./", "../")):
+            tail = tail[2:] if tail.startswith("./") else tail[3:]
+        for suffix in (".ts", ".tsx", ".js", ".mjs"):
+            if tail.endswith(suffix):
+                tail = tail.removesuffix(suffix)
+                break
+        tail = tail.removesuffix("/index")
+        exact = [m for m, stem in by_stem.items() if stem == tail]
+        if len(exact) == 1:
+            fixed = _relative_import(path, exact[0])
+            return match.group(0).replace(spec, fixed, 1)
+        base = posixpath.basename(tail)
+        by_base = [m for m, stem in by_stem.items() if posixpath.basename(stem) == base]
+        if len(by_base) == 1:
+            fixed = _relative_import(path, by_base[0])
+            return match.group(0).replace(spec, fixed, 1)
+        return match.group(0)
+
+    return _IMPORT.sub(fix, content)
+
+
+def _page_matches_existing(
+    page: GeneratedPage, root: Path, existing_paths: Iterable[str], names: Mapping[str, str]
+) -> bool:
+    """True if `page` corresponds to an existing repo page or a planned page_object."""
+    page_name = page.model.name.lower()
+    page_base = posixpath.basename(page.path)
+    url_path = page.model.url_path
+    for path in existing_paths:
+        if posixpath.basename(path) == page_base:
+            return True
+        if names.get(path, "").lower() == page_name:
+            return True
+        if url_path:
+            text = read_current(root, path) or ""
+            if f"'{url_path}'" in text or f'"{url_path}"' in text:
+                return True
+    return False
+
+
+def reconcile_plan(
+    plan: ChangePlan, state: WorkflowState, root: Path, profile: RepoProfile
+) -> ChangePlan:
+    """Ensure every generated page object used by the green scripts has a repo target.
+    repo_analysis runs before exploration, so exploration can discover extra pages (e.g.
+    CartPage) that the original ChangePlan omitted (f3280777)."""
+    scripts = marked_scripts(state)
+    if not scripts or not state.pages:
+        return plan
+    all_code = "\n".join(code for _, code in scripts)
+    page_items = [i for i in plan.items if i.kind == "page_object"]
+    existing_paths = dict.fromkeys(
+        [*(i.path for i in page_items), *(rp.path for rp in profile.pages)]
+    )
+    names = {rp.path: rp.name for rp in profile.pages} | {i.path: i.symbol for i in page_items}
+    folder = next(
+        (posixpath.dirname(p) for p in existing_paths if posixpath.dirname(p)),
+        "pages",
+    )
+    added: list[ChangeItem] = []
+    for page in state.pages:
+        if not re.search(rf"\b{re.escape(page.model.fixture)}\b", all_code):
+            continue
+        if _page_matches_existing(page, root, existing_paths, names):
+            continue
+        base = posixpath.basename(page.path)
+        target = posixpath.join(folder, base) if folder else base
+        if target in {i.path for i in plan.items} or target in {i.path for i in added}:
+            continue
+        action: RepoWriteAction = "extend" if read_current(root, target) is not None else "create"
+        used_in = tuple(
+            sid
+            for s in state.scripts
+            for sid in s.scenario_ids
+            if re.search(rf"\b{re.escape(page.model.fixture)}\b", s.code)
+        )
+        added.append(
+            ChangeItem(
+                action=action,
+                kind="page_object",
+                path=target,
+                symbol=page.model.name,
+                scenario_ids=tuple(dict.fromkeys(used_in)),
+                details="",
+                reason=f"Generated tests require {page.model.name}.",
+            )
+        )
+    if not added:
+        return plan
+    return plan.model_copy(update={"items": (*plan.items, *added)})
 
 
 def writing_order(plan: ChangePlan) -> list[str]:
@@ -210,11 +369,16 @@ def repo_examples(plan: ChangePlan, root: Path, known: set[str]) -> str:
     return "\n\n".join(parts)
 
 
-def file_request(path: str, action: str, written: Mapping[str, str]) -> str:
+def file_request(
+    path: str, action: str, written: Mapping[str, str], valid_imports: Sequence[str] = ()
+) -> str:
     """The end of the message: the finished files and the one to write. Everything before it is
     the same for every file, so Ollama reads it once."""
     parts = [block("written_file", f"path: {p}\n{c}") for p, c in written.items()]
-    return "\n\n".join([*parts, f"Write this file now: {path} ({action})"])
+    ask = f"Write this file now: {path} ({action})"
+    if valid_imports:
+        ask += f"\nValid relative imports from {path}: {', '.join(valid_imports)}"
+    return "\n\n".join([*parts, ask])
 
 
 def bugs_to_mark(state: WorkflowState, plan: ChangePlan) -> dict[str, str]:
@@ -319,9 +483,11 @@ def repo_change_problems(
             - set(_IMPORT.findall(old))
         )
         if bad:
+            valid = valid_imports_for(f.path, known)
+            hint = f"; valid relative imports from {f.path}: {', '.join(valid)}" if valid else ""
             problems.append(
                 f"{f.path}: imports that resolve to no repo file: {', '.join(bad)}; "
-                "import from the repo's own files (see the profile and <repo_file> paths)"
+                f"import from the repo's own files (see the profile and <repo_file> paths){hint}"
             )
         if any(s and s in f.content for s in secrets):
             problems.append(
@@ -337,6 +503,24 @@ def repo_change_problems(
 # ---- nodes --------------------------------------------------------------------------------
 
 
+def _fenced_file(raw: AIMessage) -> RepoFileText | None:
+    """Fallback when a local model emitted a fenced TS block instead of valid JSON."""
+    text = raw.content if isinstance(raw.content, str) else ""
+    if not text:
+        return None
+    blocks = [
+        m.group(2).strip()
+        for m in _FENCE.finditer(text)
+        if m.group(1).lower() in ("", "ts", "typescript", "tsx", "js", "mjs")
+        and m.group(2).strip()
+        and not m.group(2).lstrip().startswith("{")
+    ]
+    if not blocks:
+        return None
+    best = max(blocks, key=len)
+    return RepoFileText(content=best + "\n")
+
+
 def make_repo_write_node(
     model: BaseChatModel,
     prompt: RenderedPrompt,
@@ -347,7 +531,9 @@ def make_repo_write_node(
     file_prompt: RenderedPrompt | None = None,
 ) -> Node:
     """file_prompt: write the files one at a time with it (local models)."""
-    structured = model.with_structured_output(RepoChangesDraft, include_raw=True)
+    structured = for_structured_output(model).with_structured_output(
+        RepoChangesDraft, include_raw=True
+    )
     system = SystemMessage(prompt.text)
     framework = framework_text(root, profile)
 
@@ -361,14 +547,18 @@ def make_repo_write_node(
         expected, bugs, tag = targets(plan), bugs_to_mark(state, plan), story_tag(state.story_id)
         order = writing_order(plan)
         specs = [p for p in order if _is_spec(p)]
-        first = model.with_structured_output(RepoFileText, include_raw=True)
-        again = warmer(model).with_structured_output(RepoFileText, include_raw=True)
+        all_files = known | set(order)
+        first = for_structured_output(model).with_structured_output(RepoFileText, include_raw=True)
+        again = for_structured_output(warmer(model)).with_structured_output(
+            RepoFileText, include_raw=True
+        )
         shared = write_message(
             state,
             root,
             framework,
             without_sketches(plan),
             "Files of this change, written one at a time: ",
+            profile=profile,
         )
         if examples := repo_examples(plan, root, known):
             shared += f"\n\n{examples}"
@@ -396,7 +586,12 @@ def make_repo_write_node(
                 for i, k in bugs.items()
                 if path in specs and (i in planned or (path == specs[-1] and i not in others))
             }
-            request = file_request(path, expected[path], written)
+            request = file_request(
+                path,
+                expected[path],
+                written,
+                valid_imports=valid_imports_for(path, known | set(written)),
+            )
             error, last = "", ""
             for attempt in range(1, FILE_ATTEMPTS + 1):
                 text = f"{shared}\n\n{request}"
@@ -410,32 +605,35 @@ def make_repo_write_node(
                 messages = [SystemMessage(ask.text), HumanMessage(text)]
                 try:
                     out = cast(dict[str, Any], (first if attempt == 1 else again).invoke(messages))
-                except ResponseError as exc:
+                except _CALL_ERRORS as exc:
                     error, last = f"the model call failed: {exc}", ""
                     continue
                 raw = cast(AIMessage, out["raw"])
                 usage.append(usage_from(raw, node="repo_write", prompt_version=ask.version_id))
                 answer = out["parsed"]
                 if not isinstance(answer, RepoFileText):
+                    answer = _fenced_file(raw)
+                if not isinstance(answer, RepoFileText):
                     error, last = str(out["parsing_error"]), ""
                     continue
-                one = RepoChangesDraft(files=(RepoFileDraft(path=path, content=answer.content),))
+                content = repair_relative_imports(answer.content, path, all_files)
+                one = RepoChangesDraft(files=(RepoFileDraft(path=path, content=content),))
                 problems = repo_change_problems(
                     one, {path: expected[path]}, root, known | set(written), secrets, tag, mine
                 ) + port_problems(
                     path,
-                    answer.content,
+                    content,
                     root=root,
                     known=known,
                     written=written,
                     generated=generated,
                 )
                 if not problems:
-                    written[path] = answer.content
+                    written[path] = content
                     notes += [answer.notes] if answer.notes else []
                     tries.append(f"{posixpath.basename(path)}:{attempt}")
                     break
-                error, last = "; ".join(problems), answer.content
+                error, last = "; ".join(problems), content
             else:
                 return failed(
                     f"{path} not written after {FILE_ATTEMPTS} attempts "
@@ -471,6 +669,7 @@ def make_repo_write_node(
             return skipped("no approved change plan")
         if not should_commit(state):
             return skipped("scripts not approved or not green")
+        plan = reconcile_plan(plan, state, root, profile)
         expected = targets(plan)
         if not expected:
             return skipped("the change plan only reuses files")
@@ -483,20 +682,31 @@ def make_repo_write_node(
         bugs = bugs_to_mark(state, plan)
         messages: list[BaseMessage] = [
             system,
-            HumanMessage(write_message(state, root, framework, plan)),
+            HumanMessage(write_message(state, root, framework, plan, profile=profile)),
         ]
         usage: list[ModelUsage] = []
         error = ""
+        all_files = known | set(expected)
         for attempt in (1, 2):
             try:
                 out = cast(dict[str, Any], structured.invoke(messages))
-            except ResponseError as exc:  # Ollama stopped the answer: the run goes on
+            except _CALL_ERRORS as exc:
                 error = f"the model call failed: {exc}"
                 continue
             raw = cast(AIMessage, out["raw"])
             usage.append(usage_from(raw, node="repo_write", prompt_version=prompt.version_id))
             draft = out["parsed"]
             if isinstance(draft, RepoChangesDraft):
+                draft = RepoChangesDraft(
+                    files=tuple(
+                        RepoFileDraft(
+                            path=f.path,
+                            content=repair_relative_imports(f.content, f.path, all_files),
+                        )
+                        for f in draft.files
+                    ),
+                    notes=draft.notes,
+                )
                 problems = repo_change_problems(
                     draft, expected, root, known, secrets, story_tag(state.story_id), bugs
                 )

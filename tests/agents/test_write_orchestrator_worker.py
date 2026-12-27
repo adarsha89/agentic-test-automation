@@ -51,6 +51,7 @@ class Writers:
         self.order: list[str] = []
         self.pages: dict[str, list[str]] = {}
         self.locators: dict[str, list[str]] = {}
+        self.exact: dict[str, bool] = {}  # scenario -> how it writes the button's locator
 
     async def __call__(self, state: WorkflowState) -> dict[str, Any]:
         assert state.plan is not None
@@ -63,7 +64,8 @@ class Writers:
         if scenario.id in self.fails:
             raise AutomationAgentError("no gated scripts: bad answer", usage=[USAGE])
         button = BUTTONS[scenario.id]
-        target = {"role": "button", "name": "Login"}
+        exact = self.exact.get(scenario.id, True)
+        target = {"role": "button", "name": "Login", "exact": exact}
         page = PageModel.model_validate(
             {
                 "name": "LoginPage",
@@ -153,6 +155,17 @@ async def test_the_suite_is_merged_and_gated_as_a_whole(
     )
     # failure analysis and healing read these (D45)
     assert [p.name for p in sorted((folder / "snapshots").iterdir())] == ["01.md", "02.md"]
+
+
+async def test_the_snapshots_tell_that_exact_or_not_is_one_button(
+    sandbox_settings: Settings, folder: Path
+) -> None:
+    writers = Writers(sandbox_settings)
+    writers.exact["SC-2"] = False
+    gate = ScriptedGate(PASSED, PASSED)
+    update = await make_write_scenarios_node(writers, settings=sandbox_settings, gate=gate)(START)
+    assert "loginPage.signIn" in update["scripts"][1].code
+    assert [e.name for e in update["pages"][0].model.elements] == ["signIn"]
 
 
 BAD = GateResult(
