@@ -11,21 +11,25 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import get_args
 from urllib.parse import urlsplit
 
 from agentic_qa.automation.locators import CONTROL_ROLES
 from agentic_qa.automation.pages import snapshot_elements, snapshot_path
 from agentic_qa.automation.steps import proven_steps, ran_code
-from agentic_qa.state import ToolCall
+from agentic_qa.state import AriaRole, ToolCall
 
 _LINK = re.compile(
-    r'^(?P<indent>\s*)- link "(?P<name>(?:[^"\\]|\\.)*)".*:\n(?P=indent)  - /url: (?P<url>\S+)',
+    r"""^(?P<indent>\s*)- '?link "(?P<name>(?:[^"\\]|\\.)*)".*:\n"""
+    r"(?P=indent)  - /url: (?P<url>\S+)",
     re.MULTILINE,
 )
 # proven_steps: "/cart: getByTestId('checkout-link').click() (then on /checkout)"
 _ACTION = re.compile(r"^(?P<page>/\S*): (?P<code>.+?)(?: \(then on (?P<then>\S+)\))?$")
 _LOCATOR_NAME = re.compile(r"(?:name: |getBy(?!Role)\w+\()'((?:[^'\\]|\\.)*)'")
 _QUOTED = re.compile(r"[\"“`']([^\"“”`']+)[\"”`']")
+# `the heading with role "heading" and accessible name "Your cart"`: the kind, not a text
+_QUOTED_ROLE = re.compile(rf"\brole [\"“`']({'|'.join(get_args(AriaRole))})[\"”`']", re.IGNORECASE)
 _URL = re.compile(r"https?://[^\s\"'`),]+|(?<![\w/.])/[\w\-./]*")
 _OPEN = re.compile(r"^(open|navigate|go|visit|return|load|browse)\b", re.IGNORECASE)
 _CLICK = re.compile(r"^(click|press|tap|submit|choose|follow)\b", re.IGNORECASE)
@@ -36,6 +40,20 @@ _LOOK = re.compile(
     r"^(verify|confirm|ensure|assert|check that|leave|wait|observe)\b", re.IGNORECASE
 )
 _WHERE = re.compile(r"^(?:on|in|from|at) [^,]+, ", re.IGNORECASE)  # "On the cart page, click ..."
+
+# What a snapshot shows that is no control: `- heading "Your cart" [level=1]`, `- text: Total`,
+# `- alert [ref=e3]: "Error: x"`. Playwright quotes the whole key when a name has a colon:
+# `- 'heading "Checkout: your information" [level=1]'`
+_SHOWN_LINE = re.compile(
+    r"""^\s*- (?P<quote>')?(?P<role>[a-z]+)(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?: \[[^\]]*\])*"""
+    r"""(?(quote)'):?(?: (?P<text>\S.*?))?\s*$""",
+    re.MULTILINE,
+)
+_PAGE_TITLE = re.compile(r"^- Page Title: (.+?)\s*$", re.MULTILINE)
+# A snapshot can't prove that something is missing
+_ABSENT = re.compile(
+    r"\b(?:not|no|never|without|hidden|gone|absent|disappears?|removed)\b|n't\b", re.IGNORECASE
+)
 
 
 _COUNT = re.compile(r"(?<=\S)\s*\(?\d+\)?$")  # "Cart 1", "Inbox (3)": a badge
@@ -194,6 +212,48 @@ def _looked_at(step: str, app: SeenApp) -> str | None:
     return _next_to_kind(words, app)
 
 
+def _unquoted(text: str) -> str:
+    """A YAML value as the page shows it: "Error: x" and 'It''s' without their quotes."""
+    if len(text) > 1 and text[0] == text[-1] == '"':
+        try:
+            return str(json.loads(text))
+        except ValueError:
+            return text
+    if len(text) > 1 and text[0] == text[-1] == "'":
+        return text[1:-1].replace("''", "'")
+    return text
+
+
+def shown_texts(snapshot: str) -> set[tuple[str, str]]:
+    """(role, text) of what a page shows besides its controls, and ("title", the page title).
+    Controls stay out: they need a locator that worked, and a field's text is what was typed."""
+    head, _, body = snapshot.partition("### Snapshot")
+    found = {("title", title) for title in _PAGE_TITLE.findall(head)}
+    for line in _SHOWN_LINE.finditer(body):
+        if line["role"] in CONTROL_ROLES:
+            continue
+        if line["name"]:
+            name = line["name"].replace("''", "'") if line["quote"] else line["name"]
+            found.add((line["role"], _unquoted(f'"{name}"')))
+        if line["text"]:
+            found.add((line["role"], _unquoted(line["text"])))
+    return {(role, " ".join(text.split())) for role, text in found}
+
+
+def _is_shown(step: str, shown: set[tuple[str, str]]) -> bool:
+    """Does a snapshot prove this check? Every text it quotes must be there, whole and in the
+    same case, as the kind of element the step names."""
+    step = _QUOTED_ROLE.sub(r"role \1", step)
+    quoted = {" ".join(q.split()) for q in _QUOTED.findall(step)}
+    words = _QUOTED.sub(" ", step)
+    if not quoted or _ABSENT.search(words):
+        return False
+    kinds = ("title", "heading", "alert")
+    kind = next((k for k in kinds if re.search(rf"\b{k}\b", words, re.IGNORECASE)), "")
+    texts = {text for role, text in shown if (role == kind if kind else role != "title")}
+    return quoted <= texts
+
+
 def wrong_pages(
     steps: Sequence[str],
     snapshots: Sequence[str],
@@ -315,6 +375,11 @@ def step_coverage_gaps(
             if known:
                 by_name.setdefault(known, set()).add(page)
 
+    shown: dict[str, set[tuple[str, str]]] = {}
+    for snapshot in snapshots:
+        if path := snapshot_path(snapshot):
+            shown.setdefault(_path(path), set()).update(shown_texts(snapshot))
+
     gaps: list[CoverageGap] = []
     here: set[str] = set()
     for number, written in enumerate(steps, start=1):
@@ -368,6 +433,9 @@ def step_coverage_gaps(
             if name is None and (click or field):
                 name = _acted_name(step, app, add=add)
             if name is None:
+                # one page must show all of it; where the test is unknown, any page may
+                if look and any(_is_shown(step, shown.get(p, set())) for p in here or captured):
+                    continue
                 if click or field or (look and (not urls or quoted)):
                     gaps.append(
                         CoverageGap(
@@ -387,14 +455,20 @@ def step_coverage_gaps(
                     if candidates
                     else "; no successful locator verification is recorded"
                 )
-                gaps.append(
-                    CoverageGap(
-                        number,
-                        written,
-                        f'"{name}" has no successfully verified locator on the captured page'
-                        f" required by this step{page_hint}",
-                        check=look and not (click or field),
+                reason = (
+                    f'"{name}" has no successfully verified locator on the captured page'
+                    f" required by this step{page_hint}"
+                )
+                if here and candidates and (click or field):
+                    # The locator is fine, the way to its page is not in the steps (SC-2 of
+                    # SHOP-15, 2026-12-27: told to verify it again, the model did only that)
+                    reason = (
+                        f"a step is missing before this one: the test is still on "
+                        f'{" or ".join(sorted(here))}, but "{name}" is on another page'
+                        f"{page_hint}"
                     )
+                gaps.append(
+                    CoverageGap(number, written, reason, check=look and not (click or field))
                 )
 
             having = app.pages_with(name)

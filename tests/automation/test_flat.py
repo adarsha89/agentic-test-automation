@@ -352,6 +352,35 @@ def test_an_element_of_a_page_the_test_did_not_open(
     assert "await page.goto('/cart')" in why
 
 
+CHECKOUT_PAGE = """\
+### Page
+- Page URL: http://127.0.0.1:8000/checkout
+### Snapshot
+```yaml
+- 'heading "Checkout: your information" [level=1] [ref=e1]'
+- link "Cancel" [ref=e2]:
+  - /url: /cart
+```"""
+
+
+def test_a_heading_with_a_colon_is_on_its_own_page() -> None:
+    """SHOP-15 SC-5 (2026-12-27): the test was thought to be back on /cart, so Cancel was
+    refused five times and the test dropped."""
+    snapshots = (CHECKOUT_PAGE, CART_PAGE)
+    heading = "Checkout: your information"
+    seen = Seen(snapshots, seen_app(snapshots[::-1], ()), {}, heading)
+    made = to_page_objects(
+        flat(
+            f"  await page.goto('/cart');\n  await {CHECKOUT}.click();\n"
+            f"  await expect(page.getByRole('heading', {{ name: '{heading}' }})).toBeVisible();\n"
+            "  await page.getByRole('link', { name: 'Cancel' }).click();\n"
+        ),
+        seen,
+    )
+    assert made.problems == ()
+    assert {p.url_path: len(p.elements) for p in made.pages} == {"/cart": 1, "/checkout": 2}
+
+
 def test_a_message_belongs_to_the_page_that_was_left_only_in_theory() -> None:
     """SHOP-15 SC-2: Continue leads to the overview, but with an empty field it shows an error.
     The messages went to the overview's page object, and a cart link used there to /inventory."""

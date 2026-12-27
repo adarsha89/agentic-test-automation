@@ -155,8 +155,10 @@ _FORM_ROLES = frozenset(
     {"textbox", "searchbox", "combobox", "checkbox", "radio", "spinbutton", "slider", "switch"}
 )
 MAX_SUGGESTIONS = 5
-# snapshot lines: `- button "Login" [ref=e10]` (role + name) and `- text: Username`
-_NAMED_LINE = re.compile(r'^\s*- ([a-z]+) "((?:[^"\\]|\\.)*)"', re.MULTILINE)
+# snapshot lines: `- button "Login" [ref=e10]` (role + name) and `- text: Username`. Playwright
+# puts the whole key in quotes when the name has a colon, and doubles a ' in it:
+# `- 'heading "Checkout: your information" [level=1]'`
+_NAMED_LINE = re.compile(r"""^\s*- (')?([a-z]+) "((?:[^"\\]|\\.)*)\"""", re.MULTILINE)
 _TEXT_LINE = re.compile(r"^\s*- text: (.+?)\s*$", re.MULTILINE)
 _URL_LINE = re.compile(r"^- Page URL: (\S+)", re.MULTILINE)
 
@@ -187,7 +189,10 @@ def snapshot_path(snapshot: str) -> str | None:
 
 def snapshot_elements(snapshot: str) -> list[tuple[str, str]]:
     """(role, name) of every named element a snapshot shows; `- text:` lines as role text."""
-    named = [(m.group(1), m.group(2)) for m in _NAMED_LINE.finditer(snapshot)]
+    named = [
+        (role, name.replace("''", "'") if quoted else name)
+        for quoted, role, name in _NAMED_LINE.findall(snapshot)
+    ]
     return named + [("text", m.group(1)) for m in _TEXT_LINE.finditer(snapshot)]
 
 

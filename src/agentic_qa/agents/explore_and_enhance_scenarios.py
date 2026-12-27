@@ -106,6 +106,8 @@ COVERAGE_REEXPLORE = (
     "For this step, perform the action once if it has not already succeeded in this exploration; "
     "if it did succeed, verify the exact target on the correct page without repeating a state "
     "change. A locator counts only after a browser action or visibility check using it succeeds. "
+    "If a step is missing, its locator is already verified: go to that page the way a user does "
+    "and add that step to the test case, before this one. "
     "Do not guess or omit the step. Then continue with the remaining scenario and call "
     "DraftedTestCase with the whole test case."
 )
