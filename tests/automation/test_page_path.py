@@ -2,7 +2,13 @@
 
 import pytest
 
-from agentic_qa.automation.page_path import first_guess, step_coverage_gaps, wrong_pages
+from agentic_qa.automation.page_path import (
+    CoverageGap,
+    first_guess,
+    seen_app,
+    step_coverage_gaps,
+    wrong_pages,
+)
 from agentic_qa.state import ToolCall
 
 ORIGIN = "http://127.0.0.1:8000"
@@ -253,3 +259,115 @@ def test_where_a_link_points_is_not_the_page_the_test_is_on() -> None:
         blocking(f"Navigate to {ORIGIN}/checkout", 'Verify the "Cancel" link has href "/cart"')
         == []
     )
+
+
+# ---- checks of what is no control: the snapshot proves them (SHOP-15, 2026-12-27) ----------
+
+
+def titled(path: str, title: str, *lines: str) -> str:
+    return page(path, *lines).replace("### Snapshot", f"- Page Title: {title}\n### Snapshot")
+
+
+# As Playwright writes them, the quoted heading (its name has a colon) too
+SHOWN = [
+    titled("/cart", "Cart | ShopFlow", '- heading "Your cart" [level=1] [ref=e1]'),
+    titled(
+        "/checkout",
+        "Checkout: your information | ShopFlow",
+        "- 'heading \"Checkout: your information\" [level=1] [ref=e2]'",
+        "- generic [ref=e3]: It's free",
+        '- textbox "Postal Code" [ref=e4]: "12345"',
+        '- alert [ref=e5]: "Error: Last Name is required"',
+    ),
+]
+
+
+def unproven(step: str, *, on: str = "/checkout") -> list[CoverageGap]:
+    return step_coverage_gaps([f"Open {ORIGIN}{on}", step], SHOWN, [], {})
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        'Verify that an alert with the text "Error: Last Name is required" is visible',
+        'Verify that the page heading is "Checkout: your information"',
+        'Verify that the page title is "Checkout: your information | ShopFlow"',
+        'Verify that the text "Error: Last Name is required" is visible',
+        # the role in quotes is the kind (SHOP-15 SC-5, 2026-12-27)
+        'Verify that the heading with role "heading" and accessible name '
+        '"Checkout: your information" is visible',
+        "Verify an element with role 'alert' and text \"Error: Last Name is required\"",
+    ],
+)
+def test_a_check_of_a_text_the_page_showed_is_proven(step: str) -> None:
+    assert unproven(step) == []
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        'Verify that an alert with the text "Error: Last Name is missing" is visible',
+        'Verify that an alert with the text "Last Name is required" is visible',  # a part of it
+        'Verify that an alert with the text "error: last name is required" is visible',
+        'Verify that the page heading is "Error: Last Name is required"',  # another kind
+        'Verify that the page title is "Checkout: your information"',  # the heading
+        'Verify that the text "Checkout: your information | ShopFlow" is visible',  # the title
+        'Verify that the text "Your cart" is visible',  # on /cart
+        'Verify that the alert "Error: Last Name is required" is not visible',
+        'Verify that the text "12345" is visible',  # typed by the test, not shown by the app
+        'Verify the texts "Error: Last Name is required" and "Error: x" are visible',
+        'Verify that the element with role "heading" and name "Checkout" is visible',
+        'Verify the element with role "alert" and name "Checkout: your information"',
+        'Verify that the element with role "heading" is visible',  # which one?
+        'Verify that the user has role "admin" and "Your cart" is visible',  # no kind: a text
+    ],
+)
+def test_a_check_the_snapshot_does_not_prove_is_still_reported(step: str) -> None:
+    (gap,) = unproven(step)
+    assert gap.check
+
+
+def test_a_text_counts_on_its_own_page() -> None:
+    assert unproven('Verify that the text "Your cart" is visible', on="/cart") == []
+
+
+def test_an_action_still_needs_a_locator_that_worked() -> None:
+    (gap,) = unproven('Click the "Your cart" heading', on="/cart")
+    assert not gap.check
+
+
+def test_a_link_with_a_colon_leads_to_its_page() -> None:
+    offers = page("/inventory", "- 'link \"Offer: mugs\" [ref=e1]':", "  - /url: /offers")
+    assert seen_app([offers], []).leads_to == {("/inventory", "Offer: mugs"): {"/offers"}}
+
+
+# ---- a page change left out of the steps (SC-2 of SHOP-15, 2026-12-27: dropped) -------------
+
+ON_CART = {
+    "/login": {"Username", "Password", "Login"},
+    "/inventory": {"Add Cap", "Cart"},
+    "/cart": {"Checkout", "Remove Cap"},
+}
+
+
+def test_a_missing_page_change_is_named() -> None:
+    steps = [*LOGIN, "Click the Checkout link"]
+    (gap,) = step_coverage_gaps(steps, PAGES, CALLS, ON_CART)
+    assert gap.number == 5 and not gap.check
+    assert gap.reason == (
+        "a step is missing before this one: the test is still on /inventory, "
+        'but "Checkout" is on another page; verified on /cart'
+    )
+
+
+@pytest.mark.parametrize("opens", ['Click the "Cart" link', "Open /cart", "Open the cart page"])
+def test_the_added_step_closes_the_gap(opens: str) -> None:
+    steps = [*LOGIN, opens, "Click the Checkout link"]
+    assert step_coverage_gaps(steps, PAGES, CALLS, ON_CART) == []
+
+
+def test_a_locator_nobody_verified_is_no_missing_step() -> None:
+    steps = [*LOGIN, "Click the Checkout link"]
+    (gap,) = step_coverage_gaps(steps, PAGES, CALLS, {**ON_CART, "/cart": set()})
+    assert "no successful locator verification is recorded" in gap.reason
+    assert "a step is missing" not in gap.reason

@@ -337,6 +337,7 @@ async def test_a_test_case_that_skips_a_page_is_explored_again(
     assert len(model.calls) == len(found.usage) == (4 if fixed else 5)
     asked = str(model.calls[3][-1].content)
     assert 'Step 3: Click the "Login" button' in asked and "verified on /login" in asked
+    assert "a step is missing before this one: the test is still on /inventory" in asked
     if fixed:
         assert found.test_case is not None and found.coverage_problems == ()
         assert found.test_case.steps == tuple(CASE["steps"])

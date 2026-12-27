@@ -253,6 +253,22 @@ def test_snapshot_elements_and_path() -> None:
     ]
 
 
+def test_a_name_with_a_colon_is_read() -> None:
+    """Playwright quotes the whole line then. SHOP-15 SC-5 (2026-12-27): the heading was on no
+    page, so a right test was refused."""
+    page = """\
+- 'heading "Checkout: your information" [level=1] [ref=e1]'
+- 'link "Today''s offer: mugs" [ref=e2] [cursor=pointer]':
+  - /url: /offers
+- button "It's here" [ref=e3]
+"""
+    assert snapshot_elements(page) == [
+        ("heading", "Checkout: your information"),
+        ("link", "Today's offer: mugs"),
+        ("button", "It's here"),
+    ]
+
+
 def test_suggest_falls_back_to_close_names_of_any_kind() -> None:
     assert suggest("Usernme", None, LOGIN_PAGE) == ['textbox "Username"', 'text "Username"']
     assert suggest("Checkout", frozenset({"link"}), LOGIN_PAGE) == []  # nothing alike
