@@ -4,9 +4,10 @@ import pytest
 from ai_qe_core.prompts import RenderedPrompt
 
 from agentic_qa.agents.requirement import RequirementAgentError, make_requirement_node, to_spec
+from agentic_qa.agents.test_design import requirement_message
 from agentic_qa.prompts.registry import get_prompt
 from agentic_qa.state import Clarification, RequirementDraft, WorkflowState
-from tests.fakes import draft_call, fake_model
+from tests.fakes import draft_call, fake_model, structured_call
 
 GOOD: dict[str, Any] = {
     "title": "Standard user logs in",
@@ -161,3 +162,36 @@ def test_an_answered_question_asked_again_still_blocks_and_is_counted(
     hosted = run(ollama=False)
     assert len(hosted["requirement"].blocking_questions) == 2
     assert hosted["events"][0].detail == "attempt=1"
+
+
+def choice(*ids: str) -> Any:
+    return structured_call("CoverageChoice", {"criterion_ids": list(ids)})
+
+
+def test_what_to_cover_keeps_only_the_chosen_criteria(prompt: RenderedPrompt) -> None:
+    model = fake_model(draft_call(GOOD), choice("AC-9"), choice("AC-2"))
+    update = make_requirement_node(model, prompt)(_state(focus="only the wrong password"))
+    spec = update["requirement"]
+    assert [c.id for c in spec.acceptance_criteria] == ["AC-2"]  # keeps its id
+    assert [c.id for c in spec.not_covered] == ["AC-1"]
+    assert len(update["usage"]) == 3
+    assert update["events"][0].detail == "attempt=1 covers=AC-2 left_out=1"
+    asked = str(model.calls[1][1].content)
+    assert "- AC-2: wrong password" in asked and "only the wrong password" in asked
+    assert "unknown ids: AC-9" in str(model.calls[2][-1].content)
+    message = requirement_message(spec)
+    head, left_out = message.split("Tested elsewhere")
+    assert "AC-2" in head and "Products page" not in head and "Products page" in left_out
+
+
+def test_what_to_cover_that_matches_nothing_stops_the_run(prompt: RenderedPrompt) -> None:
+    model = fake_model(draft_call(GOOD), choice())
+    with pytest.raises(RequirementAgentError, match="matches none of the 2 acceptance criteria"):
+        make_requirement_node(model, prompt)(_state(focus="refunds"))
+
+
+def test_an_open_question_is_asked_before_choosing(prompt: RenderedPrompt) -> None:
+    asks = {**GOOD, "questions": [{"text": "Which user?", "blocking": True}]}
+    model = fake_model(draft_call(asks))
+    spec = make_requirement_node(model, prompt)(_state(focus="wrong password"))["requirement"]
+    assert spec.blocking_questions and not spec.not_covered

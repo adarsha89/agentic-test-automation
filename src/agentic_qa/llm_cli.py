@@ -34,7 +34,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, ValidationError
 
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 
 MAX_ERROR_CHARS = 500  # of the CLI's stderr / error text, in the raised error
 
@@ -75,7 +75,7 @@ def usage_of(data: dict[str, Any]) -> UsageMetadata | None:
     )
 
 
-def cli_model(settings: Settings, agent: str) -> str | None:
+def cli_model(settings: EngineConfig, agent: str) -> str | None:
     """The --model to ask for; None = the CLI's own default, when the agent's configured model
     is not a Claude model."""
     provider, name = settings.model_for(agent)

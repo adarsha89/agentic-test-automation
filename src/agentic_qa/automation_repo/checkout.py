@@ -6,13 +6,16 @@ git runs with a fixed argv and no shell. Nothing from the clone is ever executed
 `npm install`, no scripts, no hooks (a clone doesn't bring hooks with it).
 """
 
+import base64
 import re
 import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-ALLOWED_REPO_PREFIXES = ("https://github.com/adarsha89/",)
+from agentic_qa.engine.env import base_env
+
+ALLOWED_REPO_PREFIXES = ("https://github.com/adarsha89/",)  # the terminal's default
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _BRANCH = re.compile(r"^agentic-qa/[a-z0-9-]{1,40}-[0-9a-f]{8}$")
 # never read, whatever the include globs say: credentials and keys
@@ -24,13 +27,36 @@ class CheckoutError(RuntimeError):
     """The repo can't be cloned or checked out as configured."""
 
 
-def _git(*args: str, cwd: Path | None = None) -> str:
+def git_env(token: str | None) -> dict[str, str]:
+    """git's environment: no prompt, no hooks, nothing else of yours. A token travels as a
+    header set through the environment: never in a URL, an argument or .git/config."""
+    settings = {"core.hooksPath": "/dev/null", "protocol.ext.allow": "never"}
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        settings["http.https://github.com/.extraheader"] = f"AUTHORIZATION: basic {basic}"
+    env = {
+        **base_env(proxy=True),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": str(len(settings)),
+    }
+    for i, (key, value) in enumerate(settings.items()):
+        env |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
+    return env
+
+
+def _git(*args: str, cwd: Path | None = None, token: str | None = None) -> str:
     git = shutil.which("git")
     if git is None:
         raise CheckoutError("git is not installed")
     try:  # argv list (no shell); url and commit are validated before any call
         result = subprocess.run(  # noqa: S603
-            [git, *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=300
+            [git, *args],
+            cwd=cwd,
+            env=git_env(token),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=300,
         )
     except subprocess.CalledProcessError as exc:
         raise CheckoutError(f"git {args[0]} failed: {exc.stderr.strip()[:300]}") from exc
@@ -53,6 +79,7 @@ def ensure_checkout(
     dest: Path,
     *,
     allowed_prefixes: tuple[str, ...] = ALLOWED_REPO_PREFIXES,
+    token: str | None = None,
 ) -> Path:
     """Clone once into `dest` (empty or missing), then check out `commit` (detached).
     Idempotent: a later call only fetches when the pinned commit is new."""
@@ -76,11 +103,22 @@ def ensure_checkout(
         if dest.exists() and any(dest.iterdir()):
             raise CheckoutError(f"{dest} is not empty and not a git clone: empty it first")
         dest.mkdir(parents=True, exist_ok=True)
-        _git("clone", "--quiet", "--no-checkout", "--", url, str(dest))
+        _git("clone", "--quiet", "--no-checkout", "--", url, str(dest), token=token)
     if not _has_commit(dest, commit):
-        _git("fetch", "--quiet", "origin", commit, cwd=dest)
+        _git("fetch", "--quiet", "origin", commit, cwd=dest, token=token)
     _git("checkout", "--quiet", "--detach", commit, cwd=dest)
     return dest
+
+
+def resolve_branch(url: str, branch: str, token: str | None = None) -> str:
+    """The commit a branch points at now. A run stores it: the branch may move."""
+    if not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._/-]{0,199}", branch) or ".." in branch:
+        raise CheckoutError(f"unsafe branch name: {branch!r}")
+    out = _git("ls-remote", "--exit-code", "--", url, f"refs/heads/{branch}", token=token)
+    commit = out.split("\t", 1)[0].strip()
+    if not _SHA.fullmatch(commit):
+        raise CheckoutError(f"branch {branch!r} was not found")
+    return commit
 
 
 def changed_paths(root: Path) -> list[str]:
@@ -95,6 +133,12 @@ def head(root: Path) -> str:
 
 def tracked_files(root: Path) -> set[str]:
     return set(_git("ls-files", cwd=root).splitlines())
+
+
+def working_files(root: Path) -> set[str]:
+    """Tracked files plus new ones that are not git-ignored: the tree a commit would hold."""
+    out = _git("ls-files", "--cached", "--others", "--exclude-standard", cwd=root)
+    return set(out.splitlines())
 
 
 def create_branch(root: Path, branch: str) -> None:

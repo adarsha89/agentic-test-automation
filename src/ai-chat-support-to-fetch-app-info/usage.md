@@ -24,7 +24,7 @@ Set these in `.env.local`:
 APP_KNOWLEDGE_SOURCES_FILE=knowledge_sources.yaml   # if missing: copy knowledge_sources.example.yaml
 
 # Optional: also search the Playwright automation repo. Set both or neither.
-APP_AUTOMATION_REPO_URL=https://github.com/adarsha89/test-shopflow-playwright.git
+APP_AUTOMATION_REPO_URL=https://github.com/adarsha89/sample-playwright-test-automation.git
 APP_AUTOMATION_REPO_COMMIT=<full 40-character commit SHA>
 ```
 

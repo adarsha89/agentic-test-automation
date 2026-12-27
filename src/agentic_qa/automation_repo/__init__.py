@@ -12,7 +12,6 @@ from pathlib import Path
 from langchain_ollama import OllamaEmbeddings
 
 from agentic_qa.automation_repo.checkout import (
-    ALLOWED_REPO_PREFIXES,
     CheckoutError,
     commit_date,
     ensure_checkout,
@@ -29,7 +28,7 @@ from agentic_qa.automation_repo.ingest import (
     sync,
 )
 from agentic_qa.automation_repo.inventory import build_profile
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.knowledge.chroma import ChromaRetriever, Embed, SourceConfig
 from agentic_qa.knowledge.retriever import KnowledgeError
 from agentic_qa.state import RepoProfile
@@ -57,33 +56,44 @@ class PreparedRepo:
     summary: IngestSummary
 
 
-def _embedder(settings: Settings) -> EmbedDocuments:
+def _embedder(settings: EngineConfig) -> EmbedDocuments:
     client = OllamaEmbeddings(
         model=settings.knowledge_embedding_model, base_url=settings.ollama_base_url or None
     )
     return client.embed_documents
 
 
-def checkout(
-    settings: Settings, *, allowed_prefixes: tuple[str, ...] = ALLOWED_REPO_PREFIXES
-) -> Path:
+def _prefixes(settings: EngineConfig, given: tuple[str, ...] | None) -> tuple[str, ...]:
+    return given if given is not None else globs(settings.automation_repo_allowed_prefixes)
+
+
+def _token(settings: EngineConfig) -> str | None:
+    secret = settings.automation_repo_token
+    return secret.get_secret_value() if secret else None
+
+
+def checkout(settings: EngineConfig, *, allowed_prefixes: tuple[str, ...] | None = None) -> Path:
     """--repo-tests: the clone at the pinned commit; no index, no model (D87)."""
     url, commit = settings.automation_repo_url, settings.automation_repo_commit
     if not url or not commit:
         raise RepoError("--repo-tests needs APP_AUTOMATION_REPO_URL and APP_AUTOMATION_REPO_COMMIT")
     try:
         return ensure_checkout(
-            url, commit, settings.automation_repo_dir, allowed_prefixes=allowed_prefixes
+            url,
+            commit,
+            settings.automation_repo_dir,
+            allowed_prefixes=_prefixes(settings, allowed_prefixes),
+            token=_token(settings),
         )
     except CheckoutError as exc:
         raise RepoError(f"automation repo: {exc}") from exc
 
 
 def prepare(
-    settings: Settings,
+    settings: EngineConfig,
     embed_documents: EmbedDocuments | None = None,
     *,
-    allowed_prefixes: tuple[str, ...] = ALLOWED_REPO_PREFIXES,
+    allowed_prefixes: tuple[str, ...] | None = None,
 ) -> PreparedRepo:
     """Clone or update the repo at the pinned commit, profile it, sync its index."""
     url, commit = settings.automation_repo_url, settings.automation_repo_commit
@@ -93,7 +103,11 @@ def prepare(
         )
     try:
         root = ensure_checkout(
-            url, commit, settings.automation_repo_dir, allowed_prefixes=allowed_prefixes
+            url,
+            commit,
+            settings.automation_repo_dir,
+            allowed_prefixes=_prefixes(settings, allowed_prefixes),
+            token=_token(settings),
         )
         paths = list_files(
             root, globs(settings.automation_repo_include), globs(settings.automation_repo_exclude)
@@ -127,7 +141,25 @@ def prepare(
     return PreparedRepo(root=root, profile=profile, summary=summary)
 
 
-def open_retriever(settings: Settings, embed: Embed | None = None) -> ChromaRetriever:
+def reopen(settings: EngineConfig) -> PreparedRepo:
+    """A resumed run: the clone as the run left it. No checkout (it would drop the branch the
+    run works on) and no embedding."""
+    url, commit = settings.automation_repo_url, settings.automation_repo_commit
+    root = settings.automation_repo_dir
+    if not url or not commit or not (root / ".git").exists():
+        raise RepoError("the run's copy of the automation repo is gone: start a new run")
+    include = globs(settings.automation_repo_include)
+    exclude = globs(settings.automation_repo_exclude)
+    try:
+        paths = list_files(root, include, exclude)
+    except CheckoutError as exc:
+        raise RepoError(f"automation repo: {exc}") from exc
+    infos = [analyze(p, (root / p).read_bytes()) for p in paths]
+    profile = build_profile(url, commit, infos)
+    return PreparedRepo(root, profile, IngestSummary(0, 0, 0, len(paths), 0))
+
+
+def open_retriever(settings: EngineConfig, embed: Embed | None = None) -> ChromaRetriever:
     """Read-only search over the repo's collection (the same code as APP_KNOWLEDGE_*)."""
     source = SourceConfig(
         name=SOURCE_NAME,

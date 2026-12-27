@@ -171,6 +171,17 @@ def to_spec(expr: Node, src: bytes) -> tuple[str, LocatorSpec]:
         raise Unsupported(exc.errors()[0]["msg"]) from exc
 
 
+def parse_locator(expression: str) -> LocatorSpec:
+    """One locator as Playwright prints it, without a receiver: getByRole('button', …).
+    Raises Unsupported for anything LocatorSpec can't model."""
+    src = f"page.{expression}".encode()
+    root = _parser().parse(src).root_node
+    statement = root.named_children[0] if len(root.named_children) == 1 else None
+    if root.has_error or statement is None or statement.type != "expression_statement":
+        raise Unsupported("not one locator expression")
+    return to_spec(statement.named_children[0], src)[1]
+
+
 def _constructor_body(cls: Node) -> Node | None:
     body = cls.child_by_field_name("body")
     for member in body.named_children if body else []:

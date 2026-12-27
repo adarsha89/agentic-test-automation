@@ -18,20 +18,24 @@ from agentic_qa.graph import (
     after_repo_write,
     after_script_approval,
     after_self_healing,
+    approve_scripts,
     build_graph,
-    make_after_failure_analysis,
+    healable_tests,
     make_after_requirement,
     make_checkpointer,
     run_config,
 )
 from agentic_qa.state import (
     ApprovalDecision,
+    AutomationTestCase,
     ChangeItem,
     ChangePlan,
+    DroppedTest,
     ExecutionResult,
     FailureCategory,
     FailureDiagnosis,
     NodeEvent,
+    OpenedPullRequest,
     Question,
     RepoChanges,
     RepoFileChange,
@@ -42,6 +46,7 @@ from agentic_qa.state import (
 
 APPROVE = {"approved": True, "reviewer": "qa"}
 REJECT = {"approved": False, "reviewer": "qa"}
+HEAL = {"approved": False, "try_healing": True, "reviewer": "qa"}
 CONFIG: RunnableConfig = {"configurable": {"thread_id": "run-1"}}
 
 PREFIX = ["requirement", "test_design", "automation", "approve_scripts"]
@@ -98,49 +103,40 @@ def test_execution_router() -> None:
 
 
 @pytest.mark.parametrize("category", get_args(FailureCategory))
-def test_only_healable_categories_reach_self_healing(category: str) -> None:
-    route = make_after_failure_analysis(max_heal_rounds=3)
-    expected = "self_healing" if category in {"locator_issue", "ui_drift"} else "evaluation"
-    assert route(_state(diagnoses=[_diag(category)])) == expected
+def test_only_healable_categories_are_offered_a_repair(category: str) -> None:
+    expected = ["SC-1"] if category in {"locator_issue", "ui_drift"} else []
+    assert healable_tests(_state(diagnoses=[_diag(category)]), 3) == expected
 
 
-def test_heal_limit_stops_the_loop() -> None:
+def test_the_heal_limit_ends_the_offer() -> None:
     drift = [_diag("ui_drift")]
-    assert make_after_failure_analysis(0)(_state(diagnoses=drift)) == "evaluation"
-    assert make_after_failure_analysis(2)(_state(diagnoses=drift, heal_rounds=1)) == (
-        "self_healing"
-    )
-    assert make_after_failure_analysis(2)(_state(diagnoses=drift, heal_rounds=2)) == "evaluation"
-
-
-def test_mixed_diagnoses_heal_when_any_is_healable() -> None:
-    route = make_after_failure_analysis(1)
-    assert route(_state(diagnoses=[_diag("product_bug"), _diag("ui_drift")])) == "self_healing"
+    assert healable_tests(_state(diagnoses=drift), 0) == []
+    assert healable_tests(_state(diagnoses=drift, heal_rounds=1), 2) == ["SC-1"]
+    assert healable_tests(_state(diagnoses=drift, heal_rounds=2), 2) == []
 
 
 @pytest.mark.parametrize(
-    ("update", "expected"),
+    ("update", "offered"),
     [
-        ({}, "self_healing"),
-        ({"confidence": 0.69}, "evaluation"),  # D40: below APP_HEAL_MIN_CONFIDENCE
-        ({"grounded": False}, "evaluation"),  # D40: evidence not quoted
-        ({"heal_blocked": "no element with role 'alert'"}, "evaluation"),
+        ({}, True),
+        ({"confidence": 0.69}, False),  # D40: below APP_HEAL_MIN_CONFIDENCE
+        ({"grounded": False}, False),  # D40: evidence not quoted
+        ({"heal_blocked": "no element with role 'alert'"}, False),
     ],
 )
 def test_only_confident_grounded_diagnoses_are_healed(
-    update: dict[str, object], expected: str
+    update: dict[str, object], offered: bool
 ) -> None:
     d = _diag("ui_drift").model_copy(update=update)
-    route = make_after_failure_analysis(1, heal_min_confidence=0.7)
-    assert route(_state(diagnoses=[d])) == expected
+    assert bool(healable_tests(_state(diagnoses=[_diag("product_bug"), d]), 1, 0.7)) is offered
 
 
 def test_self_healing_and_heal_approval_routers() -> None:
     patch = stub_patch("SC-1")
-    assert after_self_healing(_state()) == "evaluation"
+    assert after_self_healing(_state()) == "review_failures"
     assert after_self_healing(_state(patches=[patch])) == "approve_heal"
-    assert after_heal_approval(_state()) == "evaluation"
-    assert after_heal_approval(_state(heal_approval=REJECT)) == "evaluation"
+    assert after_heal_approval(_state()) == "review_failures"
+    assert after_heal_approval(_state(heal_approval=REJECT)) == "review_failures"
     assert after_heal_approval(_state(heal_approval=APPROVE)) == "execution"
 
 
@@ -161,11 +157,12 @@ def test_self_healing_and_heal_approval_routers() -> None:
         pytest.param(
             ["failed", "passed"],
             "ui_drift",
-            [APPROVE, APPROVE],
+            [APPROVE, HEAL, APPROVE],
             [
                 *PREFIX,
                 "execution",
                 "failure_analysis",
+                "review_failures",  # D117: a person decides whether to try a repair
                 "self_healing",
                 "approve_heal",
                 "apply_heal",  # code writes the approved patch, then run N+1
@@ -177,16 +174,18 @@ def test_self_healing_and_heal_approval_routers() -> None:
         pytest.param(
             ["failed", "failed"],
             "locator_issue",
-            [APPROVE, APPROVE],
+            [APPROVE, HEAL, APPROVE, APPROVE],
             [
                 *PREFIX,
                 "execution",
                 "failure_analysis",
+                "review_failures",
                 "self_healing",
                 "approve_heal",
                 "apply_heal",  # code writes the approved patch, then run N+1
                 "execution",
                 "failure_analysis",
+                "review_failures",  # still red: go on (or send the tests back)
                 "evaluation",
             ],
             id="still-failing-after-heal-stops-at-limit",
@@ -194,20 +193,22 @@ def test_self_healing_and_heal_approval_routers() -> None:
         pytest.param(
             ["failed"],
             "product_bug",
-            [APPROVE],
-            [*PREFIX, "execution", "failure_analysis", "evaluation"],
+            [APPROVE, APPROVE],
+            [*PREFIX, "execution", "failure_analysis", "review_failures", "evaluation"],
             id="product-bug-never-healed",
         ),
         pytest.param(
             ["failed"],
             "ui_drift",
-            [APPROVE, REJECT],
+            [APPROVE, HEAL, REJECT, APPROVE],
             [
                 *PREFIX,
                 "execution",
                 "failure_analysis",
+                "review_failures",
                 "self_healing",
                 "approve_heal",
+                "review_failures",
                 "evaluation",
             ],
             id="heal-rejected-no-rerun",
@@ -253,6 +254,8 @@ def test_heal_rejected_records_rounds_and_no_rerun() -> None:
     graph = _graph(["failed"])  # a second execution would raise StopIteration
     _start(graph)
     out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.interrupts[0].value["healable"]
+    out = graph.invoke(Command(resume=HEAL), CONFIG, version="v2")
     assert out.interrupts[0].value["kind"] == "approve_heal"
     out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
     assert out.value.heal_rounds == 1
@@ -264,9 +267,15 @@ def test_max_heal_rounds_zero_never_heals() -> None:
     graph = _graph(["failed"], "ui_drift", max_heal_rounds=0)
     _start(graph)
     out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.interrupts[0].value["kind"] == "review_failures"
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
     assert not out.interrupts
     assert out.value.patches == ()
-    assert [e.node for e in out.value.events][-2:] == ["failure_analysis", "evaluation"]
+    assert [e.node for e in out.value.events][-3:] == [
+        "failure_analysis",
+        "review_failures",
+        "evaluation",
+    ]
 
 
 def test_invalid_resume_is_rejected_and_can_be_answered_again() -> None:
@@ -486,6 +495,7 @@ def test_a_change_plan_pauses_for_approval_before_automation() -> None:
         payload["repo"] == f"https://github.com/adarsha89/team-tests.git @ {'c' * 12} (has_tests)"
     )
     assert payload["items"][0]["path"] == "pages/login.page.ts"
+    assert payload["story_tag"] == f"@{CHANGE_PLAN.story_id}"  # code, not the model
     assert out.value.scripts == ()  # nothing written yet
 
 
@@ -558,6 +568,7 @@ def test_repo_changes_pause_after_evaluation_with_the_diff() -> None:
     payload = out.interrupts[0].value
     assert payload["kind"] == "approve_repo_changes"
     assert payload["branch"] == "agentic-qa/kan-1-0123abcd"
+    assert "pull_request" not in payload  # no draft opened: nothing on GitHub yet
     assert payload["files"] == [
         {"path": "tests/login.spec.ts", "action": "extend", "added": 3, "removed": 0}
     ]
@@ -582,6 +593,78 @@ def test_rejected_repo_changes_write_nothing() -> None:
     assert out.interrupts == ()
     assert "apply_repo_changes" not in [e.node for e in out.value.events]
     assert after_repo_changes_approval(out.value) == "draft_defects"
+
+
+DRAFT_PR = OpenedPullRequest(
+    url="https://github.com/acme/tests/pull/7",
+    number=7,
+    branch="agentic-qa/kan-1-0123abcd",
+    commit="d" * 40,
+    title="Tests for KAN-1",
+    draft=True,
+)
+
+
+def _drafting_graph() -> Workflow:
+    """Server mode: the changes open as a draft pull request before their review."""
+
+    def open_pull_request(state: WorkflowState) -> dict[str, Any]:
+        return {"pull_request": DRAFT_PR}
+
+    def settle_pull_request(state: WorkflowState) -> dict[str, Any]:
+        approved = state.repo_changes_approval is not None and state.repo_changes_approval.approved
+        pr = DRAFT_PR.model_copy(update={"state": "ready" if approved else "closed"})
+        return {
+            "pull_request": pr,
+            "events": [NodeEvent(node="settle_pull_request", detail=pr.state)],
+        }
+
+    def repo_write(state: WorkflowState) -> dict[str, Any]:
+        return {"repo_changes": REPO_CHANGES}
+
+    def apply_repo_changes(state: WorkflowState) -> dict[str, Any]:
+        return {"events": [NodeEvent(node="apply_repo_changes", detail="written")]}
+
+    nodes = dataclasses.replace(
+        stub_nodes(statuses=["passed"]),
+        repo_write=repo_write,
+        apply_repo_changes=apply_repo_changes,
+        open_pull_request=open_pull_request,
+        settle_pull_request=settle_pull_request,
+    )
+    return build_graph(
+        nodes, checkpointer=make_checkpointer(), max_heal_rounds=1, max_clarification_rounds=1
+    )
+
+
+def test_the_repo_changes_review_shows_the_draft_pull_request() -> None:
+    graph = _drafting_graph()
+    _start(graph)
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # the scripts
+    payload = out.interrupts[0].value
+    assert payload["kind"] == "approve_repo_changes"
+    assert payload["pull_request"] == {
+        "url": DRAFT_PR.url,
+        "title": "Tests for KAN-1",
+        "draft": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("answer", "state", "applied"), [(True, "ready", True), (False, "closed", False)]
+)
+def test_the_decision_settles_the_draft_before_anything_is_written(
+    answer: bool, state: str, applied: bool
+) -> None:
+    graph = _drafting_graph()
+    _start(graph)
+    graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    out = graph.invoke(Command(resume=APPROVE if answer else REJECT), CONFIG, version="v2")
+    assert out.interrupts == ()
+    nodes = [e.node for e in out.value.events]
+    assert nodes.index("settle_pull_request") == nodes.index("approve_repo_changes") + 1
+    assert ("apply_repo_changes" in nodes) is applied
+    assert out.value.pull_request is not None and out.value.pull_request.state == state
 
 
 # ---- entry="execution": start at the approval in front of execution (--execute) ----------
@@ -609,12 +692,14 @@ def test_execution_entry_runs_the_rest_of_the_workflow() -> None:
     graph = _executing_graph(["failed", "passed"])
     _start(graph)
     out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # scripts
+    out = graph.invoke(Command(resume=HEAL), CONFIG, version="v2")  # the failed run
     out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")  # heal
     assert not out.interrupts
     assert [e.node for e in out.value.events] == [
         "approve_scripts",
         "execution",
         "failure_analysis",
+        "review_failures",
         "self_healing",
         "approve_heal",
         "apply_heal",
@@ -629,3 +714,106 @@ def test_execution_entry_rejected_runs_nothing() -> None:
     out = graph.invoke(Command(resume=REJECT), CONFIG, version="v2")
     assert out.value.execution is None
     assert [e.node for e in out.value.events] == ["approve_scripts"]
+
+
+# ---- "Review the tests": send them back with a comment, twice at most (2026-12-17) --------
+
+CHANGE = {"approved": False, "reviewer": "qa", "change_requested": True, "comment": "use the menu"}
+
+
+def test_the_tests_can_be_sent_back_twice_then_only_approved_or_rejected() -> None:
+    graph = _graph(["passed"])
+    first = _start(graph).interrupts[0].value
+    assert (first["changes_left"], first["change_requests"]) == (2, [])
+
+    out = graph.invoke(Command(resume=CHANGE), CONFIG, version="v2")
+    again = out.interrupts[0].value
+    assert again["kind"] == "approve_scripts" and out.value.execution is None
+    assert (again["changes_left"], again["change_requests"]) == (1, ["use the menu"])
+
+    out = graph.invoke(
+        Command(resume={**CHANGE, "comment": " check the price "}), CONFIG, version="v2"
+    )
+    last = out.interrupts[0].value
+    assert (last["changes_left"], last["change_requests"]) == (
+        0,
+        ["use the menu", "check the price"],
+    )
+    assert [e.node for e in out.value.events].count("automation") == 3
+
+    # none left: the API refuses it; were it sent anyway, it is a rejection, not a rewrite
+    out = graph.invoke(Command(resume={**CHANGE, "comment": "a third"}), CONFIG, version="v2")
+    assert out.interrupts == () and out.value.execution is None
+    assert out.value.script_change_requests == ("use the menu", "check the price")
+    assert [e.node for e in out.value.events].count("automation") == 3
+
+
+def test_approving_after_a_change_request_runs_the_rewritten_tests() -> None:
+    graph = _graph(["passed"])
+    _start(graph)
+    graph.invoke(Command(resume=CHANGE), CONFIG, version="v2")
+    out = graph.invoke(Command(resume=APPROVE), CONFIG, version="v2")
+    assert out.value.execution is not None
+    assert [e.detail for e in out.value.events if e.node == "approve_scripts"] == [
+        "changes_requested=1",
+        "approved=True",
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{**CHANGE, "approved": True}, {**CHANGE, "comment": "  "}],
+    ids=["approved", "no comment"],
+)
+def test_a_change_request_is_no_approval_and_says_what_to_change(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ApprovalDecision.model_validate(bad)
+
+
+def test_the_test_review_shows_where_the_app_contradicts_the_story() -> None:
+    from agentic_qa.state import ExpectationMismatch
+
+    seen = ExpectationMismatch(scenario_id="SC-3", expected="$5.99", observed="$9.99")
+    start = WorkflowState(
+        run_id="run-1", story_id="KAN-1", story="s", expectation_mismatches=(seen,)
+    )
+    out = _graph(["passed"]).invoke(start, CONFIG, version="v2")
+    assert out.interrupts[0].value["mismatches"] == [seen.model_dump()]
+    assert _start(_graph(["passed"])).interrupts[0].value["mismatches"] == []
+
+
+def test_the_reviewer_sees_which_planned_tests_are_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def answer(payload: dict[str, Any], **_: Any) -> ApprovalDecision:
+        asked.append(payload)
+        return ApprovalDecision(approved=True, reviewer="qa")
+
+    monkeypatch.setattr("agentic_qa.graph.interrupt", answer)
+    missing = {
+        "scenario_id": "SC-2",
+        "stage": "write",
+        "title": "Cancel",
+        "reason": "after 5 tries: no check",
+    }
+    state = WorkflowState(
+        run_id="r", story_id="KAN-1", story="s", dropped_tests=(DroppedTest(**missing),)
+    )
+    approve_scripts(state)
+    assert asked[0]["dropped_tests"] == [missing]
+
+
+def test_the_reviewer_sees_which_test_case_skips_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def answer(payload: dict[str, Any], **_: Any) -> ApprovalDecision:
+        asked.append(payload)
+        return ApprovalDecision(approved=True, reviewer="qa")
+
+    monkeypatch.setattr("agentic_qa.graph.interrupt", answer)
+    right = AutomationTestCase(scenario_id="SC-1", title="t", description="d", steps=("s",))
+    skips = right.model_copy(update={"scenario_id": "SC-2", "step_problems": ("Step 3 uses ...",)})
+    approve_scripts(
+        WorkflowState(run_id="r", story_id="KAN-1", story="s", test_cases=(right, skips))
+    )
+    assert asked[0]["step_problems"] == [{"scenario_id": "SC-2", "problems": ["Step 3 uses ..."]}]

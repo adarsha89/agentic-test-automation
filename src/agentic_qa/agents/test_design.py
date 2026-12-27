@@ -1,7 +1,9 @@
 """Test Design Agent: RequirementSpec -> TestPlan. One structured call, one retry, no tools.
 
 The model writes ScenarioDrafts. Code checks the plan against the requirement (known
-criterion ids, every criterion covered), assigns SC ids and drops duplicates.
+criterion ids, every criterion covered, not over the limit), drops duplicates, puts the
+scenarios in the order of their relative priority and assigns SC ids: SC-1 has relative
+priority 1.
 
 RAG (optional): a `Retriever` adds background about the application area of the requirement
 to the human message (<knowledge> block). Off (NO_RETRIEVER) = the message is unchanged.
@@ -52,11 +54,26 @@ def requirement_message(spec: RequirementSpec, knowledge: str = "") -> str:
     lines += [f"- {c.id}: {c.text}" for c in spec.acceptance_criteria]
     if spec.out_of_scope:
         lines.append("Out of scope: " + "; ".join(spec.out_of_scope))
+    if spec.not_covered:
+        lines.append("Tested elsewhere, write no scenario, step or check for these:")
+        lines += [f"- {c.text}" for c in spec.not_covered]
     open_questions = [q.text for q in spec.questions if not q.blocking]
     if open_questions:  # blocking ones never get here (the Step 3 router stops them)
         lines.append("Open questions (do not assume an answer): " + "; ".join(open_questions))
     message = f"Story id: {spec.story_id}\n\n" + block("requirement", "\n".join(lines))
     return f"{message}\n\n{knowledge}" if knowledge else message
+
+
+def too_many(spec: RequirementSpec, draft: TestDesignDraft, limit: int) -> str | None:
+    """The plan is over the limit, duplicates not counted. Never cut in code: that could
+    silently leave a criterion without a test."""
+    count = len(to_plan(spec, draft)[0].scenarios)
+    if count <= limit:
+        return None
+    return (
+        f"{count} scenarios, but at most {limit} are allowed: keep the most important ones, "
+        "and let one scenario check several criteria where needed"
+    )
 
 
 def plan_problems(spec: RequirementSpec, draft: TestDesignDraft) -> list[str]:
@@ -84,15 +101,23 @@ def _keys(s: ScenarioDraft) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 
 def to_plan(spec: RequirementSpec, draft: TestDesignDraft) -> tuple[TestPlan, int]:
-    """Code assigns SC ids and drops duplicates. Returns the plan and how many were dropped."""
+    """Most important scenario first: relative priorities become 1, 2, 3 … without ties or
+    gaps, and SC ids follow them. Models repeat or skip numbers; equal ones keep the order they
+    were written in. Duplicates are dropped, the more important one stays. Returns the plan and
+    how many were dropped."""
     seen: set[tuple[str, ...]] = set()
     scenarios: list[Scenario] = []
-    for s in draft.scenarios:
+    for s in sorted(draft.scenarios, key=lambda s: s.relative_priority):  # stable
         keys = _keys(s)
         if any(k in seen for k in keys):
             continue
         seen.update(keys)
-        scenarios.append(Scenario(id=f"SC-{len(scenarios) + 1}", **s.model_dump()))
+        rank = len(scenarios) + 1
+        scenarios.append(
+            Scenario.model_validate(
+                {**s.model_dump(), "id": f"SC-{rank}", "relative_priority": rank}
+            )
+        )
     plan = TestPlan(story_id=spec.story_id, scenarios=tuple(scenarios))
     return plan, len(draft.scenarios) - len(scenarios)
 
@@ -108,6 +133,7 @@ def make_test_design_node(
     # Built once per run: the same SystemMessage for every requirement -> stable prefix.
     structured = model.with_structured_output(TestDesignDraft, include_raw=True)
     system = SystemMessage(prompt.text)
+    limit = int(prompt.values["max_scenarios"])  # the number the model was told
 
     def test_design(state: WorkflowState) -> Update:  # parameter MUST be named `state`
         spec = state.requirement
@@ -117,6 +143,7 @@ def make_test_design_node(
         human = HumanMessage(requirement_message(spec, knowledge_message(chunks)))
         messages: list[BaseMessage] = [system, human]
         usage: list[ModelUsage] = []
+        over: str | None = None
         for attempt in (1, 2):
             out = cast(dict[str, Any], structured.invoke(messages))
             raw = cast(AIMessage, out["raw"])
@@ -124,6 +151,9 @@ def make_test_design_node(
             draft = out["parsed"]
             if isinstance(draft, TestDesignDraft):
                 problems = plan_problems(spec, draft)
+                over = too_many(spec, draft, limit)
+                if over:
+                    problems.append(over)
                 if not problems:
                     plan, dropped = to_plan(spec, draft)
                     detail = (
@@ -137,10 +167,17 @@ def make_test_design_node(
                     }
                 error = "; ".join(problems)
             else:
+                over = None
                 error = str(out["parsing_error"])[:MAX_ERROR_CHARS]
             # Same rule as Step 3: append only a HumanMessage, never `raw` with tool_calls.
             retry = f"Your test plan is not valid: {error}\nAnswer again with the complete plan."
             messages.append(HumanMessage(retry))
-        raise TestDesignAgentError(f"no valid test plan for {spec.story_id} after 2 attempts")
+        problem = f"no valid test plan for {spec.story_id} after 2 attempts"
+        if over:
+            problem += (
+                f". The story did not fit the limit of {limit} test cases: raise the limit or "
+                "split the story"
+            )
+        raise TestDesignAgentError(problem)
 
     return test_design

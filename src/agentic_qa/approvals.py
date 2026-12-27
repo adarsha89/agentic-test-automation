@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,13 @@ def _change_plan(payload: Mapping[str, Any]) -> tuple[str, str, str]:
     )
 
 
-def _scripts(payload: Mapping[str, Any]) -> tuple[str, str, str]:
+def _target(settings: EngineConfig | None) -> str:
+    if settings is not None and settings.target_kind == "external":
+        return f"{settings.target_origin} (its data stays after the run)"
+    return "a local ShopFlow"
+
+
+def _scripts(payload: Mapping[str, Any], settings: EngineConfig | None) -> tuple[str, str, str]:
     reject = "the run ends; no test is run"
     if "repo" in payload:  # --repo-tests (D89)
         return (
@@ -56,7 +62,7 @@ def _scripts(payload: Mapping[str, Any]) -> tuple[str, str, str]:
     return (
         "run the generated tests",
         f"run {_n(len(payload['scripts']), 'test script')} with "
-        f"{_n(len(payload['pages']), 'page object')} against a local ShopFlow",
+        f"{_n(len(payload['pages']), 'page object')} against {_target(settings)}",
         reject,
     )
 
@@ -74,7 +80,9 @@ def _heal(payload: Mapping[str, Any]) -> tuple[str, str, str]:
     )
 
 
-def _repo_changes(payload: Mapping[str, Any], settings: Settings | None) -> tuple[str, str, str]:
+def _repo_changes(
+    payload: Mapping[str, Any], settings: EngineConfig | None
+) -> tuple[str, str, str]:
     where = settings.automation_repo_dir if settings else "the automation repo clone"
     return (
         "write to the automation repo",
@@ -84,7 +92,7 @@ def _repo_changes(payload: Mapping[str, Any], settings: Settings | None) -> tupl
     )
 
 
-def _defects(payload: Mapping[str, Any], settings: Settings | None) -> tuple[str, str, str]:
+def _defects(payload: Mapping[str, Any], settings: EngineConfig | None) -> tuple[str, str, str]:
     where = "Jira"
     if settings is not None:
         where = f"Jira project {settings.jira_project}"
@@ -98,7 +106,7 @@ def _defects(payload: Mapping[str, Any], settings: Settings | None) -> tuple[str
     )
 
 
-def _commit(payload: Mapping[str, Any], settings: Settings | None) -> tuple[str, str, str]:
+def _commit(payload: Mapping[str, Any], settings: EngineConfig | None) -> tuple[str, str, str]:
     draft = payload["commit"]
     if draft["target"] == "automation_repo":
         where = settings.automation_repo_dir if settings else "the automation repo clone"
@@ -112,22 +120,65 @@ def _commit(payload: Mapping[str, Any], settings: Settings | None) -> tuple[str,
     )
 
 
-def describe_approval(payload: Mapping[str, Any], settings: Settings | None = None) -> ApprovalText:
+def _pull_request(payload: Mapping[str, Any]) -> tuple[str, str, str]:
+    draft = payload["commit"]
+    request = draft["pull_request"]
+    return (
+        "open the pull request",
+        f"push {_n(len(draft['files']), 'file')} to the new branch {draft['branch']} of "
+        f"{request['repository']} and open a pull request into {request['base']}; nothing is "
+        "merged",
+        "nothing is pushed to GitHub; the run ends",
+    )
+
+
+def _failures(payload: Mapping[str, Any]) -> tuple[str, str, str]:
+    failed = [f["test_id"] for f in payload["failures"]]
+    return (
+        "approve the tests although they fail",
+        f"accept run {payload['run_number']} as it is ({payload['passed']}/{payload['total']} "
+        f"passed; failed: {', '.join(failed)}): the tests go on to the repository steps, if this "
+        "run has any (each asked separately); the report and bugs follow",
+        "the report and bugs follow; the tests stay out of the repository unless every failure "
+        "gets a bug and you approve them then",
+    )
+
+
+def _failing_tests(payload: Mapping[str, Any]) -> tuple[str, str, str]:
+    known = ", ".join(f"{f['test_id']} ({f['bug']})" for f in payload["failing_tests"])
+    return (
+        "approve the failing tests",
+        f"accept that {known} fail until the app is fixed; they are marked as expected to fail "
+        "(test.fail) and go on to the repository steps, if this run has any "
+        "(each asked separately)",
+        "the tests stay out of the repository; the bugs stay filed",
+    )
+
+
+def describe_approval(
+    payload: Mapping[str, Any], settings: EngineConfig | None = None
+) -> ApprovalText:
     """The text of one approval gate. A gate without a description is a bug: it raises."""
     kind = payload["kind"]
     match kind:
         case "approve_change_plan":
             parts = _change_plan(payload)
         case "approve_scripts":
-            parts = _scripts(payload)
+            parts = _scripts(payload, settings)
         case "approve_heal":
             parts = _heal(payload)
+        case "review_failures":
+            parts = _failures(payload)
+        case "approve_failing_tests":
+            parts = _failing_tests(payload)
         case "approve_repo_changes":
             parts = _repo_changes(payload, settings)
         case "approve_defects":
             parts = _defects(payload, settings)
         case "approve_commit":
             parts = _commit(payload, settings)
+        case "approve_pull_request":
+            parts = _pull_request(payload)
         case _:
             raise ValueError(f"no approval text for gate {kind!r}")
     return ApprovalText(kind, *parts)

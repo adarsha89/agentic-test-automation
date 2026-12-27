@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_qa.automation.writer import write_scripts
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.report import parse_report
 from agentic_qa.execution.runner import RunOutput
 from agentic_qa.healing.match import Discovered
@@ -34,7 +34,7 @@ class ProbeError(RuntimeError):
     """The probe produced no usable result: no heal, a human looks."""
 
 
-def healing_dir(settings: Settings, run_id: str, test_id: str, stage: str) -> Path:
+def healing_dir(settings: EngineConfig, run_id: str, test_id: str, stage: str) -> Path:
     """sandbox/healing/<run_id>/<test_id>/<stage>, resolved inside the sandbox."""
     root = (settings.sandbox_dir.parent / "healing").resolve()
     parts = [run_id, test_id.lower(), stage]

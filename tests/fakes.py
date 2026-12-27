@@ -133,3 +133,47 @@ def recorded_report(name: str, run_folder: Path) -> dict[str, Any]:
 def diagnosis_call(args: dict[str, Any]) -> AIMessage:
     """A scripted DiagnosisDraft answer (Step 8)."""
     return structured_call("DiagnosisDraft", args)
+
+
+class TwoPages:
+    """Login, then Products after a click: a browser for the exploration subgraph. Records the
+    calls, code's own included. Every block it opens is a new browser."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.opened = 0
+
+    def tools(self) -> list[BaseTool]:
+        login, inventory = "http://127.0.0.1:8000/login", "http://127.0.0.1:8000/inventory"
+        url = ""
+
+        def make(name: str) -> BaseTool:
+            async def run(**kwargs: Any) -> str:
+                nonlocal url
+                self.calls.append(name)
+                if name == "browser_generate_locator":
+                    return "### Result\ngetByRole('button', { name: 'Login' })"
+                if name == "browser_snapshot":
+                    return LOGIN_PAGE if url == login else PRODUCTS_PAGE
+                url = login if name == "browser_navigate" else inventory
+                return f"### Page\n- Page URL: {url}\n- Page Title: x"
+
+            schema = {"type": "object", "properties": {"target": {"type": "string"}}}
+            return StructuredTool.from_function(
+                coroutine=run, name=name, description=name, args_schema=schema
+            )
+
+        return [make(f"browser_{n}") for n in ("navigate", "snapshot", "click", "generate_locator")]
+
+    async def on_open(self) -> None: ...
+
+    async def on_close(self) -> None: ...
+
+    @asynccontextmanager
+    async def __call__(self, *_: object, ollama: bool = False) -> AsyncIterator[list[BaseTool]]:
+        self.opened += 1
+        await self.on_open()
+        try:
+            yield self.tools()
+        finally:
+            await self.on_close()

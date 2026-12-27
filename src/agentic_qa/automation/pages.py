@@ -33,6 +33,7 @@ _OP = {
     "check": "check",
     "uncheck": "uncheck",
     "select_option": "selectOption",
+    "press": "press",
 }
 
 

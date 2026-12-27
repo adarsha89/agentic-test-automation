@@ -6,13 +6,13 @@ The env is built here, from nothing: the Jira token goes into the Jira server's 
 no APP_* value, no model key reaches any server.
 """
 
-import os
 import sys
 from pathlib import Path
 
 from mcp import StdioServerParameters
 
-from agentic_qa.config import PROJECT_ROOT, Settings
+from agentic_qa.engine.config import PROJECT_ROOT, EngineConfig
+from agentic_qa.engine.env import base_env
 
 MCP_ATLASSIAN = "mcp-atlassian==0.24.8"
 # Installed next to it (uvx --with): authlib, imported by fastmcp's unused OAuth proxy, falls
@@ -42,10 +42,10 @@ class IntegrationConfigError(RuntimeError):
 
 
 def _base_env() -> dict[str, str]:
-    return {"PATH": os.environ.get("PATH", ""), "HOME": str(Path.home()), "NO_COLOR": "1"}
+    return base_env(proxy=True)
 
 
-def _jira_env(s: Settings) -> dict[str, str]:
+def _jira_env(s: EngineConfig) -> dict[str, str]:
     if not s.jira_configured or s.jira_api_token is None:
         raise IntegrationConfigError(
             "Jira needs APP_JIRA_URL, APP_JIRA_EMAIL and APP_JIRA_API_TOKEN in .env"
@@ -60,18 +60,25 @@ def _jira_env(s: Settings) -> dict[str, str]:
     }
 
 
-def jira_reader(s: Settings) -> StdioServerParameters:
-    env = {**_jira_env(s), "READ_ONLY_MODE": "true", "ENABLED_TOOLS": ",".join(JIRA_READ_TOOLS)}
+def _atlassian(s: EngineConfig, env: dict[str, str]) -> StdioServerParameters:
+    """uvx fetches the pin; a server image has it installed (atlassian_server = its path)."""
+    if s.atlassian_server:
+        return StdioServerParameters(command=s.atlassian_server, args=[], env=env)
     return StdioServerParameters(command="uvx", args=list(ATLASSIAN_ARGS), env=env)
 
 
-def jira_writer(s: Settings) -> StdioServerParameters:
+def jira_reader(s: EngineConfig) -> StdioServerParameters:
+    env = {**_jira_env(s), "READ_ONLY_MODE": "true", "ENABLED_TOOLS": ",".join(JIRA_READ_TOOLS)}
+    return _atlassian(s, env)
+
+
+def jira_writer(s: EngineConfig) -> StdioServerParameters:
     """Started ONLY inside file_defects, after a human approved the drafts."""
     env = {**_jira_env(s), "READ_ONLY_MODE": "false", "ENABLED_TOOLS": ",".join(JIRA_WRITE_TOOLS)}
-    return StdioServerParameters(command="uvx", args=list(ATLASSIAN_ARGS), env=env)
+    return _atlassian(s, env)
 
 
-def confluence_reader(s: Settings) -> StdioServerParameters:
+def confluence_reader(s: EngineConfig) -> StdioServerParameters:
     """The same pinned mcp-atlassian, Confluence only (no JIRA_URL: no Jira tools), read-only.
     Checked in 0.24.8: tools mount as `confluence_<name>`; ENABLED_TOOLS, toolsets and
     READ_ONLY_MODE are enforced at listing AND call time (servers/main.py)."""
@@ -93,10 +100,10 @@ def confluence_reader(s: Settings) -> StdioServerParameters:
     }
     if s.confluence_spaces:  # the server's own filter; code checks the page's space too
         env["CONFLUENCE_SPACES_FILTER"] = s.confluence_spaces
-    return StdioServerParameters(command="uvx", args=list(ATLASSIAN_ARGS), env=env)
+    return _atlassian(s, env)
 
 
-def git_server(s: Settings, repo: Path | None = None) -> StdioServerParameters:
+def git_server(s: EngineConfig, repo: Path | None = None) -> StdioServerParameters:
     """repo: the automation repo clone (D93); default the sandbox test repo (D62)."""
     return StdioServerParameters(
         command="uvx",
@@ -105,7 +112,7 @@ def git_server(s: Settings, repo: Path | None = None) -> StdioServerParameters:
     )
 
 
-def db_server(s: Settings) -> StdioServerParameters:
+def db_server(s: EngineConfig) -> StdioServerParameters:
     """Our own read-only server, run by this venv's Python (tools/shopflow_db_server.py)."""
     return StdioServerParameters(
         command=sys.executable,

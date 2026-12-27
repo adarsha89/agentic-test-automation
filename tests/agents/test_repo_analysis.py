@@ -1,7 +1,7 @@
 """Repo Analysis Agent: a scripted model, the fixture repos' real profiles, a fake retriever."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -9,6 +9,7 @@ from agentic_qa.agents.repo_analysis import (
     RepoAnalysisError,
     analysis_message,
     change_plan_problems,
+    corrected,
     framework_text,
     make_repo_analysis_node,
 )
@@ -75,7 +76,7 @@ def _node(profile: RepoProfile, *answers: dict[str, Any], retriever: Any = None)
 
 def _problems(profile: RepoProfile, answer: dict[str, Any]) -> list[str]:
     draft = ChangePlanDraft.model_validate(answer)
-    return change_plan_problems(PLAN, draft, profile, {LOGIN_CHUNK.source_id})
+    return change_plan_problems(PLAN, draft, profile)
 
 
 def test_an_acceptable_plan_becomes_the_change_plan() -> None:
@@ -157,10 +158,6 @@ def test_without_a_plan_it_fails_loudly() -> None:
             "a new spec file ends in .spec.ts or .test.ts",
         ),
         (
-            _item("reuse", "helper", "utils/url.ts", "joinUrl", evidence=["made-up#L1-L2"]),
-            "evidence made-up#L1-L2 is neither a [chunk id] from <repo> nor a repo file",
-        ),
-        (
             _item("reuse", "helper", "utils/url.ts", "joinUrl", scenario_ids=["SC-9"]),
             "unknown scenario ids SC-9",
         ),
@@ -171,9 +168,29 @@ def test_each_rule_names_the_item_and_what_to_do(item: dict[str, Any], problem: 
     assert any(problem in p for p in problems), problems
 
 
-def test_evidence_may_be_a_repo_file_and_reuse_of_a_helper_is_fine() -> None:
-    item = _item("reuse", "helper", "utils/url.ts", "joinUrl", evidence=["utils/url.ts"])
+def test_reuse_of_a_helper_is_fine() -> None:
+    item = _item("reuse", "helper", "utils/url.ts", "joinUrl")
     assert _problems(_profile("with_tests"), {**GOOD, "items": [*GOOD["items"], item]}) == []
+
+
+def test_only_evidence_that_can_be_looked_up_is_kept_and_none_refuses_the_plan() -> None:
+    # what gpt-oss wrote on 2026-12-23 (SHOP-15), next to a chunk with its brackets and a file
+    evidence = [
+        "<repo_profile>",
+        "[pages/login.page.ts#L1-L17]",
+        "utils/url.ts",
+        "made-up#L1-L2",
+        "<repo_profile> spec list shows no checkout spec",
+    ]
+    item = _item("reuse", "helper", "utils/url.ts", "joinUrl", evidence=evidence)
+    profile = _profile("with_tests")
+    node, model = _node(profile, {**GOOD, "items": [*GOOD["items"], item]})
+    update = node(STATE)
+
+    assert len(model.calls) == 1  # not sent back
+    kept = update["change_plan"].items[-1].evidence
+    assert kept == ("pages/login.page.ts#L1-L17", "utils/url.ts")
+    assert "utils/url.ts: 3 unknown evidence dropped" in update["events"][0].detail
 
 
 def test_extending_a_spec_may_name_its_describe_group() -> None:
@@ -194,13 +211,11 @@ def test_details_over_the_configured_limit_go_back_with_the_numbers() -> None:
         update={"items": (first.model_copy(update={"details": "x" * 301}), *rest)}
     )
 
-    problems = change_plan_problems(PLAN, draft, profile, {LOGIN_CHUNK.source_id}, max_details=300)
+    problems = change_plan_problems(PLAN, draft, profile, max_details=300)
 
     assert len(problems) == 1
     assert ": details has 301 characters, at most 300: " in problems[0]
-    assert (
-        change_plan_problems(PLAN, draft, profile, {LOGIN_CHUNK.source_id}, max_details=301) == []
-    )
+    assert change_plan_problems(PLAN, draft, profile, max_details=301) == []
 
 
 def test_the_message_states_the_details_limit() -> None:
@@ -217,7 +232,8 @@ def test_the_message_states_the_details_limit() -> None:
 
 def test_every_scenario_needs_a_spec_item() -> None:
     only_sc1 = {**GOOD, "items": GOOD["items"][:3]}
-    assert _problems(_profile("with_tests"), only_sc1) == ["scenarios with no spec item: SC-2"]
+    (problem,) = _problems(_profile("with_tests"), only_sc1)
+    assert problem.startswith("scenarios with no spec item: SC-2; put each id in")
 
 
 def test_a_duplicate_item_is_a_problem() -> None:
@@ -270,3 +286,117 @@ def test_framework_text_is_capped_and_readme_comes_last(tmp_path: Path) -> None:
     text = framework_text(DATA / "with_tests", _profile("with_tests"))
     assert text.index("path: tsconfig.json") < text.index("path: README.md")
     assert analysis_message(PLAN, _profile("with_tests"), "", []).count("<repo>") == 0
+
+
+# ---- the story tag (2026-12-17): SHOP-11 listed [@p0, @smoke, …] without @SHOP-11 ----------
+
+
+def _tagged(details: str) -> dict[str, Any]:
+    items: list[dict[str, Any]] = [dict(i) for i in cast(list[dict[str, Any]], GOOD["items"])]
+    items[4] = {**items[4], "details": details}  # create spec tests/login-errors.spec.ts
+    return {**GOOD, "items": items}
+
+
+def test_listed_test_tags_include_the_story_tag() -> None:
+    profile = _profile("with_tests")
+    assert _problems(profile, _tagged("- SC-2 [@p1, @regression]: wrong password")) == [
+        "item 5 (create spec tests/login-errors.spec.ts): every test you list tags for also "
+        "gets the story tag @KAN-1, next to the repo's own tags"
+    ]
+    assert _problems(profile, _tagged("- SC-2 [@p1, @regression, @KAN-1]: wrong password")) == []
+    assert _problems(profile, _tagged("- SC-2: wrong password")) == []  # no tags listed: fine
+
+
+def test_the_message_and_the_plan_text_name_the_story_tag() -> None:
+    from agentic_qa.automation_repo.render import change_plan_lines, change_plan_markdown
+
+    node, model = _node(_profile("with_tests"), GOOD)
+    plan = node(STATE)["change_plan"]
+    assert "\nStory tag: @KAN-1\n" in str(model.calls[0][1].content)
+    note = "Every test this plan adds or ports is tagged @KAN-1, next to the repository's own tags."
+    assert change_plan_lines(plan)[1] == f"story tag: {note}"  # repo_write and automation see it
+    assert note in change_plan_markdown(plan)
+
+
+# ---- SHOP-15: what local models get wrong (2026-12-19 to 2026-12-22) ------------------------
+
+
+def test_a_new_fixture_may_be_added_to_an_existing_file() -> None:
+    # refused on 2026-12-22 and 2026-12-24, although it says exactly what to add
+    item = _item("extend", "fixture", "fixtures/index.ts", "emptyCart", scenario_ids=["SC-1"],
+                 details="Add a new fixture `emptyCart` that empties the cart.")  # fmt: skip
+    assert _problems(_profile("with_tests"), {**GOOD, "items": [item, *GOOD["items"]]}) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"details": ""},  # nobody could tell what to add
+        {"details": "Add emptyCartPage."},  # another name
+        {"action": "reuse"},  # what is not there can't be reused
+    ],
+)
+def test_an_unknown_fixture_that_is_not_described_is_explained(change: dict[str, Any]) -> None:
+    item = _item("extend", "fixture", "fixtures/index.ts", "emptyCart", scenario_ids=["SC-1"],
+                 details="Add emptyCart.") | change  # fmt: skip
+    (problem,) = _problems(_profile("with_tests"), {**GOOD, "items": [item, *GOOD["items"]]})
+    assert "'emptyCart' is not declared in fixtures/index.ts" in problem
+    assert "action extend, and say in details what 'emptyCart' does" in problem
+
+
+def test_a_retry_shows_the_model_its_last_answer_only() -> None:
+    def bad(name: str) -> dict[str, Any]:
+        item = _item("reuse", "page_object", f"pages/{name}.page.ts", "X", scenario_ids=["SC-1"])
+        return {**GOOD, "items": [item, *GOOD["items"]]}
+
+    model = fake_model(
+        *(structured_call("ChangePlanDraft", a) for a in (bad("one"), bad("two"), GOOD))
+    )
+    make_repo_analysis_node(
+        model, PROMPT, root=DATA / "with_tests", profile=_profile("with_tests"),
+        retriever=FakeRetriever(default=[LOGIN_CHUNK]), max_attempts=3,
+    )(STATE)  # fmt: skip
+    _, _, answer, problem = model.calls[2]
+    assert answer.type == "ai" and "pages/two.page.ts" in str(answer.content)
+    assert "pages/one.page.ts" not in str(answer.content)
+    assert "pages/two.page.ts): no such file" in str(problem.content)
+
+
+def test_a_third_attempt_when_the_caller_allows_it() -> None:
+    bad = {**GOOD, "items": GOOD["items"][:2]}  # no spec item
+    model = fake_model(*(structured_call("ChangePlanDraft", a) for a in (bad, bad, GOOD)))
+    node = make_repo_analysis_node(
+        model,
+        PROMPT,
+        root=DATA / "with_tests",
+        profile=_profile("with_tests"),
+        retriever=FakeRetriever(default=[LOGIN_CHUNK]),
+        max_attempts=3,
+    )
+    assert node(STATE)["events"][0].detail.startswith("attempt=3 ")
+
+
+def test_a_refused_plan_says_why_and_keeps_every_answer() -> None:
+    bad = {**GOOD, "items": GOOD["items"][:2]}
+    node, _ = _node(_profile("with_tests"), bad, bad)
+    with pytest.raises(RepoAnalysisError) as failed:
+        node(STATE)
+    assert "scenarios with no spec item: SC-1, SC-2" in failed.value.problems
+    assert [a["attempt"] for a in failed.value.attempts] == [1, 2]
+    assert "conventions" in failed.value.rejected_plans()
+
+
+def test_two_slips_with_one_possible_answer_are_put_right() -> None:
+    draft = ChangePlanDraft.model_validate(
+        {
+            **GOOD,
+            "items": [
+                _item("extend", "spec", "tests/new.spec.ts", "SC-1: login"),
+                _item("extend", "spec", "elsewhere/new.spec.ts", "x", scenario_ids=["SC-2"]),
+            ],
+        }
+    )
+    fixed, notes = corrected(PLAN, draft, _profile("with_tests"))
+    assert (fixed.items[0].action, fixed.items[0].scenario_ids) == ("create", ("SC-1",))
+    assert fixed.items[1] == draft.items[1]  # not a folder for specs: left to the checks
+    assert len(notes) == 2

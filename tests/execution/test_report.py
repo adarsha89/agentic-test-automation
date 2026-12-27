@@ -219,3 +219,38 @@ def test_an_unselected_test_is_not_a_result() -> None:
     report = _repo_report("passed", Path("/copy"))
     with pytest.raises(ReportError):
         parse_report(report, Path("/copy"), repo=suite.model_copy(update={"tests": (other,)}))
+
+
+@pytest.mark.parametrize(
+    ("expected", "status", "seen"),
+    [
+        ("failed", "failed", "passed"),
+        ("failed", "passed", "failed"),
+        ("failed", "timedOut", "timedOut"),
+        ("passed", "failed", "failed"),
+    ],
+)
+def test_a_repo_test_marked_as_expected_to_fail(expected: str, status: str, seen: str) -> None:
+    """test.fail() (D116), as Playwright 1.65.2 reports it: status stays what happened."""
+    from agentic_qa.execution.report import repo_test_id
+    from agentic_qa.state import RepoSuite, RepoTest
+
+    test = RepoTest(test_id=repo_test_id("a.spec.ts", "price"), file="a.spec.ts", title="price")
+    suite = RepoSuite(
+        repo_url="local", repo_commit="0" * 40, project="chromium", tests=(test,), manifest={}
+    )
+    result = {"status": status, "duration": 1, "errors": [{"message": "x"}]}
+    run = {"projectName": "chromium", "expectedStatus": expected, "results": [result]}
+    report = {
+        "suites": [
+            {
+                "title": "a.spec.ts",
+                "file": "a.spec.ts",
+                "specs": [{"title": "price", "tests": [run]}],
+            }
+        ]
+    }
+    (outcome,) = parse_report(report, Path("/x"), repo=suite)
+    assert outcome.status == seen
+    assert (outcome.error is None) is (seen == "passed")
+    assert ("remove test.fail" in (outcome.error or "")) is (status == "passed")

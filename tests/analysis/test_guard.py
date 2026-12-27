@@ -3,7 +3,7 @@
 import pytest
 
 from agentic_qa.agents.failure_analysis import facts_message
-from agentic_qa.analysis.facts import build_facts
+from agentic_qa.analysis.facts import FailureFacts, build_facts
 from agentic_qa.analysis.guard import (
     GUARD_NOTE,
     apply_guard,
@@ -11,7 +11,7 @@ from agentic_qa.analysis.guard import (
     role_guard,
     ungrounded,
 )
-from agentic_qa.state import FailureCategory, FailureDiagnosis, Signal
+from agentic_qa.state import FailureCategory, FailureDiagnosis, Scenario, Signal, TestOutcome
 from tests.data.failures import load
 
 
@@ -147,3 +147,68 @@ def test_the_fact_is_not_shown_to_the_model() -> None:
     )
     assert facts.matched_before is True
     assert "when the test was written" not in facts_message(facts)
+
+
+# ---- the story fact (SHOP-20, 2026-12-17) --------------------------------------------------
+
+
+def _story_facts(
+    error: str, expected: str = "The first product in the list costs $5.99"
+) -> FailureFacts:
+
+    scenario = Scenario(
+        id="SC-3",
+        title="First product costs $5.99",
+        kind="positive",
+        criterion_ids=("AC-3",),
+        steps=("Sort by price, low to high",),
+        expected=(expected,),
+    )
+    outcome = TestOutcome(test_id="SC-3", status="failed", duration_ms=1, error=error)
+    return FailureFacts(
+        outcome=outcome,
+        scenario=scenario,
+        spec_code="",
+        page_at_failure="",
+        signal="value_mismatch",
+    )
+
+
+PRICE_ERROR = (
+    'Error: expect(locator).toHaveText(expected) failed\n\nExpected: "$5.99"\nReceived: "$9.99"\n'
+)
+
+
+@pytest.mark.parametrize("said", ["script_logic", "test_data", "ui_drift", "locator_issue"])
+def test_a_value_the_story_asks_for_is_a_product_bug(said: FailureCategory) -> None:
+    from agentic_qa.analysis.guard import story_guard
+
+    guarded = story_guard(_diag(said, "value_mismatch"), _story_facts(PRICE_ERROR))
+    assert (guarded.category, guarded.model_category) == ("product_bug", said)
+    assert "the scenario expects '$5.99'" in guarded.root_cause
+    assert not guarded.healable
+
+
+def test_a_reported_mismatch_is_a_product_bug_too() -> None:
+    from agentic_qa.analysis.guard import story_guard
+    from agentic_qa.state import ExpectationMismatch
+
+    facts = _story_facts('Expected: "Coffee Mug"\nReceived: "Zip Hoodie"\n', "The cheapest first")
+    d = _diag("script_logic", "value_mismatch")
+    assert story_guard(d, facts) == d  # the value is not in the scenario: the model decides
+    seen = ExpectationMismatch(scenario_id="SC-3", expected="$5.99", observed="$9.99")
+    other = seen.model_copy(update={"scenario_id": "SC-4"})
+    assert story_guard(d, facts, [other]) == d  # another scenario's
+    guarded = story_guard(d, facts, [seen])
+    assert guarded.category == "product_bug"
+    assert "the plan expects '$5.99'; the app showed '$9.99'" in guarded.root_cause
+
+
+def test_the_story_fact_needs_a_value_mismatch() -> None:
+    from dataclasses import replace
+
+    from agentic_qa.analysis.guard import story_guard
+
+    facts = replace(_story_facts(PRICE_ERROR), signal="element_missing")
+    d = _diag("locator_issue", "element_missing")
+    assert story_guard(d, facts) == d

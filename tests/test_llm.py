@@ -4,7 +4,8 @@ from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
 
 from agentic_qa.config import Settings
-from agentic_qa.llm import chat_config, get_chat_model, usage_from
+from agentic_qa.engine.config import EngineConfig
+from agentic_qa.llm import chat_config, for_writing, get_chat_model, usage_from
 
 
 def test_default_builds_ollama_without_network() -> None:
@@ -146,3 +147,12 @@ def test_anthropic_sends_no_temperature(monkeypatch: pytest.MonkeyPatch, name: s
 def test_ollama_keeps_temperature() -> None:
     model = get_chat_model(Settings(llm_provider="ollama", temperature=0.0))
     assert model.temperature == 0.0  # type: ignore[attr-defined]
+
+
+def test_the_writer_may_answer_longer() -> None:
+    config = EngineConfig(llm_provider="ollama", chat_model="m", ollama_num_predict=4000)
+    model = get_chat_model(config)
+    assert for_writing(model, config) is model  # not set: the same limit
+    longer = for_writing(model, config.model_copy(update={"ollama_write_num_predict": 6000}))
+    assert isinstance(model, ChatOllama) and isinstance(longer, ChatOllama)
+    assert (model.num_predict, longer.num_predict) == (4000, 6000)

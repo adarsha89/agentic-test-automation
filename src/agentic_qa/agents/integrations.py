@@ -17,11 +17,10 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
-from agentic_qa.config import PROJECT_ROOT, Settings
-from agentic_qa.execution.runner import E2E_DEMO_PASSWORD
+from agentic_qa.engine.config import PROJECT_ROOT, EngineConfig
 from agentic_qa.graph import AsyncNode, Node, Update
 from agentic_qa.integrations import db, git, jira
-from agentic_qa.state import CommitTarget, FiledDefect, NodeEvent, WorkflowState
+from agentic_qa.state import CommitTarget, DefectDraft, FiledDefect, NodeEvent, WorkflowState
 from agentic_qa.tools.mcp_client import ToolCaller, ToolCallError
 
 Opener = Callable[[], AbstractAsyncContextManager[ToolCaller]]
@@ -64,19 +63,19 @@ def make_seed_facts_node(open_db: Opener) -> AsyncNode:
 # ---- 11a: Jira defects --------------------------------------------------------------------
 
 
-def make_draft_defects_node(settings: Settings) -> Node:
+def make_draft_defects_node(settings: EngineConfig) -> Node:
     def draft_defects(state: WorkflowState) -> Update:
-        secrets = [E2E_DEMO_PASSWORD, settings.demo_password.get_secret_value()]
-        if settings.jira_api_token is not None:
-            secrets.append(settings.jira_api_token.get_secret_value())
+        # a scenario whose bug was filed at "Review the tests" is not filed twice
+        early = {i for f in state.filed_defects for i in f.test_ids}
         drafts = jira.defect_drafts(
-            state.diagnoses,
+            [d for d in state.diagnoses if d.test_id not in early],
             state.execution,
             state.plan,
             story_id=state.story_key or state.story_id,
             run_id=state.run_id,
-            secrets=secrets,
+            secrets=settings.secret_values(),
             roots=[PROJECT_ROOT, PROJECT_ROOT.home()],
+            mismatches=state.expectation_mismatches,  # one bug per cause
         )
         return {
             "defect_drafts": drafts,
@@ -86,7 +85,7 @@ def make_draft_defects_node(settings: Settings) -> Node:
     return draft_defects
 
 
-def make_file_defects_node(settings: Settings, open_writer: Opener) -> AsyncNode:
+def make_file_defects_node(settings: EngineConfig, open_writer: Opener) -> AsyncNode:
     async def file_defects(state: WorkflowState) -> Update:
         if not _approved(state.defect_approval):
             raise IntegrationError("file_defects ran without an approval")
@@ -95,16 +94,55 @@ def make_file_defects_node(settings: Settings, open_writer: Opener) -> AsyncNode
         try:
             async with open_writer() as writer:  # the writer exists only from here on
                 for draft in state.defect_drafts:
-                    filed.append(await jira.file_defect(writer, draft, settings.jira_project))
+                    done = await jira.file_defect(writer, draft, settings.jira_project)
+                    filed.append(done.model_copy(update={"test_ids": _scenarios(draft)}))
         except WRITE_ERRORS as exc:
             error = f" error={str(exc)[:200]}"
         keys = ",".join(f"{f.key}{'' if f.created else '(existing)'}" for f in filed)
         return {
-            "filed_defects": tuple(filed),
+            # after those filed at "Review the tests"
+            "filed_defects": (*state.filed_defects, *filed),
             "events": [NodeEvent(node="file_defects", detail=f"filed={keys or '-'}{error}")],
         }
 
     return file_defects
+
+
+def _scenarios(draft: DefectDraft) -> tuple[str, ...]:
+    return draft.scenario_ids or (draft.test_id,)
+
+
+def make_file_mismatch_bugs_node(settings: EngineConfig, open_writer: Opener) -> AsyncNode:
+    """2026-12-18: the bugs approved at "Review the tests" (graph.approve_scripts drafted
+    them from the reviewer's text). The same writer as file_defects; "Review the tests" is
+    asked again after, with the keys."""
+
+    async def file_mismatch_bugs(state: WorkflowState) -> Update:
+        filed: list[FiledDefect] = []
+        error = ""
+        secrets = settings.secret_values()
+        roots = [PROJECT_ROOT, PROJECT_ROOT.home()]
+        try:
+            async with open_writer() as writer:
+                for draft in state.mismatch_bugs:
+                    clean = draft.model_copy(
+                        update={
+                            "summary": jira.redact(draft.summary, secrets, roots)[:120],
+                            "description": jira.redact(draft.description, secrets, roots)[:4000],
+                        }
+                    )
+                    done = await jira.file_defect(writer, clean, settings.jira_project)
+                    filed.append(done.model_copy(update={"test_ids": _scenarios(draft)}))
+        except WRITE_ERRORS as exc:
+            error = f" error={str(exc)[:200]}"
+        keys = ",".join(f"{f.key}{'' if f.created else '(existing)'}" for f in filed)
+        return {
+            "filed_defects": (*state.filed_defects, *filed),
+            "mismatch_bugs": (),
+            "events": [NodeEvent(node="file_mismatch_bugs", detail=f"filed={keys or '-'}{error}")],
+        }
+
+    return file_mismatch_bugs
 
 
 # ---- 11b: Git commit ----------------------------------------------------------------------
@@ -131,7 +169,7 @@ draft_commit = make_draft_commit_node("test_repo")
 
 
 def make_commit_tests_node(
-    settings: Settings, open_git: Opener, clone: Path | None = None
+    settings: EngineConfig, open_git: Opener, clone: Path | None = None
 ) -> AsyncNode:
     """clone: the automation repo; open_git must start mcp-server-git on the same repo the
     drafts target (cli.integration_nodes)."""

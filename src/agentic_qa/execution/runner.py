@@ -8,6 +8,7 @@
 import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import time
@@ -16,13 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentic_qa.config import PROJECT_ROOT, Settings
+from agentic_qa.engine.config import E2E_DEMO_PASSWORD, PROJECT_ROOT, EngineConfig
 from agentic_qa.state import GeneratedPage, GeneratedScript
 
 BIN = PROJECT_ROOT / "node_modules" / ".bin"
-# Test data for the run's throwaway DB (same default as playwright.config.ts), not a secret.
-E2E_DEMO_PASSWORD = "e2e-demo-password"  # noqa: S105
 REPORT_NAME = "report.json"
+HTML_REPORT = "html-report"  # in test-results/: Playwright's own report, for people
 MAX_STDERR_CHARS = 1500
 
 
@@ -68,7 +68,26 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def run_env(folder: Path, report_file: Path, settings: Settings) -> dict[str, str]:
+def target_env(settings: EngineConfig) -> dict[str, str]:
+    """external: the app's URL, its allowed origins and the test users, read by
+    playwright.config.ts and e2e/fixtures.ts. ShopFlow: nothing, the config starts it."""
+    if settings.target_kind != "external":
+        return {}
+    users = {
+        u.name: {"username": u.username, "password": u.password.get_secret_value()}
+        for u in settings.target_users
+    }
+    env = {
+        "E2E_BASE_URL": settings.target_origin,
+        "E2E_ALLOWED_ORIGINS": ",".join(settings.target_origins),
+        "E2E_CREDENTIALS": json.dumps(users),
+    }
+    if settings.browser_proxy:
+        env["E2E_PROXY_SERVER"] = settings.browser_proxy
+    return env
+
+
+def run_env(folder: Path, report_file: Path, settings: EngineConfig) -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", ""),  # node, uv (webServer command)
         "HOME": str(Path.home()),
@@ -79,20 +98,26 @@ def run_env(folder: Path, report_file: Path, settings: Settings) -> dict[str, st
         "E2E_SHOPFLOW_UI_VARIANT": settings.target_ui_variant,
         "E2E_CAPTURE_SNAPSHOTS": "1" if settings.capture_snapshots else "0",  # D86
         "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_file),
+        "PLAYWRIGHT_HTML_OUTPUT_DIR": str(folder / "playwright-report"),
+        "PLAYWRIGHT_HTML_OPEN": "never",
         "NO_COLOR": "1",
         "CI": "1",  # forbidOnly in playwright.config.ts
+        **target_env(settings),
     }
 
 
-def run_playwright(folder: Path, settings: Settings) -> RunOutput:
+def run_playwright(folder: Path, settings: EngineConfig) -> RunOutput:
     results = folder / "test-results"
     report_file = results / REPORT_NAME
     report_file.unlink(missing_ok=True)  # never read a previous run's report
+    html = folder / "playwright-report"  # moved below: inside --output Playwright warns
+    for old in (html, results / HTML_REPORT):
+        shutil.rmtree(old, ignore_errors=True)
     argv = [
         str(BIN / "playwright"),
         "test",
         "--project=generated",
-        "--reporter=json",
+        "--reporter=json,html",
         f"--output={results}",
     ]
     start = time.monotonic()
@@ -110,6 +135,9 @@ def run_playwright(folder: Path, settings: Settings) -> RunOutput:
     except subprocess.TimeoutExpired:
         code, stderr = 124, f"timed out after {settings.execution_timeout_s} s"
     duration_ms = int((time.monotonic() - start) * 1000)
+    if html.is_dir():
+        results.mkdir(exist_ok=True)
+        shutil.move(html, results / HTML_REPORT)
     try:
         report = json.loads(report_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):

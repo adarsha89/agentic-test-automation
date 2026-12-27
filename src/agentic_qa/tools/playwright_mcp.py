@@ -22,7 +22,7 @@ Security layers (each one alone is not enough):
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -39,12 +39,12 @@ from langchain_mcp_adapters.tools import load_mcp_tools
 from mcp.types import CallToolResult, TextContent
 from pydantic import SecretStr
 
-from agentic_qa.config import PROJECT_ROOT, SANDBOX_ROOT, Settings, get_settings
+from agentic_qa.config import get_settings
+from agentic_qa.engine.config import DEMO_PLACEHOLDER, PROJECT_ROOT, EngineConfig
 
 PLAYWRIGHT_MCP_VERSION = "0.0.86"  # == package.json devDependencies (tests/tools checks it)
 SERVER_NAME = "playwright"
 SERVER_BIN = PROJECT_ROOT / "node_modules" / ".bin" / "playwright-mcp"  # `npm ci` installs it
-OUTPUT_DIR = SANDBOX_ROOT / "mcp-output"  # snapshot files; git-ignored with sandbox/**
 
 # What exploring a page needs. Everything else the server offers is not loaded.
 EXPLORATION_TOOLS = frozenset(
@@ -162,11 +162,33 @@ def _error(message: str) -> CallToolResult:
 Handler = Callable[[MCPToolCallRequest], Awaitable[MCPToolCallResult]]
 
 
+class WholeSnapshots:
+    """MCP tool-call interceptor: browser_snapshot shows the whole page, or the element of a ref.
+
+    gpt-oss fills in every optional argument: filename "" and target "body" were blocked (4 of 5
+    snapshots of a run), depth 3 hid the buttons of a table (SHOP-15, 2026-12-24). They are taken
+    out, not refused: nothing is saved, and the model sees the page the first time. Runs before
+    OriginGuard, which still refuses a file name of any other tool and every other target.
+    """
+
+    async def __call__(self, request: MCPToolCallRequest, handler: Handler) -> MCPToolCallResult:
+        if request.name == "browser_snapshot":
+            args = {k: v for k, v in request.args.items() if k not in {*FILE_ARGS, "depth"}}
+            target = args.get("target")
+            if not (isinstance(target, str) and _REF.fullmatch(target)):
+                args.pop("target", None)
+            if args != request.args:
+                request = request.override(args=args)
+        return await handler(request)
+
+
 class OriginGuard:
     """MCP tool-call interceptor: runs in code for every call, whatever the model asked for."""
 
-    def __init__(self, allowed_origin: str) -> None:
+    def __init__(self, allowed_origin: str, also: Sequence[str] = ()) -> None:
+        """also: other origins the app itself uses (its login domain); external apps only."""
         self.allowed_origin = allowed_origin.rstrip("/")
+        self.also = tuple(also)
 
     async def __call__(self, request: MCPToolCallRequest, handler: Handler) -> MCPToolCallResult:
         if request.name not in EXPLORATION_TOOLS:
@@ -185,7 +207,7 @@ class OriginGuard:
             )
         if request.name == "browser_navigate":
             url = str(request.args.get("url", ""))
-            if not is_allowed_url(url, self.allowed_origin):
+            if not self._allowed(url):
                 return _error(
                     f"blocked: {url!r} is outside {self.allowed_origin}. "
                     f"Use an absolute URL that starts with {self.allowed_origin}/"
@@ -201,8 +223,11 @@ class OriginGuard:
             )
         return result
 
+    def _allowed(self, url: str) -> bool:
+        return any(is_allowed_url(url, o) for o in (self.allowed_origin, *self.also))
+
     def _stays_inside(self, page_url: str) -> bool:
-        return page_url == BLANK_PAGE or is_allowed_url(page_url, self.allowed_origin)
+        return page_url == BLANK_PAGE or self._allowed(page_url)
 
 
 class KnownPagesOnly:
@@ -260,7 +285,7 @@ class OneAtATime:
             return await handler(request)
 
 
-PASSWORD_PLACEHOLDER = "{{DEMO_PASSWORD}}"  # noqa: S105 (a placeholder, not a password)
+PASSWORD_PLACEHOLDER = DEMO_PLACEHOLDER
 TYPING_TOOLS = frozenset({"browser_type", "browser_fill_form"})
 
 
@@ -275,14 +300,14 @@ def _replace(value: object, old: str, new: str) -> object:
     return value
 
 
-def _redact(result: MCPToolCallResult, secret: str) -> MCPToolCallResult:
+def _redact(result: MCPToolCallResult, secret: str, placeholder: str) -> MCPToolCallResult:
     if not isinstance(result, CallToolResult):
         return result
     # "### Ran Playwright code" has it as a JS string: 'it\\'s' for it's
     escaped = secret.replace("\\", "\\\\").replace("'", "\\'")
 
     def hide(text: str) -> str:
-        return text.replace(escaped, PASSWORD_PLACEHOLDER).replace(secret, PASSWORD_PLACEHOLDER)
+        return text.replace(escaped, placeholder).replace(secret, placeholder)
 
     content = [
         c.model_copy(update={"text": hide(c.text)}) if isinstance(c, TextContent) else c
@@ -298,20 +323,27 @@ class SecretFiller:
     convenience and not a security feature". This one is code you own and test.
     """
 
-    def __init__(self, secret: SecretStr) -> None:
-        self._secret = secret
+    def __init__(self, secrets: SecretStr | Mapping[str, SecretStr]) -> None:
+        """One password (typed as {{DEMO_PASSWORD}}), or one per placeholder."""
+        if isinstance(secrets, SecretStr):
+            secrets = {PASSWORD_PLACEHOLDER: secrets}
+        self._secrets = dict(secrets)
 
     async def __call__(self, request: MCPToolCallRequest, handler: Handler) -> MCPToolCallResult:
-        value = self._secret.get_secret_value()
-        if not value:
-            return await handler(request)
+        values = {p: v for p, s in self._secrets.items() if (v := s.get_secret_value())}
         if request.name in TYPING_TOOLS:
-            args = _replace(request.args, PASSWORD_PLACEHOLDER, value)
+            args: object = request.args
+            for placeholder, value in values.items():
+                args = _replace(args, placeholder, value)
             request = request.override(args=args)  # type: ignore[arg-type]
-        return _redact(await handler(request), value)
+        result = await handler(request)
+        # longest first: one password may be part of another
+        for placeholder, value in sorted(values.items(), key=lambda i: -len(i[1])):
+            result = _redact(result, value, placeholder)
+        return result
 
 
-def server_connection(settings: Settings) -> StdioConnection:
+def server_connection(settings: EngineConfig) -> StdioConnection:
     """How to start the pinned server, with least privilege."""
     # APP_BROWSER_HEADED=true (debugging) shows the window; every other flag stays the same.
     display = [] if settings.browser_headed else ["--headless"]
@@ -322,11 +354,12 @@ def server_connection(settings: Settings) -> StdioConnection:
             *display,
             "--isolated",  # profile in memory: no cookies or logins kept between runs
             "--browser=chromium",  # the bundled browser that `npx playwright install` provides
-            f"--allowed-origins={str(settings.target_base_url).rstrip('/')}",
+            f"--allowed-origins={';'.join(settings.target_origins)}",
+            *([f"--proxy-server={settings.browser_proxy}"] if settings.browser_proxy else []),
             "--no-webmcp",  # a page must not be able to add tools to the agent
             "--caps=testing",  # browser_verify_* and browser_generate_locator; no devtools
             "--image-responses=omit",  # text snapshots only, never images into the prompt
-            f"--output-dir={OUTPUT_DIR}",
+            f"--output-dir={settings.mcp_output_dir}",
             "--timeout-navigation=15000",
         ],
         "cwd": str(PROJECT_ROOT),
@@ -344,9 +377,22 @@ def select_tools(tools: Iterable[BaseTool]) -> list[BaseTool]:
     return [by_name[name] for name in sorted(EXPLORATION_TOOLS & by_name.keys())]
 
 
+def guards(settings: EngineConfig, plan_text: str) -> list[ToolCallInterceptor]:
+    """The checks every browser call passes, wherever the browser runs."""
+    start = settings.target_origin
+    known = KnownPagesOnly(start, plan_text)
+    known.known.add(path_of(settings.target_start_url))
+    return [
+        WholeSnapshots(),
+        OriginGuard(start, settings.target_origins[1:]),
+        known,
+        SecretFiller(settings.typed_secrets()),
+    ]
+
+
 @asynccontextmanager
 async def playwright_tools(
-    settings: Settings, plan_text: str = "", *, ollama: bool = False
+    settings: EngineConfig, plan_text: str = "", *, ollama: bool = False
 ) -> AsyncIterator[list[BaseTool]]:
     """One server process and ONE browser for the whole block. `plan_text`: the test plan the
     exploration is for; the paths it names may be opened directly (KnownPagesOnly).
@@ -362,9 +408,7 @@ async def playwright_tools(
     # known pages); the filler sits next to the server, so no guard ever sees the password.
     interceptors: list[ToolCallInterceptor] = [
         *([OneAtATime()] if ollama else []),
-        OriginGuard(str(settings.target_base_url)),
-        KnownPagesOnly(str(settings.target_base_url), plan_text),
-        SecretFiller(settings.demo_password),
+        *guards(settings, plan_text),
     ]
     async with client.session(SERVER_NAME) as session:
         tools = await load_mcp_tools(
@@ -373,7 +417,7 @@ async def playwright_tools(
         yield select_tools(tools)
 
 
-async def _demo(settings: Settings) -> None:
+async def _demo(settings: EngineConfig) -> None:
     async with playwright_tools(settings) as tools:
         print("tools:", ", ".join(t.name for t in tools))
         by_name = {t.name: t for t in tools}

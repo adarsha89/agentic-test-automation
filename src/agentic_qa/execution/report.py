@@ -176,6 +176,9 @@ def _named(
                 yield spec, tid, full
 
 
+FIXED = "Expected to fail, but passed: the bug seems fixed, so remove test.fail from this test."
+
+
 def parse_report(
     report: dict[str, Any], run_folder: Path, *, repo: RepoSuite | None = None
 ) -> tuple[TestOutcome, ...]:
@@ -190,13 +193,19 @@ def parse_report(
             result = results[-1]  # the last attempt (retries: 0 -> the only one)
             files = {a.get("name"): a.get("path") for a in result.get("attachments", [])}
             found = _errors(result)
+            status = result["status"]
+            if repo is not None and test.get("expectedStatus") == "failed":  # test.fail()
+                if status == "failed":
+                    status, found = "passed", []
+                elif status == "passed":
+                    status, found = "failed", [{"message": FIXED}]
             located = next((e["location"] for e in found if e.get("location")), None)
             failure_url = _annotation(result, test, FAILURE_URL)
             outcomes.append(
                 TestOutcome(
                     test_id=tid,
                     title=title,
-                    status=result["status"],
+                    status=status,
                     duration_ms=int(result.get("duration", 0)),
                     error=_error_text(found, run_folder),
                     error_location=_location(result.get("errorLocation") or located, run_folder),

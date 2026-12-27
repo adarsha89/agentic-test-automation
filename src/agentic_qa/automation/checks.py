@@ -37,7 +37,7 @@ def _value(args: dict[str, Any], result: str) -> str | None:
     if other is None and not _DONE.search(result):
         return None  # blocked, a stale ref: nothing was read
     got = other["got"] if other else wanted
-    if PASSWORD_PLACEHOLDER in got or PASSWORD_PLACEHOLDER in wanted:
+    if any(p in t for p in (PASSWORD_PLACEHOLDER, "{{secret:") for t in (got, wanted)):
         return None  # a password field: never a value to assert
     line = f"{_quoted(args.get('element', ''))} ({args.get('type')}) has value {_quoted(got)}"
     return f"{line}, not {_quoted(wanted)}" if other else line

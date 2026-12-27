@@ -1,7 +1,8 @@
 """Repo Write Agent: the green sandbox tests -> the change plan's files, in the repo's style.
 
 Runs after evaluation, only with --automation-repo, an approved change plan and approved
-scripts whose last run was green. One structured call, one retry, no tools. The model gets
+scripts whose last run was green. One structured call, one retry, no tools; with a local model
+one call per file instead (D118, `one_by_one`), each file checked and kept. The model gets
 (all data, in the HumanMessage):
 
 - the approved change plan and its conventions;
@@ -16,20 +17,24 @@ It answers with the COMPLETE new content of each extend / create file. Code chec
 writes the approved files to the clone's working tree on a new local branch. With --commit,
 commit_tests commits them there after its own approval (D93); nothing is ever pushed.
 
-A failure here never fails the run: the sandbox tests are already green.
+A failure here never fails the run: the sandbox tests are already green, or approved failing.
 """
 
 import posixpath
 import re
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
 from ai_qe_core.prompts import RenderedPrompt
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from ollama import ResponseError
 
 from agentic_qa.agents.messages import block
 from agentic_qa.agents.repo_analysis import framework_text
+from agentic_qa.automation.expected_failures import mark_line, mark_problems
+from agentic_qa.automation.tags import has_tag, story_tag, tag_example
 from agentic_qa.automation_repo.apply import (
     ApplyError,
     apply_changes,
@@ -39,29 +44,64 @@ from agentic_qa.automation_repo.apply import (
 )
 from agentic_qa.automation_repo.checkout import CheckoutError, tracked_files
 from agentic_qa.automation_repo.chunking import analyze
+from agentic_qa.automation_repo.port_checks import port_problems
 from agentic_qa.automation_repo.render import change_plan_block
-from agentic_qa.automation_repo.suite import repo_run_dir
-from agentic_qa.config import Settings
+from agentic_qa.automation_repo.suite import (
+    MAX_TESTS,
+    SuiteError,
+    importers,
+    listed_tests,
+    make_copy,
+    manifest,
+    repo_run_dir,
+    spec_path,
+)
+from agentic_qa.engine.config import EngineConfig
+from agentic_qa.execution.report import parse_report
+from agentic_qa.execution.runner import RunOutput
 from agentic_qa.graph import Node, Update
-from agentic_qa.integrations.git import should_commit
-from agentic_qa.llm import usage_from
+from agentic_qa.integrations.git import (
+    expected_failures,
+    failures_accepted,
+    marked_scripts,
+    should_commit,
+)
+from agentic_qa.llm import usage_from, warmer
 from agentic_qa.state import (
     ApprovalDecision,
     ChangePlan,
     ModelUsage,
     NodeEvent,
     RepoChangesDraft,
+    RepoCheck,
+    RepoFileDraft,
+    RepoFileText,
     RepoProfile,
+    RepoSuite,
+    RepoTest,
     RepoWriteAction,
     WorkflowState,
 )
 
+RepoRunner = Callable[[Path, EngineConfig, RepoSuite], RunOutput]
+Lister = Callable[[Path, EngineConfig], dict[str, Any]]
 MAX_REPO_FILE_SHOWN = 20_000  # chars of one current repo file in the message
 MAX_ERROR_CHARS = 1500
+MAX_EXAMPLE_CHARS = 5000
+FILE_ATTEMPTS = 3  # per file, when the files are written one at a time
 SANDBOX_NOTE = (
     "The tests below passed against the app. They use this tool's own layout (a local "
     "./fixtures with one fixture per page object, demoPassword, pages/*.page.ts). Port their "
     "flows, locators and assertions; do not copy that layout."
+)
+KNOWN_BUGS_NOTE = (
+    "Some of these tests fail because of a filed bug in the app. Their first line, "
+    "test.fail(true, 'Known bug ...'), says so: copy that line unchanged as the first line of "
+    "the same test, and add test.fail nowhere else."
+)
+ACCEPTED_NOTE = (
+    "Some of these tests fail, and a reviewer approved them as they are. Port every step and "
+    "check unchanged: do not fix, weaken or skip them, and add no test.fail."
 )
 _IMPORT = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"](\.{1,2}/[^'"]*)['"]""")
 _ONLY = re.compile(r"\b(?:test|it|describe)(?:\.describe)?\.only\s*\(")
@@ -87,13 +127,19 @@ def targets(plan: ChangePlan) -> dict[str, RepoWriteAction]:
 # ---- message ------------------------------------------------------------------------------
 
 
-def write_message(state: WorkflowState, root: Path, framework: str, plan: ChangePlan) -> str:
+def write_message(
+    state: WorkflowState,
+    root: Path,
+    framework: str,
+    plan: ChangePlan,
+    listed: str = "Files to write (complete content of each): ",
+) -> str:
     to_write = targets(plan)
     parts = [
         f"Story id: {state.story_id}",
+        f"Story tag: {story_tag(state.story_id)}",
         change_plan_block(plan),
-        "Files to write (complete content of each): "
-        + ", ".join(f"{p} ({a})" for p, a in sorted(to_write.items())),
+        listed + ", ".join(f"{p} ({a})" for p, a in sorted(to_write.items())),
     ]
     shown: set[str] = set()
     for item in plan.items:
@@ -108,10 +154,77 @@ def write_message(state: WorkflowState, root: Path, framework: str, plan: Change
         parts.append(block("repo_file", f"path: {item.path}\naction: {action}\n{body}"))
     if framework:
         parts.append(framework)
-    generated = [block("generated_spec", f"file: {s.path}\n{s.code}") for s in state.scripts]
+    generated = [
+        block("generated_spec", f"file: {path}\n{code}") for path, code in marked_scripts(state)
+    ]
     generated += [block("generated_page", f"file: {p.path}\n{p.code}") for p in state.pages]
-    parts.append(SANDBOX_NOTE + "\n" + "\n\n".join(generated))
+    note = SANDBOX_NOTE
+    if expected_failures(state):
+        note = note.replace("passed against", "ran against") + " " + KNOWN_BUGS_NOTE
+    elif failures_accepted(state):
+        note = note.replace("passed against", "ran against") + " " + ACCEPTED_NOTE
+    parts.append(note + "\n" + "\n\n".join(generated))
     return "\n\n".join(parts)
+
+
+def _is_spec(path: str) -> bool:
+    return path.endswith((".spec.ts", ".test.ts"))
+
+
+def writing_order(plan: ChangePlan) -> list[str]:
+    """Page objects and helpers, then the fixtures that use them, then the specs."""
+    rank = {i.path: 1 for i in plan.items if i.kind == "fixture"}
+    return sorted(targets(plan), key=lambda p: (2 if _is_spec(p) else rank.get(p, 0), p))
+
+
+def without_sketches(plan: ChangePlan) -> ChangePlan:
+    """The plan was made before the app was explored; its details hold guessed selectors, names
+    and imports, and a small model copies those instead of the ones that ran (D118)."""
+    items = tuple(i.model_copy(update={"details": ""}) for i in plan.items)
+    return plan.model_copy(update={"items": items})
+
+
+def _nearest(path: str, candidates: list[str]) -> str | None:
+    """The candidate that shares the most leading folders with path."""
+    folders = posixpath.dirname(path).split("/")
+
+    def shared(other: str) -> int:
+        pairs = zip(folders, posixpath.dirname(other).split("/"), strict=False)
+        return next((n for n, (a, b) in enumerate(pairs) if a != b), len(folders))
+
+    return max(sorted(candidates), key=shared, default=None)
+
+
+def repo_examples(plan: ChangePlan, root: Path, known: set[str]) -> str:
+    """One page object and one spec of the repo, the nearest to the new ones: how its files
+    really look, whatever the plan's conventions say."""
+    in_plan = {i.path for i in plan.items if i.action != "create"}
+    parts: list[str] = []
+    for suffixes in ((".page.ts",), (".spec.ts", ".test.ts")):
+        new = [p for p, a in targets(plan).items() if a == "create" and p.endswith(suffixes)]
+        others = [p for p in known if p.endswith(suffixes)]
+        if not new or in_plan & set(others):
+            continue  # nothing to write, or the message has one already
+        if (near := _nearest(new[0], others)) and (text := read_current(root, near)):
+            parts.append(block("repo_example", f"path: {near}\n{text[:MAX_EXAMPLE_CHARS]}"))
+    return "\n\n".join(parts)
+
+
+def file_request(path: str, action: str, written: Mapping[str, str]) -> str:
+    """The end of the message: the finished files and the one to write. Everything before it is
+    the same for every file, so Ollama reads it once."""
+    parts = [block("written_file", f"path: {p}\n{c}") for p, c in written.items()]
+    return "\n\n".join([*parts, f"Write this file now: {path} ({action})"])
+
+
+def bugs_to_mark(state: WorkflowState, plan: ChangePlan) -> dict[str, str]:
+    """The known failures whose test is written here: not one the plan leaves to a test the
+    repo has already, and none when the plan writes no spec file."""
+    if not any(p.endswith((".spec.ts", ".test.ts")) for p in targets(plan)):
+        return {}
+    written = {i for item in plan.items if item.action != "reuse" for i in item.scenario_ids}
+    reused = {i for item in plan.items if item.action == "reuse" for i in item.scenario_ids}
+    return {i: k for i, k in expected_failures(state).items() if i not in reused - written}
 
 
 # ---- checks (code, not the model) ---------------------------------------------------------
@@ -148,6 +261,8 @@ def repo_change_problems(
     root: Path,
     known_files: set[str],
     secrets: tuple[str, ...] = (),
+    tag: str = "",
+    bugs: Mapping[str, str] | None = None,
 ) -> list[str]:
     """What makes a schema-valid answer unacceptable. Empty list = accept."""
     problems: list[str] = []
@@ -161,6 +276,7 @@ def repo_change_problems(
     if missing := sorted(set(expected) - set(paths)):
         problems.append(f"missing files (the complete content of each): {', '.join(missing)}")
     known = known_files | set(paths)
+    unmarked = dict(bugs or {})
     for f in draft.files:
         action = expected.get(f.path)
         if action is None:
@@ -190,6 +306,14 @@ def repo_change_problems(
                 problems.append(f"{f.path}: remove .only")
             if len(_SKIP.findall(f.content)) > len(_SKIP.findall(old)):
                 problems.append(f"{f.path}: no new skipped or fixme tests")
+            marked, wrong = mark_problems(old, f.content, bugs or {})
+            unmarked = {i: k for i, k in unmarked.items() if i not in marked}
+            problems += [f"{f.path}: {w}" for w in wrong]
+            if tag and not has_tag(f.content, tag):
+                problems.append(
+                    f"{f.path}: tag every test you add with the story, next to the repo's own "
+                    f"tags: {tag_example(tag)}"
+                )
         bad = sorted(
             {s for s in _IMPORT.findall(f.content) if not _resolves(s, f.path, known)}
             - set(_IMPORT.findall(old))
@@ -204,6 +328,9 @@ def repo_change_problems(
                 f"{f.path}: contains the demo password; take credentials from the repo's "
                 "data / env files instead"
             )
+    if unmarked:
+        lines = "; ".join(mark_line(i, k) for i, k in unmarked.items())
+        problems.append(f"missing as the first line of the test that fails because of it: {lines}")
     return problems
 
 
@@ -217,13 +344,126 @@ def make_repo_write_node(
     root: Path,
     profile: RepoProfile,
     secrets: tuple[str, ...] = (),
+    file_prompt: RenderedPrompt | None = None,
 ) -> Node:
+    """file_prompt: write the files one at a time with it (local models)."""
     structured = model.with_structured_output(RepoChangesDraft, include_raw=True)
     system = SystemMessage(prompt.text)
     framework = framework_text(root, profile)
 
     def skipped(why: str) -> Update:
         return {"events": [NodeEvent(node="repo_write", detail=f"skipped ({why})")]}
+
+    def one_by_one(
+        state: WorkflowState, plan: ChangePlan, known: set[str], ask: RenderedPrompt
+    ) -> Update:
+        """D118: one answer per file, checked and kept, so a bad answer costs one file."""
+        expected, bugs, tag = targets(plan), bugs_to_mark(state, plan), story_tag(state.story_id)
+        order = writing_order(plan)
+        specs = [p for p in order if _is_spec(p)]
+        first = model.with_structured_output(RepoFileText, include_raw=True)
+        again = warmer(model).with_structured_output(RepoFileText, include_raw=True)
+        shared = write_message(
+            state,
+            root,
+            framework,
+            without_sketches(plan),
+            "Files of this change, written one at a time: ",
+        )
+        if examples := repo_examples(plan, root, known):
+            shared += f"\n\n{examples}"
+        generated = [code for _, code in marked_scripts(state)] + [p.code for p in state.pages]
+        written: dict[str, str] = {}
+        notes: list[str] = []
+        usage: list[ModelUsage] = []
+        tries: list[str] = []
+
+        def failed(why: str) -> Update:
+            detail = f"error={why}"[:600]
+            return {"usage": usage, "events": [NodeEvent(node="repo_write", detail=detail)]}
+
+        for path in order:
+            # a bug's mark belongs to the spec planned for its scenario, else to the last spec
+            planned = {i for item in plan.items if item.path == path for i in item.scenario_ids}
+            others = {
+                i
+                for item in plan.items
+                if item.path in specs and item.path != path
+                for i in item.scenario_ids
+            }
+            mine = {
+                i: k
+                for i, k in bugs.items()
+                if path in specs and (i in planned or (path == specs[-1] and i not in others))
+            }
+            request = file_request(path, expected[path], written)
+            error, last = "", ""
+            for attempt in range(1, FILE_ATTEMPTS + 1):
+                text = f"{shared}\n\n{request}"
+                if error:
+                    text += (
+                        "\n\n"
+                        + (block("your_last_answer", last) + "\n\n" if last else "")
+                        + f"It did not pass the checks: {error[:MAX_ERROR_CHARS]}\n"
+                        "Write the complete file again with this corrected."
+                    )
+                messages = [SystemMessage(ask.text), HumanMessage(text)]
+                try:
+                    out = cast(dict[str, Any], (first if attempt == 1 else again).invoke(messages))
+                except ResponseError as exc:
+                    error, last = f"the model call failed: {exc}", ""
+                    continue
+                raw = cast(AIMessage, out["raw"])
+                usage.append(usage_from(raw, node="repo_write", prompt_version=ask.version_id))
+                answer = out["parsed"]
+                if not isinstance(answer, RepoFileText):
+                    error, last = str(out["parsing_error"]), ""
+                    continue
+                one = RepoChangesDraft(files=(RepoFileDraft(path=path, content=answer.content),))
+                problems = repo_change_problems(
+                    one, {path: expected[path]}, root, known | set(written), secrets, tag, mine
+                ) + port_problems(
+                    path,
+                    answer.content,
+                    root=root,
+                    known=known,
+                    written=written,
+                    generated=generated,
+                )
+                if not problems:
+                    written[path] = answer.content
+                    notes += [answer.notes] if answer.notes else []
+                    tries.append(f"{posixpath.basename(path)}:{attempt}")
+                    break
+                error, last = "; ".join(problems), answer.content
+            else:
+                return failed(
+                    f"{path} not written after {FILE_ATTEMPTS} attempts "
+                    f"({len(written)} of {len(order)} files done): {error[:300]}"
+                )
+        draft = RepoChangesDraft(
+            files=tuple(RepoFileDraft(path=p, content=c) for p, c in written.items())
+        )
+        if problems := repo_change_problems(draft, expected, root, known, secrets, tag, bugs):
+            return failed("; ".join(problems))
+        changes = build_changes(
+            root,
+            commit=plan.repo_commit,
+            branch=branch_name(state.story_id, state.run_id),
+            contents=written,
+            actions=expected,
+            notes=" ".join(notes)[:1000],
+        )
+        detail = (
+            f"files={len(changes.files)} +{sum(f.added for f in changes.files)} "
+            f"-{sum(f.removed for f in changes.files)} branch={changes.branch} "
+            f"attempts={','.join(tries)}"
+        )
+        return {
+            "repo_changes": changes,
+            "usage": usage,
+            "events": [NodeEvent(node="repo_write", detail=detail)],
+        }
 
     def repo_write(state: WorkflowState) -> Update:  # parameter MUST be named `state`
         plan = state.change_plan
@@ -238,6 +478,9 @@ def make_repo_write_node(
             known = tracked_files(root)
         except CheckoutError as exc:
             return {"events": [NodeEvent(node="repo_write", detail=f"error={exc}"[:300])]}
+        if file_prompt is not None:
+            return one_by_one(state, plan, known, file_prompt)
+        bugs = bugs_to_mark(state, plan)
         messages: list[BaseMessage] = [
             system,
             HumanMessage(write_message(state, root, framework, plan)),
@@ -245,12 +488,18 @@ def make_repo_write_node(
         usage: list[ModelUsage] = []
         error = ""
         for attempt in (1, 2):
-            out = cast(dict[str, Any], structured.invoke(messages))
+            try:
+                out = cast(dict[str, Any], structured.invoke(messages))
+            except ResponseError as exc:  # Ollama stopped the answer: the run goes on
+                error = f"the model call failed: {exc}"
+                continue
             raw = cast(AIMessage, out["raw"])
             usage.append(usage_from(raw, node="repo_write", prompt_version=prompt.version_id))
             draft = out["parsed"]
             if isinstance(draft, RepoChangesDraft):
-                problems = repo_change_problems(draft, expected, root, known, secrets)
+                problems = repo_change_problems(
+                    draft, expected, root, known, secrets, story_tag(state.story_id), bugs
+                )
                 if not problems:
                     changes = build_changes(
                         root,
@@ -305,7 +554,69 @@ def make_apply_repo_changes_node(root: Path) -> Node:
     return apply_repo_changes
 
 
-def make_heal_changes_node(settings: Settings, clone: Path) -> Node:
+def make_check_repo_changes_node(
+    settings: EngineConfig, clone: Path, run: RepoRunner, lister: Lister, *, linked: bool = True
+) -> Node:
+    """The specs just written to the clone, run once in a sandbox copy before any commit:
+    static checks alone let a failing test into the repo. repo_commit_draft refuses a failed
+    check. No node_modules in the clone (terminal) = not run, and the commit gate says so."""
+
+    def check_repo_changes(state: WorkflowState) -> Update:
+        written = state.repo_write
+        if written is None:
+            return {}
+        folder = repo_run_dir(settings, f"{state.run_id}-check")
+
+        def result(check: RepoCheck) -> Update:
+            passed = sum(o.status == "passed" for o in check.outcomes)
+            detail = (
+                f"passed={passed}/{len(check.outcomes)} failed={check.failed}"
+                if check.ran
+                else f"not run ({check.detail[:300]})"
+            )
+            return {
+                "repo_check": check,
+                "events": [NodeEvent(node="check_repo_changes", detail=detail)],
+            }
+
+        if linked and not (clone / "node_modules" / ".bin" / "playwright").is_file():
+            return result(RepoCheck(ran=False, detail=f"run `npm ci` in {clone.name} first"))
+        try:
+            make_copy(clone, folder, linked_modules=linked)
+            listed = listed_tests(lister(folder, settings), settings.repo_project)
+            # a changed spec: its tests. Only page objects changed: every test importing one
+            base = RepoSuite(
+                repo_url=str(settings.automation_repo_url or "local"),
+                repo_commit=state.repo_changes.repo_commit if state.repo_changes else "0" * 40,
+                project=settings.repo_project,
+                tests=tuple(listed) or _none(),
+                manifest={},
+            )
+            changed = set(written.files)
+            tests = [t for t in listed if spec_path(folder, t) in changed]
+            for path in changed:
+                tests += [t for t in importers(folder, base, path) if t not in tests]
+            if not tests:
+                return result(RepoCheck(ran=True, detail="no listed test uses the written files"))
+            suite = base.model_copy(
+                update={"tests": tuple(tests[:MAX_TESTS]), "manifest": manifest(folder)}
+            )
+            out = run(folder, settings, suite)
+            if out.report is None:
+                return result(RepoCheck(ran=True, detail=f"no report: {out.stderr_tail}"[:1500]))
+            outcomes = parse_report(out.report, folder, repo=suite)
+        except (SuiteError, RuntimeError, OSError, ValueError) as exc:
+            return result(RepoCheck(ran=True, detail=str(exc)[:1500]))  # = failed: no commit
+        return result(RepoCheck(ran=True, outcomes=outcomes))
+
+    return check_repo_changes
+
+
+def _none() -> tuple[RepoTest, ...]:
+    raise SuiteError("Playwright lists no test in the repo")
+
+
+def make_heal_changes_node(settings: EngineConfig, clone: Path) -> Node:
     """--repo-tests (D91): the page files approved heals rewrote in the copy, as a diff
     against the clone; the existing approve_repo_changes gate then writes them to a new local
     branch of the clone (apply_repo_changes). No model, no commit, no push."""

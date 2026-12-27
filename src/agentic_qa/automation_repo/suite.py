@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from agentic_qa.automation.writer import SandboxError
-from agentic_qa.automation_repo.checkout import is_secret_file, tracked_files
-from agentic_qa.config import Settings
+from agentic_qa.automation_repo.checkout import is_secret_file, working_files
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.report import repo_test_id, titled_specs
 from agentic_qa.state import RepoSuite, RepoTest
 
@@ -34,7 +34,7 @@ class SuiteError(RuntimeError):
     """The repo's tests can't be prepared: the message says why (exit 5 / 8)."""
 
 
-def repo_run_dir(settings: Settings, run_id: str) -> Path:
+def repo_run_dir(settings: EngineConfig, run_id: str) -> Path:
     if not _RUN_ID.fullmatch(run_id):
         raise SandboxError(f"unsafe run id: {run_id!r}")
     root = settings.repo_runs_dir.resolve()
@@ -100,10 +100,10 @@ def wrapper(orig_module: str, probe: str | None = None) -> str:
 
 
 def _copyable(clone: Path) -> list[str]:
-    """Tracked files only: no secrets (.env), no symlinks, nothing outside the clone."""
+    """What git would commit: no ignored files, secrets (.env), symlinks or outside paths."""
     root = clone.resolve()
     out: list[str] = []
-    for path in sorted(tracked_files(clone)):
+    for path in sorted(working_files(clone)):
         full = clone / path
         if path.split("/", 1)[0] == "node_modules":  # linked, never copied
             continue
@@ -119,10 +119,10 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def make_copy(clone: Path, folder: Path) -> dict[str, str]:
+def make_copy(clone: Path, folder: Path, *, linked_modules: bool = True) -> dict[str, str]:
     """Copy the clone into `folder`, wrap its fixtures modules; returns the manifest."""
     modules = clone / "node_modules"
-    if not (modules / ".bin" / "playwright").is_file():
+    if linked_modules and not (modules / ".bin" / "playwright").is_file():
         raise SuiteError(f"run `npm ci` in {clone} first: its node_modules has no Playwright")
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
@@ -130,7 +130,8 @@ def make_copy(clone: Path, folder: Path) -> dict[str, str]:
         target = folder / path
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(clone / path, target)
-    (folder / "node_modules").symlink_to(modules.resolve(), target_is_directory=True)
+    if linked_modules:
+        (folder / "node_modules").symlink_to(modules.resolve(), target_is_directory=True)
     wrapped = 0
     for module in sorted(folder.rglob("*.ts")):
         rel = module.relative_to(folder)
@@ -161,7 +162,8 @@ def copy_run(source: Path, target: Path, probe: str | None = None) -> None:
         symlinks=True,  # node_modules stays a link to the clone's
         ignore=shutil.ignore_patterns("test-results", "node_modules"),
     )
-    (target / "node_modules").symlink_to((source / "node_modules").resolve(), True)
+    if (source / "node_modules").exists():
+        (target / "node_modules").symlink_to((source / "node_modules").resolve(), True)
     if probe is None:
         return
     for module in target.rglob("*.ts"):

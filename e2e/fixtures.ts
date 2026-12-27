@@ -1,8 +1,12 @@
 import { test as base, expect } from '@playwright/test';
 
+type Credentials = Record<string, { username: string; password: string }>;
+
 type Fixtures = {
   demoPassword: string;
+  credentials: Credentials;
   sameOriginOnly: void;
+  emptyCart: void;
   pageRecorder: void;
 };
 
@@ -16,17 +20,49 @@ export const test = base.extend<Fixtures>({
   // Option fixture: tests ask for `demoPassword` instead of hard-coding it.
   demoPassword: [process.env.E2E_DEMO_PASSWORD ?? '', { option: true }],
 
+  // The test users of your own app by name: credentials.admin.username (APP_TARGET_USERS).
+  credentials: [
+    JSON.parse(
+      process.env.E2E_CREDENTIALS ??
+        JSON.stringify({
+          standard: { username: 'standard_user', password: process.env.E2E_DEMO_PASSWORD ?? '' },
+        }),
+    ) as Credentials,
+    { option: true },
+  ],
+
   // Auto fixture (runs for every test without being named): any request the page
   // makes to another origin is aborted, so a test can't silently call the internet.
+  // E2E_ALLOWED_ORIGINS adds the origins your own app needs (a login domain, a CDN).
   sameOriginOnly: [
     async ({ context, baseURL }, use) => {
       if (!baseURL) throw new Error('baseURL must be set in playwright.config.ts');
-      const origin = new URL(baseURL).origin;
+      const extra = (process.env.E2E_ALLOWED_ORIGINS ?? '').split(',').filter(Boolean);
+      const allowed = new Set([new URL(baseURL).origin, ...extra]);
       await context.route('**/*', (route) =>
-        new URL(route.request().url()).origin === origin
+        allowed.has(new URL(route.request().url()).origin)
           ? route.continue()
           : route.abort('blockedbyclient'),
       );
+      await use();
+    },
+    { auto: true },
+  ],
+
+  // Auto fixture: every test starts with an empty cart. ShopFlow keeps the cart of a user, and
+  // all tests of a run share one ShopFlow: "Add ... to cart" is gone when an earlier test left
+  // the product there. Not for your own app (E2E_BASE_URL). Has its own session, not the page's.
+  emptyCart: [
+    async ({ request }, use) => {
+      if (!process.env.E2E_BASE_URL) {
+        await request.post('/login', {
+          form: { username: 'standard_user', password: process.env.E2E_DEMO_PASSWORD ?? '' },
+        });
+        const cart = await (await request.get('/cart')).text();
+        for (const [, path] of cart.matchAll(/action="(\/cart\/[^"/]+\/remove)"/g)) {
+          await request.post(path, { form: { return_to: '/cart' } });
+        }
+      }
       await use();
     },
     { auto: true },

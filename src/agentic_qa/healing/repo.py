@@ -16,7 +16,7 @@ from pathlib import Path
 from agentic_qa.analysis.facts import printed_locator
 from agentic_qa.automation.gate import MAX_ERROR_CHARS, GateResult
 from agentic_qa.automation_repo.locators import RepoElement, printed
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.healing.locate import _MATCHER, _PAGE_USE, _SPEC_OP, NotFound, OldElement, _line
 from agentic_qa.state import PageElement, TestOutcome
 
@@ -97,7 +97,7 @@ def _run(argv: Sequence[str], folder: Path, timeout_s: int) -> tuple[int, str]:
     return done.returncode, (done.stdout + done.stderr).replace(str(folder), "")
 
 
-def repo_gate(folder: Path, files: Sequence[str], settings: Settings) -> GateResult:
+def repo_gate(folder: Path, files: Sequence[str], settings: EngineConfig) -> GateResult:
     """The repo's own checks on a patched copy: tsc over the project, eslint on the files."""
     bin_dir = folder / "node_modules" / ".bin"
     code, out = _run([str(bin_dir / "tsc"), "--noEmit", "-p", "."], folder, settings.gate_timeout_s)

@@ -33,6 +33,7 @@ from agentic_qa.graph import (
     make_checkpointer,
 )
 from agentic_qa.state import CommitDraft, CommitFile, FailureCategory, WorkflowState
+from agentic_qa.tools.mcp_client import ToolCallError
 from agentic_qa.tools.mcp_servers import DB_TOOLS, GIT_TOOLS, JIRA_WRITE_TOOLS
 from tests.integrations.data import APPROVED, FAILED, GREEN, SCRIPTS, state
 from tests.integrations.fakes import FakeCaller, FakeOpener
@@ -81,6 +82,7 @@ async def _run(
     *,
     writer: FakeOpener | None = None,
     git: FakeOpener | None = None,
+    failing_approved: bool = False,
 ) -> tuple[WorkflowState, list[str]]:
     nodes = stub_nodes(statuses=statuses, category=category)
     extra: dict[str, Any] = {}
@@ -106,9 +108,14 @@ async def _run(
         WorkflowState(run_id=run_id, story_id="KAN-7", story="s"), config, version="v2"
     )
     kinds: list[str] = []
+    go_on = {"approved": failing_approved, "reviewer": "qa"}  # "Review the failed run"
     for answer in answers:
+        while out.interrupts and out.interrupts[0].value["kind"] == "review_failures":
+            out = await graph.ainvoke(Command(resume=go_on), config, version="v2")  # continue
         kinds.append(out.interrupts[0].value["kind"])
         out = await graph.ainvoke(Command(resume=answer), config, version="v2")
+    while out.interrupts and out.interrupts[0].value["kind"] == "review_failures":
+        out = await graph.ainvoke(Command(resume=go_on), config, version="v2")
     assert not out.interrupts
     final: WorkflowState = out.value
     return final, kinds
@@ -127,7 +134,10 @@ async def test_a_product_bug_asks_before_filing_and_reject_starts_nothing(
 
 async def test_approved_defects_are_filed_once(settings: Settings) -> None:
     writer = _writer()
-    final, _ = await _run(settings, ["failed"], "product_bug", [APPROVE, APPROVE], writer=writer)
+    final, kinds = await _run(
+        settings, ["failed"], "product_bug", [APPROVE, APPROVE, REJECT], writer=writer
+    )
+    assert kinds[-1] == "approve_failing_tests"
     assert writer.opened == 1
     assert [d.key for d in final.filed_defects] == ["KAN-41"]
     assert "file_defects" in [e.node for e in final.events]
@@ -157,10 +167,61 @@ async def test_an_approved_commit_runs_once(settings: Settings) -> None:
     assert git.caller.names() == ["git_create_branch", "git_checkout", "git_add", "git_commit"]
 
 
-async def test_a_red_run_is_never_committed(settings: Settings) -> None:
+async def test_a_red_run_approved_by_a_person_is_committed_and_named(settings: Settings) -> None:
+    """D117: "Review the failed run" approved. The bug is still offered; nobody is asked about
+    the failing tests a second time."""
+    git = _git()
+    final, kinds = await _run(
+        settings,
+        ["failed"],
+        "product_bug",
+        [APPROVE, APPROVE, APPROVE],
+        writer=_writer(),
+        git=git,
+        failing_approved=True,
+    )
+    assert kinds == ["approve_scripts", "approve_defects", "approve_commit"]
+    assert final.commit is not None and git.opened == 1
+    assert final.commit_draft is not None and "Failing tests: " in final.commit_draft.message
+
+
+async def test_a_red_run_nobody_approved_is_never_committed(settings: Settings) -> None:
     git = _git()
     final, kinds = await _run(settings, ["failed"], "product_bug", [APPROVE], git=git)
     assert kinds == ["approve_scripts"] and final.commit_draft is None and git.opened == 0
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_tests_failing_because_of_the_filed_bugs_are_approved_or_stay_out(
+    settings: Settings, approved: bool
+) -> None:
+    """D116: the bug is filed after the run, then a person decides about the failing test."""
+    git = _git()
+    answers = [APPROVE, APPROVE, *([APPROVE, APPROVE] if approved else [REJECT])]
+    final, kinds = await _run(
+        settings, ["failed"], "product_bug", answers, writer=_writer(), git=git
+    )
+    asked = ["approve_scripts", "approve_defects", "approve_failing_tests"]
+    assert kinds == [*asked, *(["approve_commit"] if approved else [])]
+    assert (final.commit is not None) is approved and git.opened == int(approved)
+    nodes = [e.node for e in final.events]
+    assert nodes.count("draft_defects") == 1 and len(final.defect_drafts) == 1  # kept: reported
+    if approved:
+        assert final.commit_draft is not None and "KAN-41" in final.commit_draft.message
+
+
+async def test_a_failure_without_a_filed_bug_is_not_offered_for_approval(
+    settings: Settings,
+) -> None:
+    def failing() -> Any:
+        raise ToolCallError("Jira is down")
+
+    writer = _writer()
+    writer.caller.call = lambda *_: failing()  # type: ignore[method-assign]
+    final, kinds = await _run(
+        settings, ["failed"], "product_bug", [APPROVE, APPROVE], writer=writer, git=_git()
+    )
+    assert kinds == ["approve_scripts", "approve_defects"] and final.commit_draft is None
 
 
 async def test_integrations_off_change_nothing(settings: Settings) -> None:

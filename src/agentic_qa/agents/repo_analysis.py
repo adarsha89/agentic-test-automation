@@ -1,7 +1,8 @@
 """Repo Analysis Agent: TestPlan + the team's automation repo -> a checked ChangePlan.
 
 Runs after test_design, before automation, only with --automation-repo. One structured
-call, one retry, no tools. What the model sees (all data, in the HumanMessage):
+call, one retry (two for an Ollama model), no tools. What the model sees (all data, in the
+HumanMessage):
 
 - the test plan;
 - the RepoProfile (built by code: every page object, fixture and spec the repo HAS);
@@ -11,11 +12,14 @@ call, one retry, no tools. What the model sees (all data, in the HumanMessage):
 
 Code checks the answer against the profile before a human sees it: reuse / extend only what
 exists (a page object in a page-object file, and so on), create only what doesn't, in a
-folder the repo uses for that kind; every scenario has a spec item; evidence is a retrieved
-chunk or a repo file. Problems go back to the model once.
+folder the repo uses for that kind; every scenario has a spec item. Problems go back to the
+model. Evidence that is not a retrieved chunk or a repo file is dropped, not a problem.
 """
 
+import json
+import re
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -25,11 +29,13 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from agentic_qa.agents.automation import plan_message
 from agentic_qa.agents.messages import block
+from agentic_qa.automation.tags import story_tag
 from agentic_qa.automation_repo.inventory import folders_by_kind, profile_text
 from agentic_qa.graph import Node, Update
 from agentic_qa.knowledge import NO_RETRIEVER, KnowledgeChunk, Retriever, plan_query, retrieve
 from agentic_qa.llm import usage_from
 from agentic_qa.state import (
+    ChangeItem,
     ChangePlan,
     ChangePlanDraft,
     ModelUsage,
@@ -57,8 +63,28 @@ REPO_NOTE = (
 )
 
 
+MAX_ATTEMPTS = 2
+OLLAMA_MAX_ATTEMPTS = 3  # a small local model needs more corrections (SHOP-15)
+
+
 class RepoAnalysisError(RuntimeError):
-    """No acceptable change plan after one retry: the run stops before tests are written."""
+    """No acceptable change plan after the last retry: the run stops before tests are written.
+
+    problems: why the last plan was refused; attempts: every refused answer with its error, for
+    whoever has to find out why."""
+
+    def __init__(
+        self, message: str, *, problems: str = "", attempts: Sequence[dict[str, Any]] = ()
+    ) -> None:
+        super().__init__(message)
+        self.problems = problems
+        self.attempts = list(attempts)
+
+    def rejected_plans(self) -> str:
+        """The attempts as a JSON file; "" when there are none."""
+        if not self.attempts:
+            return ""
+        return json.dumps(self.attempts, indent=2, ensure_ascii=False, default=str) + "\n"
 
 
 # ---- message ------------------------------------------------------------------------------
@@ -98,6 +124,7 @@ def analysis_message(
 ) -> str:
     parts = [
         f"Story id: {plan.story_id}",
+        f"Story tag: {story_tag(plan.story_id)}",
         f"Limit: each item's details has at most {max_details} characters.",
         plan_message(plan),
         block("repo_profile", profile_text(profile)),
@@ -117,11 +144,120 @@ def _top(path: str) -> str:
     return parts[0] if len(parts) > 1 else ""
 
 
+def _spec_folders(profile: RepoProfile) -> set[str]:
+    tops = {_top(f) for f in profile.files} - {""}
+    return folders_by_kind(profile).get("spec") or tops | DEFAULT_FOLDERS["spec"]
+
+
+def corrected(
+    plan: TestPlan, draft: ChangePlanDraft, profile: RepoProfile
+) -> tuple[ChangePlanDraft, list[str]]:
+    """(the plan with two slips put right, what was changed). Only where one answer is possible:
+
+    - extend a spec that does not exist, in a folder for specs: it is a new file, so create
+      (SHOP-15 failed on it twice, 2026-12-19 and 2026-12-21);
+    - a spec item without scenario ids that names them in its symbol or details: those ids.
+
+    The checks still run on the result, and a person still approves the plan."""
+    files, folders = set(profile.files), _spec_folders(profile)
+    known = [s.id for s in plan.scenarios]
+    notes: list[str] = []
+    items: dict[tuple[str, str, str], ChangeItem] = {}
+    loose: list[ChangeItem] = []  # not corrected: a duplicate among them is still a problem
+    order: list[ChangeItem | tuple[str, str, str]] = []
+    for item in draft.items:
+        update: dict[str, Any] = {}
+        if item.kind == "spec" and not item.scenario_ids:
+            text = f"{item.symbol} {item.details}"
+            if ids := tuple(s for s in known if re.search(rf"\b{re.escape(s)}\b", text)):
+                update["scenario_ids"] = ids
+                notes.append(f"{item.path}: scenario_ids {', '.join(ids)}")
+        new_file = (
+            item.kind == "spec"
+            and item.action == "extend"
+            and item.path not in files
+            and item.path.endswith((".spec.ts", ".test.ts"))
+            and _top(item.path) in folders
+        )
+        if not new_file:
+            loose.append(item.model_copy(update=update))
+            order.append(loose[-1])
+            continue
+        notes.append(f"{item.path}: extend -> create")
+        fixed = item.model_copy(update={**update, "action": "create"})
+        key = (fixed.kind, fixed.path, fixed.symbol)
+        if (same := items.get(key)) is None:
+            items[key] = fixed
+            order.append(key)
+            continue
+        details = dict.fromkeys(d for d in (same.details, fixed.details) if d)
+        items[key] = same.model_copy(
+            update={
+                "scenario_ids": tuple(dict.fromkeys((*same.scenario_ids, *fixed.scenario_ids))),
+                "evidence": tuple(dict.fromkeys((*same.evidence, *fixed.evidence)))[:8],
+                "details": "; ".join(details),
+            }
+        )
+    if not notes:
+        return draft, []
+    result = tuple(items[o] if isinstance(o, tuple) else o for o in order)
+    return draft.model_copy(update={"items": result}), list(dict.fromkeys(notes))
+
+
+def with_known_evidence(
+    draft: ChangePlanDraft, known: set[str]
+) -> tuple[ChangePlanDraft, list[str]]:
+    """(the plan without evidence nobody can look up, what was dropped). Not worth a refusal:
+    no later step reads evidence, and a refused gpt-oss made up more of it each time (SHOP-15,
+    2026-12-23, two runs, all six answers)."""
+    items: list[ChangeItem] = []
+    notes: list[str] = []
+    for item in draft.items:
+        kept = tuple(e for e in item.evidence if e in known)
+        if dropped := len(item.evidence) - len(kept):
+            notes.append(f"{item.path}: {dropped} unknown evidence dropped")
+            item = item.model_copy(update={"evidence": kept})
+        items.append(item)
+    return draft.model_copy(update={"items": tuple(items)}), list(dict.fromkeys(notes))
+
+
+# What `symbol` names when something new goes into an existing file
+_SYMBOL_OF = {
+    "page_object": "the page object class",
+    "spec": "the describe group it goes into",
+    "helper": "one of the declared names",
+}
+
+
+def _how_to_add(item: ChangeItem) -> str:
+    if item.kind == "fixture":
+        return (
+            f". To add {item.symbol!r} to this file: action extend, and say in details what "
+            f"{item.symbol!r} does. If the scenarios do not need it, leave the item out"
+        )
+    return (
+        f". To add {item.symbol!r} to this file: action extend, symbol = "
+        f"{_SYMBOL_OF[item.kind]}, and name {item.symbol!r} in details. If the scenarios do "
+        "not need it, leave the item out"
+    )
+
+
+def _new_fixture(item: ChangeItem) -> bool:
+    """A new fixture for an existing file: a fair plan, and its own name is the natural `symbol`.
+    Asking for the name of another fixture there did not work: gpt-oss repeated it (SHOP-15,
+    2026-12-22 and 2026-12-24). Details must name it: a misspelled existing one is refused."""
+    return (
+        item.kind == "fixture"
+        and item.action == "extend"
+        and re.fullmatch(r"[A-Za-z_$][\w$]*", item.symbol) is not None
+        and re.search(rf"(?<![\w$]){re.escape(item.symbol)}(?![\w$])", item.details) is not None
+    )
+
+
 def change_plan_problems(
     plan: TestPlan,
     draft: ChangePlanDraft,
     profile: RepoProfile,
-    evidence_ids: set[str],
     *,
     max_details: int = DEFAULT_MAX_DETAILS,
 ) -> list[str]:
@@ -151,14 +287,13 @@ def change_plan_problems(
         seen.add(key)
         if unknown := [s for s in item.scenario_ids if s not in known]:
             problems.append(f"{where}: unknown scenario ids {', '.join(unknown)}")
-        if bad := [e for e in item.evidence if e not in evidence_ids and e not in files]:
-            problems.append(
-                f"{where}: evidence {', '.join(bad)} is neither a [chunk id] from <repo> nor a "
-                "repo file"
-            )
         if item.action in ("reuse", "extend"):
             if item.path not in files:
-                problems.append(f"{where}: no such file in the repo; to add it, use create")
+                there = sorted(files_of[item.kind])[:8] if item.kind != "helper" else []
+                problems.append(
+                    f"{where}: no such file in the repo; to add it, use create"
+                    + (f" (existing {item.kind} files: {', '.join(there)})" if there else "")
+                )
                 continue
             if item.path not in files_of[item.kind]:
                 have = sorted(files_of[item.kind])
@@ -170,10 +305,11 @@ def change_plan_problems(
                 problems.append(f"{where}: {item.path} is not a {item.kind} file{hint}")
                 continue
             symbols = profile.symbols(item.path)
-            if symbols and item.symbol not in symbols:
+            if symbols and item.symbol not in symbols and not _new_fixture(item):
                 problems.append(
                     f"{where}: {item.symbol!r} is not declared in {item.path}; it declares: "
                     + ", ".join(sorted(symbols)[:12])
+                    + _how_to_add(item)
                 )
         else:  # create
             if item.path in files:
@@ -189,9 +325,21 @@ def change_plan_problems(
                     f"{where}: put a new {item.kind} under {' or '.join(sorted(allowed))}/, "
                     "where the repo keeps them"
                 )
+    tag = story_tag(plan.story_id)
+    for n, item in enumerate(draft.items, start=1):
+        # tags listed for the tests of a spec: the story's is one of them (2026-12-17)
+        writes = item.kind == "spec" and item.action != "reuse"
+        if writes and re.search(r"@\w", item.details) and tag not in item.details:
+            problems.append(
+                f"item {n} ({item.action} {item.kind} {item.path}): every test you list tags "
+                f"for also gets the story tag {tag}, next to the repo's own tags"
+            )
     covered = {s for i in draft.items if i.kind == "spec" for s in i.scenario_ids}
     if missing := [s for s in known if s not in covered]:
-        problems.append(f"scenarios with no spec item: {', '.join(missing)}")
+        problems.append(
+            f"scenarios with no spec item: {', '.join(missing)}; put each id in the "
+            "scenario_ids of the spec item that tests it"
+        )
     return problems
 
 
@@ -219,6 +367,7 @@ def make_repo_analysis_node(
     top_k: int = 4,
     max_chunks: int = 10,
     max_details: int = DEFAULT_MAX_DETAILS,
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> Node:
     structured = model.with_structured_output(ChangePlanDraft, include_raw=True)
     system = SystemMessage(prompt.text)
@@ -229,24 +378,27 @@ def make_repo_analysis_node(
         if plan is None:
             raise RepoAnalysisError("repo_analysis ran without a test plan")
         chunks, found = retrieve(retriever, plan_query(plan), k=top_k, limit=max_chunks)
-        evidence_ids = {c.source_id for c in chunks}
-        messages: list[BaseMessage] = [
+        known_evidence = {c.source_id for c in chunks} | set(profile.files)
+        first: list[BaseMessage] = [
             system,
             HumanMessage(
                 analysis_message(plan, profile, framework, chunks, max_details=max_details)
             ),
         ]
+        messages = first
         usage: list[ModelUsage] = []
         error = ""
-        for attempt in (1, 2):
+        attempts: list[dict[str, Any]] = []  # refused answers, kept for diagnosis
+        for attempt in range(1, max_attempts + 1):
             out = cast(dict[str, Any], structured.invoke(messages))
             raw = cast(AIMessage, out["raw"])
             usage.append(usage_from(raw, node="repo_analysis", prompt_version=prompt.version_id))
             draft = out["parsed"]
             if isinstance(draft, ChangePlanDraft):
-                problems = change_plan_problems(
-                    plan, draft, profile, evidence_ids, max_details=max_details
-                )
+                draft, notes = corrected(plan, draft, profile)
+                draft, dropped = with_known_evidence(draft, known_evidence)
+                notes += dropped
+                problems = change_plan_problems(plan, draft, profile, max_details=max_details)
                 if not problems:
                     change_plan = to_change_plan(plan, profile, draft)
                     actions = Counter(i.action for i in draft.items)
@@ -255,6 +407,7 @@ def make_repo_analysis_node(
                         f"items={len(draft.items)} reuse={actions['reuse']} "
                         f"extend={actions['extend']} create={actions['create']}"
                         + found.replace(" knowledge=", " repo_chunks=")
+                        + (f" corrected={'; '.join(notes)[:300]!r}" if notes else "")
                         # why attempt 1 was sent back: otherwise only the trace knows
                         + (f" first_try={error[:300]!r}" if error else "")
                     )
@@ -267,15 +420,25 @@ def make_repo_analysis_node(
                 error = "; ".join(problems)
             else:
                 error = str(out["parsing_error"])
-            messages.append(
+            answer = raw.tool_calls[0]["args"] if raw.tool_calls else raw.content
+            attempts.append({"attempt": attempt, "error": error, "answer": answer})
+            # Its last answer, so it corrects that one instead of starting over. Only the last:
+            # a local model's context is small.
+            text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+            messages = [
+                *first,
+                *([AIMessage(text)] if text.strip() else []),
                 HumanMessage(
                     f"Your change plan did not pass the checks: {error[:MAX_ERROR_CHARS]}\n"
-                    "Answer again with the complete change plan."
-                )
-            )
+                    "Correct these problems, keep the rest, and answer again with the complete "
+                    "change plan."
+                ),
+            ]
         raise RepoAnalysisError(
-            f"no acceptable change plan for {plan.story_id} after 2 attempts: "
-            f"{error[:MAX_ERROR_CHARS]}"
+            f"no acceptable change plan for {plan.story_id} after {max_attempts} attempts: "
+            f"{error[:MAX_ERROR_CHARS]}",
+            problems=error[:MAX_ERROR_CHARS],
+            attempts=attempts,
         )
 
     return repo_analysis

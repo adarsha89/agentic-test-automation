@@ -19,6 +19,7 @@ The password is not in the job file: it comes in the environment (PASSWORD_ENV).
 """
 
 import asyncio
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -32,7 +33,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, TextContent, Tool
 from pydantic import BaseModel, HttpUrl, SecretStr
 
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig, TargetKind, TargetUser
 from agentic_qa.tools.playwright_mcp import playwright_tools
 
 SERVER_NAME = "explore"  # the CLI calls the tools mcp__explore__<name>
@@ -51,16 +52,32 @@ class ExploreJob(BaseModel):
 
     plan_text: str  # KnownPagesOnly: the paths it names may be opened directly
     target_base_url: HttpUrl
+    target_kind: TargetKind = "shopflow"
+    target_start_path: str = "/login"
+    target_allowed_origins: tuple[str, ...] = ()
+    usernames: dict[str, str] = {}  # external: user name -> login name; no password
     browser_headed: bool
     max_calls: int
 
-    def settings(self, password: str) -> Settings:
-        """Not Settings(): that reads .env and needs every setting of the app. These values
-        were validated by the process that wrote the job."""
-        return Settings.model_construct(
+    def settings(self, password: str) -> EngineConfig:
+        """Not a validated EngineConfig: that needs every setting of the app. These values
+        were validated by the process that wrote the job. `password`: the demo password, or
+        for your own app a JSON object, user name -> password."""
+        external = self.target_kind == "external"
+        passwords: dict[str, str] = json.loads(password or "{}") if external else {}
+        return EngineConfig.model_construct(
+            llm_provider="ollama",  # no model is called here
+            chat_model="unused",
             target_base_url=self.target_base_url,
+            target_kind=self.target_kind,
+            target_start_path=self.target_start_path,
+            target_allowed_origins=self.target_allowed_origins,
+            target_users=tuple(
+                TargetUser(name=n, username=u, password=SecretStr(passwords.get(n, "")))
+                for n, u in self.usernames.items()
+            ),
             browser_headed=self.browser_headed,
-            demo_password=SecretStr(password),
+            demo_password=SecretStr("" if external else password),
         )
 
 

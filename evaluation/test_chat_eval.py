@@ -42,8 +42,8 @@ def chat_settings() -> Settings:
         request_timeout_s=300,
         knowledge_sources_file=Path("knowledge_sources.example.yaml"),
         # as in .env.example: only names the index to open, nothing is cloned here
-        automation_repo_url="https://github.com/adarsha89/test-shopflow-playwright.git",
-        automation_repo_commit="80dab5da46d6dcb000d291da87db9253f562a155",
+        automation_repo_url="https://github.com/adarsha89/sample-playwright-test-automation.git",
+        automation_repo_commit="13237f8e83c7b34572c5177aef9ca87c182da055",
     )
 
 

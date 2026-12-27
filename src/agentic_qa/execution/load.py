@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from agentic_qa.automation.pages import to_generated
 from agentic_qa.automation.writer import run_dir
-from agentic_qa.config import Settings
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.state import GeneratedPage, GeneratedScript, PageModel, TestPlan
 
 _TITLE = re.compile(r"""\btest\s*\(\s*['"`](SC-\d+): """)
@@ -95,7 +95,7 @@ def select(scripts: Sequence[GeneratedScript], tests: Sequence[str]) -> tuple[Ge
     return tuple(chosen)
 
 
-def load_run(settings: Settings, source: str, tests: Sequence[str] = ()) -> LoadedRun:
+def load_run(settings: EngineConfig, source: str, tests: Sequence[str] = ()) -> LoadedRun:
     """The source run's approved files, narrowed to `tests`. Raises LoadError."""
     try:
         folder = run_dir(settings, source)  # a run id inside the sandbox, nothing else
