@@ -595,9 +595,7 @@ def test_reconcile_plan_adds_missing_generated_page_object(repo_copy: tuple[Path
         ),
     )
     plan = _plan(commit)
-    state_with_cart = _ran(plan).model_copy(
-        update={"pages": (login, cart), "scripts": (script,)}
-    )
+    state_with_cart = _ran(plan).model_copy(update={"pages": (login, cart), "scripts": (script,)})
     cart_ts = (
         "import { BasePage } from '../pages/base.page';\n\n"
         "export class CartPage extends BasePage {}\n"
