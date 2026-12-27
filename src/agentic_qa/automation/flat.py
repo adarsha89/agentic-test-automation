@@ -271,14 +271,32 @@ def _checked(expr: Node, src: bytes) -> bool:
     return function is not None and _text(function, src) in ("expect", "expect.soft")
 
 
+def _alert_is_named(spec: LocatorSpec, name: str, seen: Seen) -> bool:
+    """Whether exploring showed that this alert really has a name (the app gave it a label):
+    a snapshot has `alert "name"`, or the locator worked. `alert: text` is only its text."""
+    if any(("alert", name) in snapshot_elements(s) for s in seen.snapshots):
+        return True
+    printed = _key(render_locator(spec, ""))
+    return any(printed == _key(x) for locators in seen.worked.values() for x in locators)
+
+
 def _not_seen(spec: LocatorSpec, seen: Seen, here: str | None, *, checked: bool) -> str | None:
     """Why a locator can't be right: it names something no page showed. None: it may be.
 
     checked: a text that the plan expects is fine then. Exploring may have missed the error
-    message, and if the app never shows it, the test has to fail (SHOP-15, 2026-12-25)."""
+    message, and if the app never shows it, the test has to fail (SHOP-15, 2026-12-25).
+    An alert's text is not its name: getByRole('alert', { name }) matched nothing although a
+    snapshot had the text (SHOP-15 SC-4, 2026-12-27)."""
     everything = "\n".join(seen.snapshots)
     for text, roles in locator_texts(spec):
         planned = checked and text in seen.expected
+        known = planned or text in everything
+        if known and roles == frozenset({"alert"}) and not _alert_is_named(spec, text, seen):
+            return (
+                "an alert has no accessible name, so this finds nothing: find it by role alone "
+                "and check its text: "
+                f"await expect(page.getByRole('alert')).toHaveText({ts_string(text)})"
+            )
         if text in everything or (planned and roles is None):
             continue
         if planned:
@@ -355,13 +373,14 @@ class _Reader:
     # click only suggests the next one: with an error message the test is still on this one.
     proved: str | None = None
     clicked: bool = False  # since then
+    sure: bool = False  # code knows `here`: proved, or the last click leads to one page only
 
     def problem(self, node: Node, text: str) -> None:
         self.problems.append((node.start_point.row + 1, text))
 
     def prove(self, path: str | None) -> None:
         if path:
-            self.here, self.proved, self.clicked = path, path, False
+            self.here, self.proved, self.clicked, self.sure = path, path, False, True
 
     def draft(self, path: str) -> _Draft:
         # a page object's path has letters, digits, _ and - only: /cart.html is kept as /cart,
@@ -373,6 +392,24 @@ class _Reader:
             used |= {w[0].upper() + w[1:] for w in words if w.endswith("Page")}
             self.drafts[url_path] = _Draft(_free(page_name(url_path), used, "Page"), url_path)
         return self.drafts[url_path]
+
+    def not_here(self, spec: LocatorSpec, having: Sequence[str]) -> str | None:
+        """Why the test can't use this element yet: exploring saw it on other pages only, and
+        code knows the test is not on one of them. SHOP-15 SC-4 (2026-12-27) looked for the
+        cart's "Checkout" on /inventory: nothing in the test opened the cart."""
+        app = self.seen.app
+        if (
+            not self.sure
+            or not having
+            or spec.target.test_id is not None  # snapshots show no test ids
+            or self.here not in app.controls.keys() - app.partial
+            or {self.here, self.proved} & set(having)
+        ):
+            return None
+        return (
+            f"this is on {' or '.join(having)}, but the test is still on {self.here}: first go "
+            f"there, for example with await page.goto({ts_string(having[0])})"
+        )
 
     def locator(self, expr: Node, then: str | None) -> None:
         """One whole locator of the test: put it on its page."""
@@ -389,6 +426,8 @@ class _Reader:
             self.problem(expr, why)
             return
         having = _pages_with(spec, self.seen)
+        if why := self.not_here(spec, having):
+            self.problem(expr, why)  # and read on from the right page: one mistake, one problem
         if not having:  # only the plan has it, such as an error message
             self.here = self.proved or self.here
         elif self.here not in having and (
@@ -410,7 +449,8 @@ class _Reader:
                 if page == path and control == _plain(name)
                 for p in pages
             }
-            if len(leads) == 1:
+            self.sure = len(leads) == 1
+            if self.sure:
                 self.here = leads.pop()
             self.clicked = True
 

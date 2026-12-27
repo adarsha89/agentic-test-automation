@@ -554,3 +554,78 @@ def test_each_known_bugs_mark_goes_into_its_own_spec(repo_copy: tuple[Path, str]
     assert out["repo_changes"].diff.count("test.fail(true, 'Known bug KAN-50") == 2
     again = str(model.calls[2][-1].content).rsplit("did not pass the checks", 1)[1]
     assert "(SC-2)" in again and "(SC-1)" not in again
+
+
+def test_repo_profile_and_valid_relative_imports_are_shown(repo_copy: tuple[Path, str]) -> None:
+    root, commit = repo_copy
+    node, model = _file_node(root, commit, _page(), NEW_SPEC, _spec())
+    node(_ran(_plan(commit)))
+    first_prompt = str(model.calls[0][-1].content)
+    assert "<repo_profile>" in first_prompt
+    spec_prompt = str(model.calls[1][-1].content)
+    assert "Valid relative imports from tests/login-errors.spec.ts:" in spec_prompt
+    assert "../fixtures" in spec_prompt
+    assert "../pages/login.page" in spec_prompt
+
+
+def test_reconcile_plan_adds_missing_generated_page_object(repo_copy: tuple[Path, str]) -> None:
+    """f3280777: repo_analysis ran before exploration and missed CartPage; repo_write adds it
+    so the spec can import CartPage instead of failing on an unresolvable import."""
+    from agentic_qa.state import GeneratedScript
+
+    root, commit = repo_copy
+    elem = PageElement.model_validate({"name": "alert", "locator": {"target": {"role": "alert"}}})
+    cart = GeneratedPage(
+        path="pages/cart.page.ts",
+        model=PageModel(name="CartPage", url_path="/cart", elements=(elem,)),
+        code="export class CartPage {}",
+    )
+    login = GeneratedPage(
+        path="pages/login.page.ts",
+        model=PageModel(name="LoginPage", url_path="/login", elements=(elem,)),
+        code="readonly alert = this.page.getByRole('alert');",
+    )
+    script = GeneratedScript(
+        path="sc-2.spec.ts",
+        scenario_ids=("SC-2",),
+        code=(
+            "import { test } from './fixtures';\n"
+            "test('SC-2', async ({ loginPage, cartPage }) => {\n"
+            "  await loginPage.open();\n  await cartPage.goto();\n});\n"
+        ),
+    )
+    plan = _plan(commit)
+    state_with_cart = _ran(plan).model_copy(update={"pages": (login, cart), "scripts": (script,)})
+    cart_ts = (
+        "import { BasePage } from '../pages/base.page';\n\n"
+        "export class CartPage extends BasePage {}\n"
+    )
+    # spec imports ../../cart.page -> repair_relative_imports fixes it to ../pages/cart.page
+    spec_with_short_import = NEW_SPEC.replace(
+        "import { expect, test } from '../fixtures';",
+        "import { expect, test } from './fixtures';\nimport { CartPage } from '../../cart.page';",
+    )
+    node, _ = _file_node(root, commit, cart_ts, _page(), spec_with_short_import, _spec())
+    out = node(state_with_cart)
+    assert "repo_changes" in out, out["events"]
+    written = {f.path: f.content for f in out["repo_changes"].files}
+    assert "pages/cart.page.ts" in written
+    assert "from '../fixtures'" in written["tests/login-errors.spec.ts"]
+    assert "from '../pages/cart.page'" in written["tests/login-errors.spec.ts"]
+
+
+def test_fenced_ts_fallback_recovers_when_json_parsing_fails(repo_copy: tuple[Path, str]) -> None:
+    from langchain_core.messages import AIMessage
+
+    root, commit = repo_copy
+    fenced_page = AIMessage(f"Here is the file:\n```ts\n{_page()}\n```")
+    model = fake_model(
+        fenced_page,
+        structured_call("RepoFileText", {"content": NEW_SPEC}),
+        structured_call("RepoFileText", {"content": _spec()}),
+    )
+    node = make_repo_write_node(
+        model, PROMPT, root=root, profile=_profile(root, commit), file_prompt=FILE_PROMPT
+    )
+    out = node(_ran(_plan(commit)))
+    assert sorted(f.path for f in out["repo_changes"].files) == sorted(ORDER)

@@ -33,7 +33,7 @@ from agentic_qa.automation.tags import story_tag
 from agentic_qa.automation_repo.inventory import folders_by_kind, profile_text
 from agentic_qa.graph import Node, Update
 from agentic_qa.knowledge import NO_RETRIEVER, KnowledgeChunk, Retriever, plan_query, retrieve
-from agentic_qa.llm import usage_from
+from agentic_qa.llm import for_structured_output, usage_from
 from agentic_qa.state import (
     ChangeItem,
     ChangePlan,
@@ -369,7 +369,9 @@ def make_repo_analysis_node(
     max_details: int = DEFAULT_MAX_DETAILS,
     max_attempts: int = MAX_ATTEMPTS,
 ) -> Node:
-    structured = model.with_structured_output(ChangePlanDraft, include_raw=True)
+    structured = for_structured_output(model).with_structured_output(
+        ChangePlanDraft, include_raw=True
+    )
     system = SystemMessage(prompt.text)
     framework = framework_text(root, profile)  # read once: the checkout is pinned
 

@@ -15,7 +15,7 @@ from agentic_qa.automation.flat import (
     worked_locators,
 )
 from agentic_qa.automation.logins import typed_password_fields
-from agentic_qa.automation.page_path import SeenApp
+from agentic_qa.automation.page_path import SeenApp, seen_app
 from agentic_qa.automation.pages import render_page
 from agentic_qa.automation_repo.locators import parse_locator
 from tests.fakes import LOGIN_PAGE, PRODUCTS_PAGE
@@ -259,9 +259,97 @@ def test_a_text_the_plan_expects_may_be_checked_but_not_used() -> None:
     assert to_page_objects(flat(check), SEEN).problems  # the plan does not say so
     act = f"  await page.getByText('{message}').click();\n"
     assert "not on any page" in to_page_objects(flat(act), seen).problems[0][1]
-    # an alert has no name: getByRole would never find it
-    named = f"  await expect(page.getByRole('alert', {{ name: '{message}' }})).toBeVisible();\n"
+    named = f"  await expect(page.getByRole('status', {{ name: '{message}' }})).toBeVisible();\n"
     assert "check it as a text" in to_page_objects(flat(named), seen).problems[0][1]
+
+
+ALERT = "Error: Postal Code is required"
+NAMED_ALERT = f"getByRole('alert', {{ name: '{ALERT}', exact: true }})"
+
+
+@pytest.mark.parametrize(
+    ("line", "worked", "accepted"),
+    [
+        ("", (), False),  # exploring missed the message
+        (f"- alert: '{ALERT}'", (), False),  # its text, not its name (SHOP-15 SC-4)
+        (f"- alert: {ALERT}", (), False),
+        (f'- alert "{ALERT}"', (), True),  # the app labelled it
+        (f"- alert: '{ALERT}'", (NAMED_ALERT,), True),  # it worked in the browser
+    ],
+)
+def test_an_alert_is_found_by_role_alone(
+    line: str, worked: tuple[str, ...], accepted: bool
+) -> None:
+    seen = Seen(
+        (f"{LOGIN_PAGE}\n{line}\n", PRODUCTS_PAGE),
+        SEEN.app,
+        {"/login": worked},
+        f'Verify an alert with the text "{ALERT}" is visible',
+    )
+    start = "  await page.goto('/login');\n"
+    named = to_page_objects(
+        flat(f"{start}  await expect(page.{NAMED_ALERT}).toBeVisible();\n"), seen
+    )
+    assert (named.problems == ()) is accepted
+    advice = f"await expect(page.getByRole('alert')).toHaveText('{ALERT}')"
+    if not accepted:
+        assert advice in named.problems[0][1]
+    # what the message asks for gets through
+    assert to_page_objects(flat(f"{start}  {advice};\n"), seen).problems == ()
+
+
+def test_an_alert_with_a_made_up_text_gets_no_advice_to_check_it() -> None:
+    check = "  await page.goto('/login');\n"
+    check += "  await expect(page.getByRole('alert', { name: 'Made up' })).toBeVisible();\n"
+    assert "not on any page" in to_page_objects(flat(check), SEEN).problems[0][1]
+
+
+CART_PAGE = """\
+### Page
+- Page URL: http://127.0.0.1:8000/cart
+### Snapshot
+```yaml
+- link "Checkout" [ref=e1]:
+  - /url: /checkout
+```"""
+ADD = "  await page.getByRole('button', { name: 'Add Coffee Mug to cart' }).click();\n"
+CHECKOUT = "page.getByRole('link', { name: 'Checkout' })"
+STAYS = {("/inventory", "Add Coffee Mug to cart"): {"/inventory"}}
+
+
+def _with_cart(leads_to: dict[tuple[str, str], set[str]], partial: set[str]) -> Seen:
+    snapshots = (CART_PAGE, PRODUCTS_PAGE, LOGIN_PAGE)
+    app = seen_app(snapshots[::-1], ())
+    app.leads_to |= {("/login", "Login"): {"/inventory"}} | leads_to
+    app.partial |= partial
+    return Seen(snapshots, app)
+
+
+@pytest.mark.parametrize(
+    ("leads_to", "partial", "opens", "refused"),
+    [
+        (STAYS, set(), "", True),  # SHOP-15 SC-4: nothing opened the cart
+        (STAYS, set(), "  await page.goto('/cart');\n", False),
+        (STAYS, set(), "  await expect(page).toHaveURL('/cart');\n", False),
+        ({}, set(), "", False),  # where the click leads is unknown: it may be the cart
+        ({("/inventory", "Add Coffee Mug to cart"): {"/inventory", "/cart"}}, set(), "", False),
+        ({("/inventory", "Add Coffee Mug to cart"): {"/cart"}}, set(), "", False),
+        (STAYS, {"/inventory"}, "", False),  # cut off: the link may be further down
+    ],
+)
+def test_an_element_of_a_page_the_test_did_not_open(
+    leads_to: dict[tuple[str, str], set[str]], partial: set[str], opens: str, refused: bool
+) -> None:
+    body = f"{LOGIN}{ADD}{opens}  await expect({CHECKOUT}).toBeVisible();\n"
+    code = flat(f"{body}  await {CHECKOUT}.click();\n")
+    problems = to_page_objects(code, _with_cart(leads_to, partial)).problems
+    if not refused:
+        assert problems == ()
+        return
+    ((line, why),) = problems  # once, not for every line after it
+    assert "expect(page.getByRole('link'" in code.splitlines()[line - 1]
+    assert "on /cart, but the test is still on /inventory" in why
+    assert "await page.goto('/cart')" in why
 
 
 def test_a_message_belongs_to_the_page_that_was_left_only_in_theory() -> None:
