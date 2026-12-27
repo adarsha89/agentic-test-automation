@@ -6,6 +6,7 @@ import gc
 import io
 import json
 import re
+import subprocess
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -257,7 +258,7 @@ def test_an_exploring_browser_stays_until_the_worker_is_done() -> None:
 def test_the_browser_waits_a_minute_for_a_busy_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     """5 s, its default, ended a run on a busy machine (2026-12-24)."""
     started: list[dict[str, Any]] = []
-    monkeypatch.setattr(job.subprocess, "run", lambda argv, **kw: started.append(kw))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: started.append(kw))
     monkeypatch.setenv("SOME_SECRET", "x")
     job.browser(external())
     assert started[0]["env"].keys() == {"PATH", "HOME", "PLAYWRIGHT_MCP_PING_TIMEOUT_MS"}

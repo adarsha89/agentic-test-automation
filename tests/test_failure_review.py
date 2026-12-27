@@ -392,7 +392,7 @@ def test_approved_failing_tests_reach_the_draft_pull_request() -> None:
         written = {"repo_changes": changes} if should_commit(state) else {}
         return {**written, "events": [NodeEvent(node="repo_write")]}
 
-    def open_pull_request(_: WorkflowState) -> dict[str, Any]:
+    def open_pull_request(state: WorkflowState) -> dict[str, Any]:
         return {"events": [NodeEvent(node="open_pull_request")]}
 
     for answer, opened in ((APPROVE, True), (GO_ON, False)):

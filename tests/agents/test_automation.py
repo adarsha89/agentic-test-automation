@@ -415,7 +415,8 @@ def test_a_made_up_password_joins_the_problems_of_the_gate(sandbox_settings: Set
     scripts = to_scripts(PLAN, with_codes(draft, {"SC-1": made_up}))[0]
     pages = to_pages(draft, [LOGIN_PAGE])[0]
     both = refuse_typed_passwords(_unused(), scripts, pages, PLAN, sandbox_settings)
-    assert both.failing_specs() == {"sc-1.spec.ts", "sc-2.spec.ts"} and both.stage == "eslint"
+    assert both.failing_specs() == frozenset({"sc-1.spec.ts", "sc-2.spec.ts"})
+    assert both.stage == "eslint"
     # your own app without test users has no fixture to use instead
     own = sandbox_settings.model_copy(update={"target_kind": "external", "target_users": ()})
     assert refuse_typed_passwords(PASSED, scripts, pages, PLAN, own) is PASSED
@@ -1515,7 +1516,9 @@ def _login_draft(name: str = '"Login"', step: str = "", params: str = "") -> str
 def test_a_plain_expression_as_a_name_is_read_as_text(name: str) -> None:
     draft, error = answer_in_text(AIMessage(_login_draft(name)))
     assert error is None and draft is not None
-    assert draft.pages[0].elements[0].locator.target.name == "Login"
+    target = draft.pages[0].elements[0].locator.target
+    assert isinstance(target, OllamaLocator)
+    assert target.name == "Login"
     assert "name: /Log in/i }" in draft.scripts[0].code  # code keeps its expressions
 
 
