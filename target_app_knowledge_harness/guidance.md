@@ -323,7 +323,9 @@ class ReadOnlyBackend(FilesystemBackend):
     def write(self, file_path: str, content: str) -> WriteResult:
         return WriteResult(error=f"{file_path} is {READ_ONLY}")
 
-    def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:
+    def edit(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> EditResult:
         return EditResult(error=f"{file_path} is {READ_ONLY}")
 
     def delete(self, file_path: str) -> DeleteResult:
@@ -669,17 +671,33 @@ def _definitions(
                 end = item.end_lineno or item.lineno
                 body = "\n".join(lines[item.lineno - 1 : end])
                 key = facts.add(
-                    Node(f"class:{path}::{item.name}", "Class", item.name, path, item.lineno, end, body)
+                    Node(
+                        f"class:{path}::{item.name}",
+                        "Class",
+                        item.name,
+                        path,
+                        item.lineno,
+                        end,
+                        body,
+                    )
                 )
                 facts.link(file_key, "DEFINES", key)
-            elif isinstance(item, ast.Assign) and getattr(item.targets[0], "id", "") == "KNOWN_BUGS":
+            elif (
+                isinstance(item, ast.Assign) and getattr(item.targets[0], "id", "") == "KNOWN_BUGS"
+            ):
                 for bug in strings(item.value):
                     line = next(i for i, text in enumerate(lines, 1) if f'"{bug}"' in text)
-                    facts.add(Node(f"bug:{bug}", "SeededBug", bug, path, line, line, lines[line - 1]))
+                    facts.add(
+                        Node(f"bug:{bug}", "SeededBug", bug, path, line, line, lines[line - 1])
+                    )
         for text in strings(tree):
             for table in CREATE.findall(text):
-                line = next(i for i, t in enumerate(lines, 1) if re.search(rf"CREATE TABLE.*\b{table}\b", t))
-                facts.add(Node(f"table:{table}", "Table", table, path, line, line, f"table {table}"))
+                line = next(
+                    i for i, t in enumerate(lines, 1) if re.search(rf"CREATE TABLE.*\b{table}\b", t)
+                )
+                facts.add(
+                    Node(f"table:{table}", "Table", table, path, line, line, f"table {table}")
+                )
         for name, func in functions(tree):
             start, end = first_line(func), func.end_lineno or func.lineno
             body = "\n".join(lines[start - 1 : end])
@@ -701,7 +719,9 @@ def _definitions(
                 facts.link(key, "MENTIONS", f"requirement:{req}")
             for method, url in _route_decorators(func):
                 route = f"{method.upper()} {url}"
-                facts.add(Node(f"route:{route}", "Route", route, path, start, end, f"route {route}"))
+                facts.add(
+                    Node(f"route:{route}", "Route", route, path, start, end, f"route {route}")
+                )
                 facts.link(f"route:{route}", "HANDLED_BY", key)
 
 
@@ -827,7 +847,7 @@ REGIONS = {"section": "region", "nav": "navigation", "article": "article"}
 
 
 def _choices(expression: str) -> list[str]:
-    """"a" if variant == "v2" else "b": the values are a and b, not the compared v2."""
+    """ "a" if variant == "v2" else "b": the values are a and b, not the compared v2."""
     return [value for compared, value in LITERAL.findall(expression) if not compared]
 
 
@@ -852,7 +872,7 @@ def _plain_html(source: str) -> tuple[str, dict[str, list[str]]]:
 
 
 def _expand(text: str, slots: dict[str, list[str]]) -> list[str]:
-    """"Add {name} to {target}" -> one text per known value of target; {name} stays."""
+    """ "Add {name} to {target}" -> one text per known value of target; {name} stays."""
     known = [name for name in dict.fromkeys(SLOT.findall(text)) if slots.get(name)]
     expanded = []
     for values in product(*(slots[name] for name in known)):
@@ -890,7 +910,11 @@ class _Page(HTMLParser):
             target = ("LINKS_TO", "GET", values["href"])
             self.targets.append(target)
         if tag == "form":
-            self._form = ("SUBMITS_TO", values.get("method", "get").upper(), values.get("action", ""))
+            self._form = (
+                "SUBMITS_TO",
+                values.get("method", "get").upper(),
+                values.get("action", ""),
+            )
             self.targets.append(self._form)
         if tag == "button" and values.get("type", "submit") == "submit":
             target = self._form
@@ -938,7 +962,12 @@ def _locator(role: str, name: str, test_id: str) -> str:
 
 
 def _add_elements(
-    page: _Page, path: str, template: str, slots: dict[str, list[str]], facts: Facts, routes: list[list[str]]
+    page: _Page,
+    path: str,
+    template: str,
+    slots: dict[str, list[str]],
+    facts: Facts,
+    routes: list[list[str]],
 ) -> None:
     for element in page.elements:
         test_ids = _expand(element.attrs.get("data-testid", ""), slots)
@@ -971,7 +1000,9 @@ def extract_templates(sources: dict[str, str], facts: Facts) -> None:
     for path, source in sources.items():
         file_name = path.rsplit("/", 1)[-1]
         key = facts.add(
-            Node(f"template:{file_name}", "Template", file_name, path, 1, source.count("\n"), source)
+            Node(
+                f"template:{file_name}", "Template", file_name, path, 1, source.count("\n"), source
+            )
         )
         facts.link(f"file:{path}", "DEFINES", key)
         for parent in EXTENDS.findall(source):
@@ -984,7 +1015,9 @@ def extract_templates(sources: dict[str, str], facts: Facts) -> None:
         page.feed(html)
         for test_id, line in page.test_ids:
             for value in _expand(test_id, slots):
-                facts.add(Node(f"testid:{value}", "TestId", value, path, line, line, f"test id {value}"))
+                facts.add(
+                    Node(f"testid:{value}", "TestId", value, path, line, line, f"test id {value}")
+                )
                 facts.link(key, "HAS_TEST_ID", f"testid:{value}")
         for edge, method, url in page.targets:
             if route := match_route(method, url, routes):
@@ -1074,7 +1107,12 @@ def test_env_file_is_never_read(root: Path) -> None:
             "function:src/shop/routes.py::require_user",
             True,
         ),
-        ("function:src/shop/routes.py::cart", "CALLS", "function:src/shop/store.py::Store.lines", False),
+        (
+            "function:src/shop/routes.py::cart",
+            "CALLS",
+            "function:src/shop/store.py::Store.lines",
+            False,
+        ),
         ("function:src/shop/routes.py::cart", "MENTIONS", "requirement:REQ-CART-002", True),
         ("function:src/shop/routes.py::require_user", "REDIRECTS_TO", "route:GET /login", True),
         ("function:src/shop/routes.py::login_page", "RENDERS", "template:login.html", True),
@@ -1084,7 +1122,12 @@ def test_env_file_is_never_read(root: Path) -> None:
         ("template:login.html", "HAS_TEST_ID", "testid:cart-badge", True),
         ("template:login.html", "SUBMITS_TO", "route:POST /cart/{sku}/add", True),
         ("template:login.html", "HAS_ELEMENT", 'element:login.html:textbox "Quantity"', True),
-        ('element:login.html:button "Add {name}"', "SUBMITS_TO", "route:POST /cart/{sku}/add", True),
+        (
+            'element:login.html:button "Add {name}"',
+            "SUBMITS_TO",
+            "route:POST /cart/{sku}/add",
+            True,
+        ),
         ('element:login.html:link "Cart"', "LINKS_TO", "route:GET /cart", True),
         ("function:tests/test_cart.py::test_add", "EXERCISES", "route:POST /cart/{sku}/add", True),
     ],
@@ -1236,7 +1279,10 @@ def _replace(tx: ManagedTransaction, facts: Facts, run: str) -> None:
     for kind, rows in nodes.items():  # a label can't be a parameter: kind comes from our own code
         if kind not in KINDS:
             raise ValueError(f"unknown kind {kind}")
-        tx.run(f"UNWIND $rows AS row MERGE (n:Entity {{key: row.key}}) SET n = row, n:{kind}", rows=rows)
+        tx.run(
+            f"UNWIND $rows AS row MERGE (n:Entity {{key: row.key}}) SET n = row, n:{kind}",
+            rows=rows,
+        )
     tx.run("MATCH (:Entity)-[r]->(:Entity) DELETE r")
     edges: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in facts.edges:
@@ -1264,7 +1310,9 @@ class KnowledgeGraph:
             return [record.data() for record in result.fetch(self._max_rows)]
 
     def search(self, text: str, kind: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
-        words = re.findall(r"\w+", text)  # drops Lucene syntax: AND, *, ~, / and quotes break queries
+        words = re.findall(
+            r"\w+", text
+        )  # drops Lucene syntax: AND, *, ~, / and quotes break queries
         if not words:
             return []
         return self._read(
@@ -1308,7 +1356,9 @@ class KnowledgeGraph:
         with self._driver.session(default_access_mode=READ_ACCESS) as session:
             summary = session.run(Query("EXPLAIN " + query, timeout=self._timeout)).consume()
         if summary.query_type != "r":
-            raise QueryRejected(f"only read queries are allowed (this one is {summary.query_type!r})")
+            raise QueryRejected(
+                f"only read queries are allowed (this one is {summary.query_type!r})"
+            )
         if bad := [op for op in _operators(summary.plan) if op.startswith(FORBIDDEN_OPERATORS)]:
             raise QueryRejected(f"not allowed here: {', '.join(bad)}")
         return self._read(query)
@@ -1322,7 +1372,10 @@ class KnowledgeGraph:
 def _operators(plan: Any) -> list[str]:
     if not plan:
         return []
-    return [plan["operatorType"], *(op for child in plan.get("children", []) for op in _operators(child))]
+    return [
+        plan["operatorType"],
+        *(op for child in plan.get("children", []) for op in _operators(child)),
+    ]
 ```
 
 **How a query written by the model is contained**
@@ -1509,7 +1562,11 @@ def make_graph_tools(graph: KnowledgeGraph) -> list[BaseTool]:
         """Everything that depends on an entity, directly or not: callers, routes, pages and tests.
         Use it for "what breaks if X changes" and "which tests cover X"."""
         rows = graph.impact(key, depth)
-        return _text([_virtual(r) for r in rows]) if rows else f"Nothing depends on {key!r}, or no such key."
+        return (
+            _text([_virtual(r) for r in rows])
+            if rows
+            else f"Nothing depends on {key!r}, or no such key."
+        )
 
     @tool
     def query_graph(cypher: str) -> str:
@@ -1530,7 +1587,12 @@ def make_graph_tools(graph: KnowledgeGraph) -> list[BaseTool]:
         except (QueryRejected, Neo4jError) as error:  # the model can correct its own query
             return f"Query failed: {str(error)[:500]}"
 
-    tools: list[BaseTool | Callable[..., Any]] = [search_graph, describe_entity, find_impact, query_graph]
+    tools: list[BaseTool | Callable[..., Any]] = [
+        search_graph,
+        describe_entity,
+        find_impact,
+        query_graph,
+    ]
     return tools  # type: ignore[return-value]
 ```
 
@@ -1579,7 +1641,9 @@ class KnowledgeAnswer(BaseModel):
 
     answer: str = Field(description="The answer in plain Markdown")
     citations: list[Citation] = Field(description="The code that proves the answer")
-    gaps: list[str] = Field(default_factory=list, description="What could not be found or confirmed")
+    gaps: list[str] = Field(
+        default_factory=list, description="What could not be found or confirmed"
+    )
 
 
 def _squash(text: str) -> str:
@@ -1745,7 +1809,13 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
-from deepagents import FilesystemMiddleware, FilesystemPermission, FsToolName, SubAgent, create_deep_agent
+from deepagents import (
+    FilesystemMiddleware,
+    FilesystemPermission,
+    FsToolName,
+    SubAgent,
+    create_deep_agent,
+)
 from deepagents.backends.protocol import BackendProtocol
 from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain.chat_models import init_chat_model
@@ -1856,7 +1926,9 @@ def ask(agent: Any, question: str) -> KnowledgeAnswer | None:
     return None
 
 
-SAVE = "Nothing was saved. Call `write_file` now with a path under /knowledge/ and the finished page."
+SAVE = (
+    "Nothing was saved. Call `write_file` now with a path under /knowledge/ and the finished page."
+)
 
 
 def build(agent: Any, topic: str, notes: Path) -> bool:
@@ -1918,7 +1990,9 @@ def tool_results(result: dict[str, Any]) -> list[ToolMessage]:
 
 
 def test_ask_reads_code_and_has_no_write_tool(root: Path) -> None:
-    model = scripted(call("search_graph", query="cart"), call("read_file", file_path=ROUTES), ANSWER)
+    model = scripted(
+        call("search_graph", query="cart"), call("read_file", file_path=ROUTES), ANSWER
+    )
     answer = ask(agent(root, model), "Which router?")
     assert answer is not None
     assert problems(answer, root / "target_app") == []
@@ -1962,7 +2036,9 @@ def test_an_empty_ending_gets_one_reminder(root: Path) -> None:
 
 
 def test_an_answer_written_as_json_text_is_accepted(root: Path) -> None:
-    text = KnowledgeAnswer(answer="It uses APIRouter.", citations=[Citation(**CITATION)]).model_dump_json()
+    text = KnowledgeAnswer(
+        answer="It uses APIRouter.", citations=[Citation(**CITATION)]
+    ).model_dump_json()
     answer = ask(agent(root, scripted(AIMessage(text))), "q")
     assert answer is not None
     assert problems(answer, root / "target_app") == []
@@ -1971,8 +2047,12 @@ def test_an_answer_written_as_json_text_is_accepted(root: Path) -> None:
 def test_a_page_that_was_only_printed_is_not_a_success(root: Path) -> None:
     save = call("write_file", file_path="/knowledge/cart.md", content="notes")
     notes = root / "knowledge"
-    assert not build(agent(root, scripted(AIMessage("# Cart"), AIMessage("Saved!")), "build"), "cart", notes)
-    assert build(agent(root, scripted(AIMessage("# Cart"), save, AIMessage("ok")), "build"), "cart", notes)
+    assert not build(
+        agent(root, scripted(AIMessage("# Cart"), AIMessage("Saved!")), "build"), "cart", notes
+    )
+    assert build(
+        agent(root, scripted(AIMessage("# Cart"), save, AIMessage("ok")), "build"), "cart", notes
+    )
 ```
 
 ## Mocking plan
@@ -2018,8 +2098,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="app-knowledge")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("index", help="rebuild the graph from target_app")
-    commands.add_parser("ask", help="answer one question with checked citations").add_argument("question")
-    commands.add_parser("build", help="write or refresh one page in knowledge/").add_argument("topic")
+    commands.add_parser("ask", help="answer one question with checked citations").add_argument(
+        "question"
+    )
+    commands.add_parser("build", help="write or refresh one page in knowledge/").add_argument(
+        "topic"
+    )
     args = parser.parse_args()
 
     settings = get_settings()
@@ -2028,10 +2112,14 @@ def main() -> int:
         if args.command == "index":
             facts = build_facts(sources)
             load_facts(driver, facts)
-            print(f"indexed {len(sources)} files: {len(facts.nodes)} nodes, {len(facts.edges)} edges")
+            print(
+                f"indexed {len(sources)} files: {len(facts.nodes)} nodes, {len(facts.edges)} edges"
+            )
             return 0
 
-        graph = KnowledgeGraph(driver, timeout_s=settings.query_timeout_s, max_rows=settings.max_rows)
+        graph = KnowledgeGraph(
+            driver, timeout_s=settings.query_timeout_s, max_rows=settings.max_rows
+        )
         if graph.file_hashes() != {path: sha(text) for path, text in sources.items()}:
             print("The graph is missing or out of date. Run: app-knowledge index", file=sys.stderr)
             return 3

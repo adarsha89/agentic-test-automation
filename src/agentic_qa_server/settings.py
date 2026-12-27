@@ -62,6 +62,8 @@ class ServerSettings(BaseSettings):
     ollama_num_predict: int = 4_000
     # page objects and a test are long; an answer was cut off at 6000 (SHOP-15, 2026-12-25)
     ollama_write_num_predict: int = 10_000
+    # a plan for 6 test cases, thinking included, was cut off at 4000 (SHOP-15, 2026-12-26)
+    ollama_plan_num_predict: int = 8_000
     request_timeout_s: float = 600.0
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None

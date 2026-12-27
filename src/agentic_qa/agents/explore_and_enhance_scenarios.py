@@ -294,9 +294,7 @@ class PageStoreMiddleware(AgentMiddleware[Any, Any, Any]):
             if counts[(role, name)] != 1 or key in self.checked_snapshot_controls:
                 continue  # duplicate accessible names need a scoped locator
             self.checked_snapshot_controls.add(key)
-            result = await _call(
-                self.verify_element_tool, {"role": role, "accessibleName": name}
-            )
+            result = await _call(self.verify_element_tool, {"role": role, "accessibleName": name})
             if result is not None:
                 self.remember_locator(page, f'{role} "{name}"', role_locator(role, name))
 
@@ -946,9 +944,7 @@ def build_scenario_graph(
         messages = final["messages"]
         drafted = final.get("structured_response")
         if isinstance(drafted, DraftedTestCase):
-            drafted, messages, coverage_problems, unproven = await coverage_gate(
-                messages, drafted
-            )
+            drafted, messages, coverage_problems, unproven = await coverage_gate(messages, drafted)
             more: list[AnyMessage] = []
             missing: list[str] = []
             if drafted is not None:
@@ -985,9 +981,7 @@ def build_scenario_graph(
         not_reached: list[str] = []
         if drafted is not None:
             drafted, not_reached = without_guesses(drafted, pages.snapshots, collect(messages)[1])
-            drafted, messages, coverage_problems, unproven = await coverage_gate(
-                messages, drafted
-            )
+            drafted, messages, coverage_problems, unproven = await coverage_gate(messages, drafted)
             log.warning(
                 "exploring ended before the scenario did%s; not reached: %s",
                 where,

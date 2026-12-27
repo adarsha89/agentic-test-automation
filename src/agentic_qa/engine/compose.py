@@ -75,7 +75,7 @@ from agentic_qa.integrations.confluence import ConfluenceError
 from agentic_qa.integrations.jira import JiraError
 from agentic_qa.integrations.sources import SourceText, capped, combine
 from agentic_qa.knowledge import KnowledgeError, Retriever, make_retriever
-from agentic_qa.llm import get_chat_model
+from agentic_qa.llm import for_planning, for_writing, get_chat_model
 from agentic_qa.prompts.registry import AGENT_PROMPTS, MODEL_AGENT, get_prompt, prompt_name
 from agentic_qa.state import GeneratedScript, RepoSuite, TestPlan, WorkflowState
 from agentic_qa.tools import mcp_servers
@@ -384,7 +384,7 @@ def _real_nodes(
             wired["repo_write"] = make_heal_changes_node(config, clone)
     if repo is not None:
         wired["repo_analysis"] = make_repo_analysis_node(
-            models["repo_analysis"],
+            for_planning(models["repo_analysis"], config),
             prompts["repo_analysis"],
             root=repo.root,
             profile=repo.profile,
@@ -397,7 +397,7 @@ def _real_nodes(
             ),
         )
         wired["repo_write"] = make_repo_write_node(
-            models["repo_write"],
+            for_writing(models["repo_write"], config),
             prompts["repo_write"],
             root=repo.root,
             profile=repo.profile,
@@ -414,7 +414,7 @@ def _real_nodes(
             models["requirement"], prompts["requirement"], ollama=config.uses_ollama("requirement")
         )
         wired["test_design"] = make_test_design_node(
-            models["test_design"],
+            for_planning(models["test_design"], config),
             prompts["test_design"],
             retriever=retriever,
             top_k=config.knowledge_top_k,

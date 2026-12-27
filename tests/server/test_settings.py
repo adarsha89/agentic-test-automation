@@ -85,4 +85,5 @@ def test_the_writers_answer_limit_reaches_the_run(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("SERVER_DATABASE_URL", "postgresql://x")
     config = engine_config(ServerSettings(), WorkspaceConfig(), {}, run_id=uuid.uuid4())
     assert (config.ollama_num_predict, config.ollama_write_num_predict) == (4000, 10_000)
+    assert config.ollama_plan_num_predict == 8000
     assert config.ollama_num_ctx == 20_480

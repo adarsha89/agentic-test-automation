@@ -60,6 +60,7 @@ def engine_config(
         "ollama_num_ctx": settings.ollama_num_ctx,
         "ollama_num_predict": settings.ollama_num_predict,
         "ollama_write_num_predict": settings.ollama_write_num_predict,
+        "ollama_plan_num_predict": settings.ollama_plan_num_predict,
         "request_timeout_s": settings.request_timeout_s,
         "anthropic_api_key": settings.anthropic_api_key,
         "openai_api_key": settings.openai_api_key,

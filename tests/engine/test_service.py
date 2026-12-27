@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -120,3 +121,43 @@ def test_only_the_writer_gets_the_write_model(
     assert seen["write"] is built["automation_write" if own else "automation"]
     assert seen["ollama"] is not own
     assert set(built) == {*MODEL_AGENTS, *(("automation_write",) if own else ())}
+
+
+def test_planning_and_the_repo_files_get_their_own_answer_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """D124: a spec with 6 tests was cut off at the general limit three times (SHOP-15)."""
+    seen: dict[str, Any] = {}
+    for agent in ("requirement", "test_design", "repo_analysis", "repo_write"):
+
+        def node(model: Any, *_: Any, agent: str = agent, **__: Any) -> Any:
+            seen[agent] = model.num_predict
+
+        monkeypatch.setattr(f"agentic_qa.engine.compose.make_{agent}_node", node)
+    config = EngineConfig(
+        llm_provider="ollama",
+        chat_model="m",
+        ollama_num_predict=4000,
+        ollama_plan_num_predict=8000,
+        ollama_write_num_predict=10_000,
+    )
+    files = SimpleNamespace(kind="playwright", files=())
+    repo: Any = SimpleNamespace(root=tmp_path, profile=files, summary="")
+    no_retriever: Any = None
+    source = make_source("text", "inline", "As a user I can log in")
+    compose(
+        config,
+        RunRequest(run_id="f" * 32, story_id="S1", sources=(source,), automation_repo=True),
+        EngineDeps(
+            target_problem=lambda _c: None,
+            prepare_repo=lambda _c: repo,
+            repo_retriever=lambda _c: no_retriever,
+        ),
+        run_async=asyncio.run,
+    )
+    assert seen == {
+        "requirement": 4000,
+        "test_design": 8000,
+        "repo_analysis": 8000,
+        "repo_write": 10_000,
+    }

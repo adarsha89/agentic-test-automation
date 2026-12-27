@@ -100,9 +100,12 @@ class EngineConfig(BaseModel):
     # Ollama only: the longest answer, in tokens; None = until the context is full. A small
     # model can go on for 7000 tokens and 25 minutes without a useful end (2026-12-13).
     ollama_num_predict: int | None = Field(default=None, ge=256, le=32_768)
-    # The same for the writer of the tests; None = as above. A good answer took 3830 tokens,
+    # The same for the writer of the tests and of the repo's files (D124: a spec of 6 tests was
+    # cut off at 4000 three times, 2026-12-26); None = as above. A good answer took 3830 tokens,
     # its thinking included, and a longer one was cut off at 4000 (SHOP-15, 2026-12-24).
     ollama_write_num_predict: int | None = Field(default=None, ge=256, le=32_768)
+    # The same for the test plan and the change plan (D124); None = as ollama_num_predict
+    ollama_plan_num_predict: int | None = Field(default=None, ge=256, le=32_768)
     temperature: float = Field(default=0.0, ge=0.0, le=1.0)
     # Ollama only (hosted models keep the client default, 60 s). 120 s: a local
     # qwen2.5:14b-instruct Requirement Agent call took 32-45 s (2026-12-08)

@@ -551,9 +551,7 @@ def test_the_locator_rules_are_in_the_rule_list(name: str) -> None:
         assert rule in text
 
 
-@pytest.mark.parametrize(
-    "name", ["automation_write", "automation_write_external"]
-)
+@pytest.mark.parametrize("name", ["automation_write", "automation_write_external"])
 def test_write_prompts_include_scenario_data_and_supported_pom_actions(name: str) -> None:
     spec = get_prompt(name)
     text = _flat(spec.template)

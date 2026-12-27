@@ -349,7 +349,8 @@ def step_coverage_gaps(
             if missing:
                 gaps.append(
                     CoverageGap(
-                        number, written,
+                        number,
+                        written,
                         "no captured snapshot for " + ", ".join(sorted(missing)),
                     )
                 )
@@ -357,11 +358,7 @@ def step_coverage_gaps(
 
         if click or field or look:
             name = _named(step, app, field_step=field or click)
-            quoted = {
-                _plain(_key(q))
-                for q in _QUOTED.findall(step)
-                if _path(q) not in urls
-            }
+            quoted = {_plain(_key(q)) for q in _QUOTED.findall(step) if _path(q) not in urls}
             if name is None and look:
                 candidates = quoted & by_name.keys()
                 if len(candidates) == 1:

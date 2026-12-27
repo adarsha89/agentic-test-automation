@@ -459,9 +459,7 @@ def make_write_scenarios_node(
         write_snapshots(folder, [without_origin(p, origin) for p in latest_per_page(snapshots)])
         # of a test written more than once, the last one is in the suite
         accepted: dict[str, WrittenScenario] = final["accepted"]
-        mismatches = [
-            m for i, w in accepted.items() for m in w.mismatches if m.scenario_id == i
-        ]
+        mismatches = [m for i, w in accepted.items() for m in w.mismatches if m.scenario_id == i]
         calls = [c for attempt in history for c in attempt.calls]
         ids = [a.scenario_id for a in history if a.phase == "write"]
         rewritten = sorted({i for i in ids if ids.count(i) > 1})
@@ -469,8 +467,7 @@ def make_write_scenarios_node(
         write_attempts = sum(a.phase == "write" for a in history)
         suite_retries = sum(a.outcome == "retry" for a in history)
         attempt_detail = ",".join(
-            f"{a.scenario_id}.{a.phase}{a.attempt}-{a.outcome}"
-            + (f"@{a.stage}" if a.stage else "")
+            f"{a.scenario_id}.{a.phase}{a.attempt}-{a.outcome}" + (f"@{a.stage}" if a.stage else "")
             for a in history
         )
         detail = (

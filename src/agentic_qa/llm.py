@@ -80,11 +80,21 @@ def warmer(model: BaseChatModel) -> BaseChatModel:
     return model.model_copy(update={"temperature": RETRY_TEMPERATURE})
 
 
-def for_writing(model: BaseChatModel, settings: EngineConfig) -> BaseChatModel:
-    """The model that writes the tests, with its own answer limit (Ollama only)."""
-    if isinstance(model, ChatOllama) and settings.ollama_write_num_predict is not None:
-        return model.model_copy(update={"num_predict": settings.ollama_write_num_predict})
+def _with_answer_limit(model: BaseChatModel, limit: int | None) -> BaseChatModel:
+    if isinstance(model, ChatOllama) and limit is not None:
+        return model.model_copy(update={"num_predict": limit})
     return model
+
+
+def for_writing(model: BaseChatModel, settings: EngineConfig) -> BaseChatModel:
+    """The model that writes the tests or the repo's files, with its own answer limit (Ollama
+    only)."""
+    return _with_answer_limit(model, settings.ollama_write_num_predict)
+
+
+def for_planning(model: BaseChatModel, settings: EngineConfig) -> BaseChatModel:
+    """The same for the test plan and the change plan (D124)."""
+    return _with_answer_limit(model, settings.ollama_plan_num_predict)
 
 
 def usage_from(raw: AIMessage, *, node: str, prompt_version: str) -> ModelUsage:
