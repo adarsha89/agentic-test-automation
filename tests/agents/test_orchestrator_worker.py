@@ -307,11 +307,11 @@ async def test_writing_without_the_explored_pages_says_so(sandbox_settings: Sett
                 "anthropic_api_key": SecretStr("k"),
                 "explore_subgraph": True,
             },
-            False,
+            True,
         ),
     ],
 )
-def test_only_an_ollama_run_that_asks_for_it(values: Mapping[str, Any], used: bool) -> None:
+def test_any_run_that_asks_for_it(values: Mapping[str, Any], used: bool) -> None:
     config = EngineConfig(chat_model="m", **values)
     assert config.uses_explore_subgraph is used
     prompt = render_prompt("automation_explore", {}, ollama=True, config=config)
@@ -342,3 +342,29 @@ def test_only_an_ollama_run_that_asks_for_it(values: Mapping[str, Any], used: bo
 )
 def test_a_locator_as_the_writer_must_answer_it(locator: str, data: str | None) -> None:
     assert locator_data(locator) == data
+
+
+async def test_claude_explores_two_at_once_without_the_summary(
+    sandbox_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude refuses the summary's system message in the middle of a conversation."""
+
+    def no_summary(*_: Any) -> Any:
+        raise AssertionError("the summarizer is for a small context only")
+
+    monkeypatch.setattr(
+        "agentic_qa.agents.explore_and_enhance_scenarios.make_summarizer", no_summary
+    )
+    settings = sandbox_settings.model_copy(
+        update={
+            "llm_provider": "anthropic",
+            "anthropic_api_key": SecretStr("k"),
+            "explore_subgraph": True,
+            "explore_workers": 2,
+        }
+    )
+    node = make_explore_scenarios_node(
+        ByScenario(messages=iter([])), EXPLORE, settings=settings, tools_factory=TwoPages()
+    )
+    update = await node(STATE)
+    assert [c.scenario_id for c in update["test_cases"]] == ["SC-1", "SC-2"]

@@ -87,3 +87,21 @@ async def test_facts_reach_the_next_run_of_the_same_workspace_only() -> None:
     finally:
         for folder in (first, second, stranger):
             folder.remove()
+
+
+@pytest.mark.parametrize(("kind", "workers"), [("demo", 2), ("external", 1)])
+def test_claude_can_use_it_and_only_the_demo_app_in_parallel(kind: str, workers: int) -> None:
+    settings = ServerSettings(
+        database_url=SecretStr("postgresql://x"),
+        llm_provider="anthropic",
+        anthropic_api_key=SecretStr("k"),
+        explore_subgraph=True,
+        explore_workers=2,
+        flat_tests=True,
+    )
+    workspace = WorkspaceConfig()
+    target = workspace.target.model_copy(update={"kind": kind, "base_url": "http://shop.test"})
+    workspace = workspace.model_copy(update={"target": target})
+    config = engine_config(settings, workspace, {}, run_id=uuid.uuid4())
+    assert config.uses_explore_subgraph and config.explore_workers == workers
+    assert not config.uses_flat_tests  # Ollama only

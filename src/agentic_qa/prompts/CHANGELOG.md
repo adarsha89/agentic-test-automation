@@ -595,6 +595,14 @@ timeout, P10-2). Prompt alignment is reported only (D58). Report:
 - Not scored yet. One live run (gpt-oss:20b, throwaway ShopFlow, 2 short scenarios): both test
   cases drafted, 6 locators, 1155 s.
 
+## automation_explore_scenario_hosted, automation_explore_scenario_hosted_external
+
+### v1 (2026-12-28)
+
+- automation_explore_scenario v6 with two more rules, for Claude and OpenAI only: one new snapshot
+  proves that something is gone, and stop when every expected result was seen once. SHOP-14: both
+  scenarios used all 40 calls, although everything was seen by calls 23 and 16. Not yet evaluated.
+
 ## automation_explore_external, automation_write_external, automation_write_hosted_external
 
 ### v1 (2026-12-13)

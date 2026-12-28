@@ -19,7 +19,7 @@ from agentic_qa.agents.automation import (
 from agentic_qa.automation.exploration import Exploration, save_exploration
 from agentic_qa.automation.gate import PASSED, GateProblem, GateResult
 from agentic_qa.config import Settings
-from agentic_qa.state import HostedLocator
+from agentic_qa.state import DroppedTest, HostedLocator, WorkflowState
 from tests.agents.test_automation import DRAFT, PLAN, STATE, WRITE, ScriptedGate, _text
 from tests.agents.test_explore_and_enhance_scenarios import EXPLORE
 from tests.data.generated_specs import (
@@ -276,3 +276,30 @@ def test_a_good_page_object_survives_a_broken_action_next_to_it() -> None:
 def test_a_repair_that_is_no_json_says_so(text: str, why: str) -> None:
     parsed, problem = repair_in_text(AIMessage(text))
     assert parsed is None and why in str(problem)
+
+
+async def test_a_hosted_writer_writes_all_that_was_explored_in_one_answer(
+    sandbox_settings: Settings,
+) -> None:
+    """Explored one by one, written together; a test case that was left out is not guessed."""
+    save_exploration(
+        sandbox_settings.sandbox_dir / "run-abc", {"SC-1": Exploration(snapshots=SEEN)}, ""
+    )
+
+    async def run(state: WorkflowState, *ids: str) -> tuple[Any, Any]:
+        scripts = [s for s in DRAFT["scripts"] if s["scenario_id"] in ids]
+        model = fake_model(script_call(hosted_draft({**DRAFT, "scripts": scripts})))
+        node = make_automation_node(
+            model, EXPLORE, WRITE, settings=sandbox_settings, tools_factory=FakeBrowser(),
+            gate=ScriptedGate(PASSED), ollama=False, explored_before=True, write_tools=True,
+        )  # fmt: skip
+        return await node(state), model
+
+    both, model = await run(STATE, "SC-1", "SC-2")
+    assert [s.scenario_ids for s in both["scripts"]] == [("SC-1",), ("SC-2",)]
+    assert len(model.calls) == 1
+
+    out = DroppedTest(scenario_id="SC-2", title="t", reason="not proven", stage="explore")
+    left, _ = await run(STATE.model_copy(update={"dropped_tests": (out,)}), "SC-1")
+    assert [s.scenario_ids for s in left["scripts"]] == [("SC-1",)]
+    assert left["dropped_tests"] == (out,)

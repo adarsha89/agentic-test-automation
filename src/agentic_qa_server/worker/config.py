@@ -54,7 +54,9 @@ def engine_config(
         "chat_model": settings.chat_model,
         "write_llm_provider": settings.write_llm_provider,
         "write_chat_model": settings.write_chat_model,
-        "explore_subgraph": settings.llm_provider == "ollama",
+        "explore_subgraph": settings.llm_provider == "ollama" or settings.explore_subgraph,
+        # an external app is shared: test cases with the same user would change each other's cart
+        "explore_workers": 1 if t.kind == "external" else settings.explore_workers,
         "flat_tests": settings.flat_tests,
         "ollama_base_url": settings.ollama_base_url,
         "ollama_num_ctx": settings.ollama_num_ctx,

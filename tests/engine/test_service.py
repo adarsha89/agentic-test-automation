@@ -161,3 +161,42 @@ def test_planning_and_the_repo_files_get_their_own_answer_limit(
         "repo_analysis": 8000,
         "repo_write": 10_000,
     }
+
+
+@pytest.mark.parametrize(("provider", "alone"), [("ollama", True), ("anthropic", False)])
+def test_only_ollama_writes_one_test_case_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, provider: str, alone: bool
+) -> None:
+    seen: dict[str, Any] = {"wrapped": False}
+
+    def explore(*_: Any, **__: Any) -> Any:
+        seen["explored"] = True
+
+    def write(*_: Any, **kwargs: Any) -> Any:
+        seen["explored_before"] = kwargs["explored_before"]
+
+    def wrap(*_: Any, **__: Any) -> Any:
+        seen["wrapped"] = True
+
+    monkeypatch.setattr("agentic_qa.engine.compose.make_explore_scenarios_node", explore)
+    monkeypatch.setattr("agentic_qa.engine.compose.make_automation_node", write)
+    monkeypatch.setattr("agentic_qa.engine.compose.make_write_scenarios_node", wrap)
+    config = EngineConfig.model_validate(
+        {
+            "llm_provider": provider,
+            "chat_model": "m",
+            "anthropic_api_key": "k",
+            "explore_subgraph": True,
+        }
+    )
+    compose(
+        config,
+        RunRequest(
+            run_id="f" * 32,
+            story_id="S1",
+            sources=(make_source("text", "inline", "As a user I can log in"),),
+        ),
+        EngineDeps(chat_model=lambda _c, _a: fake_model(), target_problem=lambda _c: None),
+        run_async=asyncio.run,
+    )
+    assert seen == {"explored": True, "explored_before": True, "wrapped": alone}
