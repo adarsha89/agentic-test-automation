@@ -601,3 +601,20 @@ def test_the_flat_example_becomes_page_objects(name: str) -> None:
     made = to_page_objects(example, Seen((PRODUCTS_PAGE, LOGIN_PAGE)))
     assert made.problems == () and "getBy" not in made.code
     assert [p.name for p in made.pages] == ["LoginPage", "InventoryPage"]
+
+
+@pytest.mark.parametrize("end", ["", "_external"])
+def test_a_hosted_explorer_stops_when_it_has_seen_it_all(end: str) -> None:
+    """SHOP-14 (2026-12-28): 40 calls each, most to prove that a removed row was gone."""
+    name = prompt_name(
+        "automation_explore", ollama=False, external=bool(end), explore_subgraph=True
+    )
+    assert name == f"automation_explore_scenario_hosted{end}"
+    text = " ".join(get_prompt(name).render().text.split())
+    assert "take one new browser_snapshot after the action" in text
+    assert "Stop as soon as you have seen every expected result once" in text
+    local = prompt_name(
+        "automation_explore", ollama=True, external=bool(end), explore_subgraph=True
+    )
+    assert local == f"automation_explore_scenario{end}"
+    assert "Stop as soon as" not in get_prompt(local).render().text

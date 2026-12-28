@@ -56,6 +56,10 @@ class ServerSettings(BaseSettings):
     # true: a flat test first, its page objects by code (agentic_qa.agents.flat_writer). Only used
     # with llm_provider=ollama, as the subgraph it belongs to
     flat_tests: bool = False
+    # Explore each test case on its own, with the coverage check. Always on with Ollama
+    explore_subgraph: bool = False
+    # Test cases explored at the same time; only for the demo app, where each has its own copy
+    explore_workers: int = Field(default=1, ge=1, le=4)
     ollama_base_url: str = "http://host.docker.internal:11434"
     # room for the write prompt, <repo_profile>, a refused answer and a retry (f3280777 hit 17k)
     ollama_num_ctx: int = 32_768

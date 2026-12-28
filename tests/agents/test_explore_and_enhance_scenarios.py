@@ -24,7 +24,7 @@ from agentic_qa.agents.explore_and_enhance_scenarios import (
 )
 from agentic_qa.automation.logins import needs_login
 from agentic_qa.config import Settings
-from agentic_qa.engine.config import EngineConfig, TargetUser
+from agentic_qa.engine.config import EngineConfig, ExploreLimits, TargetUser
 from agentic_qa.prompts.registry import get_prompt
 from tests.agents.test_automation import PLAN
 from tests.fakes import (
@@ -450,3 +450,58 @@ async def test_a_second_answer_that_is_no_better_keeps_the_first_with_a_warning(
     assert found.test_case is not None and found.error == ""  # the run goes on
     assert found.test_case.steps == tuple(SHORT["steps"])
     assert found.test_case.left_out == ('"Login" was used before "Products"',)
+
+
+def hosted(settings: EngineConfig) -> EngineConfig:
+    return settings.model_copy(
+        update={
+            "llm_provider": "anthropic",
+            "anthropic_api_key": SecretStr("k"),
+            "explore_subgraph": True,
+        }
+    )
+
+
+def test_a_hosted_model_explores_with_lower_limits(sandbox_settings: Settings) -> None:
+    assert sandbox_settings.explore_limits == (80, 60, 80)
+    assert hosted(sandbox_settings).explore_limits == (40, 3, 10)
+    fewer = sandbox_settings.model_copy(update={"max_scenario_model_calls": 5})
+    assert hosted(fewer).explore_limits == (5, 3, 5)
+
+
+async def test_exploring_again_has_its_own_call_limit(sandbox_settings: Settings) -> None:
+    skips = structured_call("DraftedTestCase", SKIPS)
+    looks = [tool_turn("browser_snapshot", {}, f"s{i}") for i in range(30)]
+    model = fake_model(*turns(), skips, *looks)
+    found, _ = await run(model, hosted(sandbox_settings))
+    assert len(model.calls) == 3 + 2 * 10  # twice without progress, ten calls each
+    assert found.test_case is None and len(found.coverage_problems) == 1
+
+
+async def test_the_last_time_it_may_explore_again_says_what_is_missing(
+    sandbox_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentic_qa.engine.config.HOSTED_EXPLORE_LIMITS", ExploreLimits(40, 1, 10))
+    skips = [structured_call("DraftedTestCase", SKIPS) for _ in range(2)]
+    model = fake_model(*turns(), *skips)
+    found, _ = await run(model, hosted(sandbox_settings))
+    assert len(model.calls) == 4
+    assert found.test_case is None and "Step 3" in found.coverage_problems[0]
+
+
+@pytest.mark.parametrize("paid", [True, False])
+async def test_a_hosted_model_is_told_before_its_calls_run_out(
+    sandbox_settings: Settings, paid: bool
+) -> None:
+    settings = sandbox_settings.model_copy(update={"max_scenario_model_calls": 8})
+    looks = [tool_turn("browser_snapshot", {}, f"s{i}") for i in range(5)]
+    model = fake_model(*turns(), *looks, DONE)
+    found, _ = await run(model, hosted(settings) if paid else settings)
+
+    last = [str(m[-1].content) for m in model.calls]
+    assert len(last) == 8 and found.test_case is not None and not found.test_case.not_reached
+    assert ["calls left" in t for t in last] == [False] * 6 + [paid, False]
+    assert ("This is your last model call" in last[7]) is paid
+    if paid:
+        assert "You have 2 model calls left" in last[6]
+        assert "calls left" not in str(model.calls[7][:-1])  # not kept in the conversation

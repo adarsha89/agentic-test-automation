@@ -85,11 +85,20 @@ MAX_REPAIRS = 3  # times a tool call that was not valid JSON is asked for again
 REPEATED = "token repeat limit reached"  # Ollama stopped a model that repeated itself
 MAX_ANSWER_ATTEMPTS = 2  # structured calls when exploring ended without a test case
 MAX_COVERAGE_STALLS = 2  # unresolved evidence twice: fail closed instead of looping forever
-MAX_COVERAGE_ROUNDS = 60  # at most one re-exploration for each possible drafted step
 MUST_CALL_A_TOOL = (
     "You replied without calling a tool, which would end your work. Call a tool now: continue "
     "with the first step of the test scenario you have not walked through yet, or, if you have "
     "walked through all of it, call DraftedTestCase with the test case."
+)
+FEW_CALLS_LEFT = (
+    "You have {left} model calls left, this one included, and then exploring stops. If you have "
+    "seen every expected result of the scenario, call DraftedTestCase now with the whole test "
+    "case. If not, do only what is missing, then call DraftedTestCase. Do not check anything "
+    "twice and do not start over."
+)
+LAST_CALL = (
+    "This is your last model call. Call DraftedTestCase now, with every step you did in the "
+    "browser and every expected result you saw."
 )
 EXPLORED_IN_PART = (
     "Exploring was stopped before the end of the scenario{where}. Using only the pages and "
@@ -517,6 +526,24 @@ class RequireToolCallMiddleware(AgentMiddleware[Any, Any, Any]):
         return response
 
 
+class FewCallsLeftMiddleware(AgentMiddleware[Any, Any, Any]):
+    """Tell the model before its calls run out, in the last quarter of them: it still knows all it
+    saw. The test case written after the limit called results "not reached" that it had seen
+    (SHOP-14, 2026-12-28). Only in the request: the conversation is kept without it."""
+
+    def __init__(self, max_calls: int) -> None:
+        super().__init__()
+        self.max_calls = max_calls
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        # counted by ModelCallLimitMiddleware
+        left = self.max_calls - request.state.get("run_model_call_count", 0)
+        if left > max(1, self.max_calls // 4):
+            return await handler(request)
+        note = LAST_CALL if left <= 1 else FEW_CALLS_LEFT.format(left=left)
+        return await handler(request.override(messages=[*request.messages, HumanMessage(note)]))
+
+
 class SummaryState(AgentState[Any]):
     context: NotRequired[dict[str, Any]]  # {"running_summary": RunningSummary}
     summarized_messages: NotRequired[list[AnyMessage]]  # what the model sees
@@ -715,24 +742,36 @@ def build_scenario_graph(
         """
         return pages.latest(page_url) or f"No snapshot of {page_url}: open the page first."
 
+    limits = settings.explore_limits
     middleware: list[AgentMiddleware[Any, Any, Any]] = [
-        ModelCallLimitMiddleware(run_limit=settings.max_scenario_model_calls, exit_behavior="end"),
         login,  # outside pages: what it adds is for the model only
         pages,
-        SummarizationMiddleware(make_summarizer(model, settings)),
+        *(  # a small context only; Claude also refuses a system message after the first ones
+            [SummarizationMiddleware(make_summarizer(model, settings))]
+            if settings.uses_ollama("automation")
+            else []
+        ),
         # inside Summarization: their messages go after the summarized ones
         RequireToolCallMiddleware(MUST_CALL_A_TOOL),
         ToolCallRepairMiddleware(),
         OneToolCallPerTurn(),  # so the model-call limit also limits the browser calls
     ]
-    agent = create_agent(
-        model,
-        [*tools, search_app_facts, get_page_snapshot],
-        system_prompt=prompt.text,
-        response_format=ToolStrategy(DraftedTestCase),  # a bad answer is sent back to the model
-        middleware=middleware,
-        checkpointer=False,  # as for the graph below: it would inherit the run's own
-    )
+
+    def explorer(max_calls: int) -> CompiledStateGraph[Any, Any, Any, Any]:
+        limit = ModelCallLimitMiddleware[Any, Any](run_limit=max_calls, exit_behavior="end")
+        hosted = not settings.uses_ollama("automation")
+        few_left = [FewCallsLeftMiddleware(max_calls)] if hosted else []
+        return create_agent(
+            model,
+            [*tools, search_app_facts, get_page_snapshot],
+            system_prompt=prompt.text,
+            response_format=ToolStrategy(DraftedTestCase),  # a bad answer is sent back
+            middleware=[limit, *few_left, *middleware],
+            checkpointer=False,  # as for the graph below: it would inherit the run's own
+        )
+
+    agent = explorer(limits.model_calls)
+    again_at_a_step = explorer(limits.coverage_model_calls)
     writers = {  # the second of each is for asking again
         schema: [
             for_structured_output(m).with_structured_output(schema, include_raw=True)
@@ -789,7 +828,8 @@ def build_scenario_graph(
         stalls = 0
         last_gap: tuple[int, str, str] | None = None
         obligations: dict[tuple[str, str], CoverageGap] = {}
-        for _ in range(MAX_COVERAGE_ROUNDS):
+        remaining: list[CoverageGap] = []
+        for _ in range(limits.coverage_rounds):
             calls = collect(history)[1]
             found = step_coverage_gaps(
                 case.steps,
@@ -814,7 +854,7 @@ def build_scenario_graph(
             }
             updated: dict[str, Any] = {}
             try:
-                async for value in agent.astream(
+                async for value in again_at_a_step.astream(
                     cast(
                         Any,
                         {
@@ -881,14 +921,7 @@ def build_scenario_graph(
             if stalls >= MAX_COVERAGE_STALLS:
                 return None, history, [gap.describe() for gap in remaining], []
 
-        gaps = step_coverage_gaps(
-            case.steps,
-            pages.snapshots,
-            collect(history)[1],
-            pages.verified_locators,
-            start_url=first_url,
-        )
-        return None, history, [gap.describe() for gap in gaps if not gap.check], []
+        return None, history, [gap.describe() for gap in remaining], []
 
     async def with_left_out(
         request: str, messages: Sequence[BaseMessage], case: DraftedTestCase

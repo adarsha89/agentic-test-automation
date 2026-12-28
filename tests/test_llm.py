@@ -1,5 +1,5 @@
 import pytest
-from ai_qe_core.models import ModelConfig
+from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
 
@@ -62,17 +62,13 @@ def test_each_agent_gets_its_own_model(monkeypatch: pytest.MonkeyPatch) -> None:
         assert isinstance(model, ChatOllama) and model.model == "llama3.1:8b"
 
 
-def test_the_long_timeout_is_ollama_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    # ollama-fixes 1.2: a hosted model keeps the client's default timeout
+def test_a_hosted_model_has_its_own_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 60 s was too short for the repository's files (SHOP-14, 2026-12-28)
     monkeypatch.setenv("APP_LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("APP_CHAT_MODEL", "claude-sonnet-5-5")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
-    hosted = chat_config(Settings())
-    assert (
-        hosted.timeout_s
-        == ModelConfig(model="m", provider="anthropic", api_key="k").timeout_s
-        != 120.0
-    )
+    model = get_chat_model(Settings())
+    assert isinstance(model, ChatAnthropic) and model.default_request_timeout == 300.0
 
 
 # ---- usage_from (Step 3) ----------------------------------------------------------------

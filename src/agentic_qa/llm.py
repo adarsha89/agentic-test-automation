@@ -1,16 +1,20 @@
 """EngineConfig → ai-qe-core ModelConfig → chat model. Nothing calls the model until Step 3."""
 
-import dataclasses
-
 from ai_qe_core.models import ModelConfig, make_chat_model
+from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 
 from agentic_qa.config import get_settings
 from agentic_qa.engine.config import EngineConfig
 from agentic_qa.llm_cli import ClaudeCLIChatModel, cli_model
 from agentic_qa.state import ModelUsage
+
+# The client's default of 60 s was too short for the repository's files in one answer: three tries
+# timed out and the run failed (SHOP-14, 2026-12-28)
+HOSTED_TIMEOUT_S = 300.0
 
 
 def chat_config(settings: EngineConfig, agent: str = "automation") -> ModelConfig:
@@ -21,16 +25,15 @@ def chat_config(settings: EngineConfig, agent: str = "automation") -> ModelConfi
         provider
     )
     ollama = provider == "ollama"
-    # Ollama only (ollama-fixes 1.2): a slow local call gets APP_REQUEST_TIMEOUT_S; hosted
-    # models keep the client's default.
-    config = ModelConfig(
+    # Ollama (ollama-fixes 1.2): a slow local call gets APP_REQUEST_TIMEOUT_S
+    return ModelConfig(
         model=model,
         provider=provider,
         base_url=(settings.ollama_base_url or None) if ollama else None,
         api_key=secret.get_secret_value() if secret else None,  # the only unwrap
         temperature=settings.temperature,
+        timeout_s=settings.request_timeout_s if ollama else HOSTED_TIMEOUT_S,
     )
-    return dataclasses.replace(config, timeout_s=settings.request_timeout_s) if ollama else config
 
 
 def get_chat_model(
@@ -77,6 +80,8 @@ RETRY_TEMPERATURE = 0.4  # at temperature 0 the same request gives the same bad 
 
 def warmer(model: BaseChatModel) -> BaseChatModel:
     """For asking again. Ollama models only: current Claude models reject a temperature."""
+    if isinstance(model, (ChatAnthropic, ChatOpenAI)):
+        return model
     return model.model_copy(update={"temperature": RETRY_TEMPERATURE})
 
 

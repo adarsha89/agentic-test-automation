@@ -461,7 +461,7 @@ def _real_nodes(
                 retriever=retriever,
                 ollama=config.uses_ollama(WRITE_AGENT),
             )
-        if config.uses_explore_subgraph:  # one worker per test case, then one merged suite
+        if config.writes_per_test_case:  # one worker per test case, then one merged suite
             wired["automation"] = make_write_scenarios_node(
                 wired["automation"], settings=config, gate=deps.gate
             )

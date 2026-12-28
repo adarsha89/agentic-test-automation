@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, Self
+from typing import Literal, NamedTuple, Self
 from urllib.parse import urlsplit
 
 from ai_qe_core.models import Provider
@@ -74,6 +74,20 @@ def origin(url: str) -> str:
     return f"{parts.scheme}://{host}{port}"
 
 
+class ExploreLimits(NamedTuple):
+    """Of the exploration subgraph, per scenario."""
+
+    model_calls: int  # of the first exploration
+    coverage_rounds: int  # times it may explore again at a step nothing proves
+    coverage_model_calls: int  # of each of those
+
+
+MAX_COVERAGE_ROUNDS = 60  # Ollama: at most one for each possible drafted step
+# A hosted model is paid per token. Five SHOP-15 runs took 18 browser actions per scenario, 27 at
+# most for one that passed, exploring again included (gpt-oss:20b, 2026-12-27)
+HOSTED_EXPLORE_LIMITS = ExploreLimits(40, 3, 10)
+
+
 class EngineConfig(BaseModel):
     """Everything one run needs to know. The engine reads nothing else: no environment
     variable, no `.env`. `agentic_qa.config.Settings` fills it for the terminal; the server
@@ -107,7 +121,7 @@ class EngineConfig(BaseModel):
     # The same for the test plan and the change plan (D124); None = as ollama_num_predict
     ollama_plan_num_predict: int | None = Field(default=None, ge=256, le=32_768)
     temperature: float = Field(default=0.0, ge=0.0, le=1.0)
-    # Ollama only (hosted models keep the client default, 60 s). 120 s: a local
+    # Ollama only (hosted models: llm.HOSTED_TIMEOUT_S). 120 s: a local
     # qwen2.5:14b-instruct Requirement Agent call took 32-45 s (2026-12-08)
     request_timeout_s: float = Field(default=120.0, gt=0)
     openai_api_key: SecretStr | None = None
@@ -152,8 +166,8 @@ class EngineConfig(BaseModel):
     # Automation Agent (Step 6, D26)
     max_explore_calls: int = Field(default=25, ge=5, le=60)  # browser tool calls per run
     max_explore_model_calls: int = Field(default=20, ge=3, le=30)  # 12 cut off checks (D101)
-    # true = explore with the subgraph (agents/orchestrator_worker.py) when the Automation
-    # Agent's model is Ollama. The server sets it when SERVER_LLM_PROVIDER=ollama.
+    # true = explore with the subgraph (agents/orchestrator_worker.py). The server sets it with
+    # Ollama, and with SERVER_EXPLORE_SUBGRAPH=true for the other models.
     explore_subgraph: bool = False
     # true = the writing subgraph's worker writes a flat Playwright test first and code makes the
     # page objects from it (agents/flat_writer.py). Off: page objects and test in one answer.
@@ -167,7 +181,8 @@ class EngineConfig(BaseModel):
     # out and named at "Review the tests" (D123). A plan with fewer needs all of its own.
     min_explored_test_cases: int = Field(default=1, ge=1)
     # The subgraph: model calls per scenario before the test case is written from what was seen
-    # (one browser call each at most). 40 ended SHOP-15 at the third of its error messages
+    # (one browser call each at most). 40 ended SHOP-15 at the third of its error messages.
+    # A hosted model gets less: explore_limits
     max_scenario_model_calls: int = Field(default=80, ge=3, le=150)
     # The subgraph's facts about the app, from earlier runs; None = it keeps none
     explore_memory_file: Path | None = None
@@ -395,15 +410,27 @@ class EngineConfig(BaseModel):
 
     @property
     def uses_explore_subgraph(self) -> bool:
-        return (
-            self.explore_subgraph
-            and self.uses_ollama("automation")
-            and not self.use_claude_cli_model
+        return self.explore_subgraph and not self.use_claude_cli_model
+
+    @property
+    def explore_limits(self) -> ExploreLimits:
+        calls = self.max_scenario_model_calls
+        if self.uses_ollama("automation"):
+            return ExploreLimits(calls, MAX_COVERAGE_ROUNDS, calls)
+        hosted = HOSTED_EXPLORE_LIMITS
+        return hosted._replace(
+            model_calls=min(calls, hosted.model_calls),
+            coverage_model_calls=min(calls, hosted.coverage_model_calls),
         )
 
     @property
+    def writes_per_test_case(self) -> bool:
+        """A small model writes better one test at a time; a hosted one writes them together."""
+        return self.uses_explore_subgraph and self.uses_ollama("automation")
+
+    @property
     def uses_flat_tests(self) -> bool:
-        return self.flat_tests and self.uses_explore_subgraph
+        return self.flat_tests and self.writes_per_test_case
 
     @field_validator("jira_url", "confluence_url")
     @classmethod
@@ -471,7 +498,7 @@ class EngineConfig(BaseModel):
     def _write_model_is_complete_and_used(self) -> Self:
         if (self.write_llm_provider is None) != (not self.write_chat_model):
             raise ValueError("set both APP_WRITE_LLM_PROVIDER and APP_WRITE_CHAT_MODEL, or neither")
-        if self.write_llm_provider is not None and not self.uses_explore_subgraph:
+        if self.write_llm_provider is not None and not self.writes_per_test_case:
             raise ValueError(
                 "APP_WRITE_LLM_PROVIDER is the writing subgraph's model, which is off: it needs "
                 "APP_EXPLORE_SUBGRAPH=true and APP_LLM_PROVIDER=ollama, without the claude CLI"
