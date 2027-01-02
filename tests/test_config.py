@@ -92,7 +92,8 @@ def test_env_values_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
         "http://10.0.0.5:8000",
     ],
 )
-def test_target_must_be_loopback(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+def test_a_throwaway_target_must_be_loopback(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setenv("APP_TARGET_THROWAWAY", "true")
     monkeypatch.setenv("APP_TARGET_BASE_URL", url)
     with pytest.raises(ValidationError, match="127.0.0.1"):
         Settings()
@@ -213,6 +214,17 @@ def test_knowledge_is_off_by_default_and_has_no_index() -> None:
     assert s.knowledge_sources_file is None
     assert s.knowledge_embedding_id == "ollama:nomic-embed-text"
     assert s.knowledge_access_levels == ("public", "internal")
+
+
+def test_the_app_map_must_exist(tmp_path: Path) -> None:
+    file = tmp_path / "app_map.md"
+    with pytest.raises(ValidationError, match="missing or empty"):
+        Settings(target_map_file=file)
+    file.write_text("\n")  # what a failed `app-knowledge map > file` leaves
+    with pytest.raises(ValidationError, match="missing or empty"):
+        Settings(target_map_file=file)
+    file.write_text("Page cart.html: /cart")
+    assert Settings(target_map_file=file).target_map_file == file.resolve()
 
 
 def test_a_relative_knowledge_dir_is_from_the_project_root(

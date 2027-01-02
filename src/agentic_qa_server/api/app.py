@@ -11,7 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from agentic_qa_server.api import github, orgs, runs, uploads, workspaces
+from agentic_qa_server.api import accounts, github, orgs, runs, uploads, workspaces
 from agentic_qa_server.api.auth import Services
 from agentic_qa_server.aws import Aws
 from agentic_qa_server.db.session import Database
@@ -77,7 +77,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             "model": f"{s.llm_provider}: {s.chat_model}",
         }
 
-    for module in (orgs, workspaces, uploads, runs, github):
+    for module in (accounts, orgs, workspaces, uploads, runs, github):
         app.include_router(module.router, prefix="/api")
     return app
 

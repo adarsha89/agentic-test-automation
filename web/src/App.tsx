@@ -1,8 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, Route, Routes, useNavigate, useOutletContext, useParams } from 'react-router';
-import { api } from './api';
+import { api, isOffline } from './api';
 import { signOut } from './auth';
+import { useLogo } from './logo';
+import { AccountsPage } from './pages/Accounts';
+import { HelpPage } from './pages/Help';
 import { KnowledgePage } from './pages/Knowledge';
 import { MembersPage } from './pages/Members';
 import { NewRunPage } from './pages/NewRun';
@@ -20,12 +23,23 @@ export const can = (role: Role, needed: Role) => RANK[role] >= RANK[needed];
 export function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('GET', '/me') });
   if (me.isPending) return <main aria-busy="true">Loading…</main>;
-  if (me.error) return <main><Problem error={me.error} /></main>;
+  if (me.error)
+    return (
+      <main>
+        {isOffline(me.error) ? (
+          <p role="status">You are signed in, but the app is offline right now. Please come back later.</p>
+        ) : (
+          <Problem error={me.error} />
+        )}
+        <button type="button" onClick={() => void signOut()}>Sign out</button>
+      </main>
+    );
   const first = me.data.orgs[0];
   return (
     <Routes>
-      <Route path="/" element={first ? <Navigate to={`/orgs/${first.id}`} replace /> : <NewOrg />} />
-      <Route path="/new-organisation" element={<NewOrg />} />
+      <Route path="/" element={first ? <Navigate to={`/orgs/${first.id}`} replace /> : <NewOrg me={me.data} />} />
+      <Route path="/new-organisation" element={<NewOrg me={me.data} />} />
+      {me.data.super_admin && <Route path="/accounts" element={<AccountsPage />} />}
       <Route path="/orgs/:org" element={<Shell me={me.data} />}>
         <Route index element={<RunsPage />} />
         <Route path="new" element={<NewRunPage />} />
@@ -33,13 +47,14 @@ export function App() {
         <Route path="knowledge" element={<KnowledgePage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="members" element={<MembersPage />} />
+        <Route path="help" element={<HelpPage />} />
       </Route>
       <Route path="*" element={<main>Page not found. <Link to="/">Go to your runs</Link></main>} />
     </Routes>
   );
 }
 
-function NewOrg() {
+function NewOrg({ me }: { me: Me }) {
   const [name, setName] = useState('');
   const queries = useQueryClient();
   const navigate = useNavigate();
@@ -63,6 +78,7 @@ function NewOrg() {
         <div className="row">
           <button className="main" disabled={create.isPending}>Create</button>
           <button type="button" onClick={() => void signOut()}>Sign out</button>
+          {me.super_admin && <Link to="/accounts">Accounts</Link>}
         </div>
       </form>
     </main>
@@ -94,12 +110,14 @@ function Shell({ me }: { me: Me }) {
     refetchInterval: 15_000,
     enabled: !!mine,
   });
+  const logo = useLogo(org, !!mine).data;
   if (!mine) return <main>This organisation does not exist, or you have no access. <Link to="/">Back</Link></main>;
   const count = waiting.data?.length ?? 0;
   return (
     <>
       <a className="skip" href="#content">Skip to content</a>
       <header className="top">
+        {logo && <img className="logo" src={logo} alt={mine.name} />}
         <strong>Agentic QA</strong>
         <nav aria-label="Main">
           <NavLink to={`/orgs/${org}`} end>Runs{count > 0 && ` (${count} waiting)`}</NavLink>
@@ -107,6 +125,8 @@ function Shell({ me }: { me: Me }) {
           <NavLink to={`/orgs/${org}/knowledge`}>Additional Knowledge</NavLink>
           <NavLink to={`/orgs/${org}/settings`}>Settings</NavLink>
           <NavLink to={`/orgs/${org}/members`}>Members</NavLink>
+          <NavLink to={`/orgs/${org}/help`}>Help</NavLink>
+          {me.super_admin && <NavLink to="/accounts">Accounts</NavLink>}
         </nav>
         {me.orgs.length > 1 && (
           <select aria-label="Organisation" style={{ width: 'auto' }} value={org} onChange={(e) => void navigate(`/orgs/${e.target.value}`)}>
@@ -127,6 +147,7 @@ function Shell({ me }: { me: Me }) {
         <button onClick={() => void signOut()}>Sign out</button>
       </header>
       <main id="content">
+        {me.runs_available === false && <p className="card" role="status">Test runs are switched off for now. You can already set up your application and invite colleagues.</p>}
         <Problem error={list.error ?? workspace.error} />
         {workspace.data ? (
           <Outlet key={id} context={{ org, role: mine.role, workspace: workspace.data, base } satisfies Place} />

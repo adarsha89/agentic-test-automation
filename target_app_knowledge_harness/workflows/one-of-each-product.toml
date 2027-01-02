@@ -1,0 +1,38 @@
+# The name carries the rule because the app map prints only names (app_map.py). There is no "Remove" step:
+# its redirect comes from a form field, which the workflow check can't follow.
+name = "Add a product (max quantity 1 per product: once it is in the cart, it can't be added again, only removed)"
+goal = "A customer puts one product in the cart; no page lets them choose a quantity or add it twice"
+
+[[steps]]
+name = "Open the cart to empty it first"
+page = "products.html"
+element = 'base.html:link "Cart {cart_count}"'
+next_page = "cart.html"
+needs = "logged in"
+expects = "the cart page"
+
+[[steps]]
+name = "Reset the cart (skip if the button isn't shown: the cart is already empty)"
+page = "cart.html"
+element = 'cart.html:button "Reset cart"'
+next_page = "cart.html"
+needs = "at least one product in the cart; the button isn't shown for an empty cart"
+writes = ["cart_items"]
+expects = "the cart is empty"
+
+[[steps]]
+name = "Go back to the products"
+page = "cart.html"
+element = 'cart.html:link "Continue shopping"'
+next_page = "products.html"
+needs = "logged in"
+expects = "the product list"
+
+[[steps]]
+name = "Add the product; its button then changes to Remove"
+page = "products.html"
+element = 'products.html:button "Add {name} to cart"'
+next_page = "products.html"
+needs = "logged in; the product isn't in the cart"
+writes = ["cart_items"]
+expects = "the product's button now removes it; there is no button to add another"

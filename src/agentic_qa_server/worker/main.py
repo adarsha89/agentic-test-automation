@@ -18,6 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from agentic_qa.state import STATE_TYPES
 from agentic_qa_server.aws import Aws
 from agentic_qa_server.db.session import Database
+from agentic_qa_server.isolation.fargate import keep_reaping
 from agentic_qa_server.settings import ServerSettings, get_settings
 from agentic_qa_server.worker.runs import RunWorker
 from agentic_qa_server.worker.store import Store
@@ -95,6 +96,7 @@ class Loop:
             loop.add_signal_handler(sig, self.stop.set)
         queues = [self.settings.runs_queue] * self.settings.worker_concurrency
         tasks = [asyncio.create_task(self.take(q)) for q in [*queues, self.settings.ingest_queue]]
+        tasks.append(asyncio.create_task(keep_reaping(self.settings)))
         await self.stop.wait()
         # a run can't be finished in the seconds a stop allows: its message and its last
         # checkpoint bring it back

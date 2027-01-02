@@ -83,9 +83,9 @@ PAGES = tuple(to_generated(PAGE_MODELS))
 
 GOOD_SC1 = """import { expect, test } from './fixtures';
 
-test('SC-1: valid login shows the Products page', async ({ page, loginPage, productsPage, demoPassword }) => {
+test('SC-1: valid login shows the Products page', async ({ page, loginPage, productsPage, credentials }) => {
   await loginPage.goto();
-  await loginPage.login('standard_user', demoPassword);
+  await loginPage.login(credentials.standard.username, credentials.standard.password);
   await expect(page).toHaveURL(/inventory/);
   await expect(productsPage.heading).toBeVisible();
 });
@@ -106,10 +106,10 @@ def _sc1(body: str, *, head: str = "import { expect, test } from './fixtures';\n
     return (
         f"{head}\n"
         "test('SC-1: valid login shows the Products page', "
-        "async ({ page, loginPage, demoPassword }) => {\n"
+        "async ({ page, loginPage, credentials }) => {\n"
         "  await loginPage.goto();\n"
         f"{body}"
-        "  await loginPage.password.fill(demoPassword);\n"
+        "  await loginPage.password.fill(credentials.standard.password);\n"
         "  await expect(loginPage.heading).toBeVisible();\n"
         "});\n"
     )
@@ -149,7 +149,7 @@ ESLINT_BAD: dict[str, tuple[str, str]] = {
     ),
     "wait-for-timeout": (_sc1("  await page.waitForTimeout(1000);\n"), "no-restricted-syntax"),
     "locator-in-spec": (
-        _sc1("  await page.getByLabel('Username').fill('standard_user');\n"),
+        _sc1("  await page.getByLabel('Username').fill(credentials.standard.username);\n"),
         "no-restricted-syntax",
     ),
     "new-page-object": (
@@ -157,7 +157,7 @@ ESLINT_BAD: dict[str, tuple[str, str]] = {
         "no-restricted-syntax",
     ),
     "raw-css-locator": (
-        _sc1("  await page.locator('#username').fill('standard_user');\n"),
+        _sc1("  await page.locator('#username').fill(credentials.standard.username);\n"),
         "playwright/no-raw-locators",
     ),
     "force-click": (
@@ -165,7 +165,7 @@ ESLINT_BAD: dict[str, tuple[str, str]] = {
         "playwright/no-force-option",
     ),
     "if-in-test": (
-        _sc1("  if (demoPassword) { await loginPage.username.fill('x'); }\n"),
+        _sc1("  if (credentials) { await loginPage.username.fill('x'); }\n"),
         "playwright/no-conditional-in-test",
     ),
     "unused-variable": (_sc1("  const unused = 1;\n"), "@typescript-eslint/no-unused-vars"),
@@ -178,9 +178,9 @@ ESLINT_BAD: dict[str, tuple[str, str]] = {
 
 TSC_BAD = """import { expect, test } from './fixtures';
 
-test('SC-1: valid login shows the Products page', async ({ page, loginPage }) => {
+test('SC-1: valid login shows the Products page', async ({ page, loginPage, credentials }) => {
   await loginPage.goto();
-  await loginPage.username.fill('standard_user');
+  await loginPage.username.fill(credentials.standard.username);
   await expect(page).toHaveURl(/login/);
 });
 """

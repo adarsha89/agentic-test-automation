@@ -10,7 +10,6 @@ from pytest_mock import MockerFixture
 
 from agentic_qa.automation.writer import run_dir, write_scripts
 from agentic_qa.config import PROJECT_ROOT, Settings
-from agentic_qa.engine.config import E2E_DEMO_PASSWORD
 from agentic_qa.execution.runner import (
     BIN,
     ApprovalMismatch,
@@ -114,7 +113,8 @@ def test_runs_this_folder_with_a_minimal_env(
     assert env["E2E_GENERATED_DIR"] == str(folder) and env["E2E_PORT"] == "8199"
     assert env["E2E_SHOPFLOW_BUGS"] == "tax_rounding"  # from settings, on purpose
     assert env["E2E_SHOPFLOW_UI_VARIANT"] == "v1"
-    assert env["E2E_DEMO_PASSWORD"] == E2E_DEMO_PASSWORD
+    assert env["E2E_DEMO_PASSWORD"] == "s3cret-demo"  # what ShopFlow is started with
+    assert json.loads(env["E2E_CREDENTIALS"])["locked"]["username"] == "locked_out_user"
     assert not {"OPENAI_API_KEY", "SHOPFLOW_BUGS"} & env.keys()  # nothing else from the shell
     assert out.exit_code == 1 and out.report is not None
     assert str(PROJECT_ROOT) not in out.stderr_tail

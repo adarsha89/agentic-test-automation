@@ -11,8 +11,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
+from agentic_qa.cost import cost_usd
 from agentic_qa_server.api.auth import Me, S, Services, Tester, Viewer, role_in
-from agentic_qa_server.api.common import audit, run_of, tokens_this_month, workspace_of
+from agentic_qa_server.api.common import audit, need_worker, run_of, tokens_this_month, workspace_of
 from agentic_qa_server.aws import prefix
 from agentic_qa_server.db.models import Org, Run, RunEvent, Upload, now
 from agentic_qa_server.schemas import Decision, NewRun, WorkspaceConfig
@@ -52,6 +53,7 @@ async def send_run(s: Services, org_id: uuid.UUID, run_id: uuid.UUID) -> None:
 
 @router.post("/workspaces/{workspace_id}/runs", status_code=201)
 async def start(workspace_id: uuid.UUID, body: NewRun, a: Tester, s: S) -> dict[str, Any]:
+    need_worker(s.settings)
     w = await workspace_of(a, workspace_id)
     config = WorkspaceConfig.model_validate(w.config)
     for connection in needed_connections(body, config):
@@ -175,8 +177,13 @@ async def run(run_id: uuid.UUID, a: Viewer, s: S) -> dict[str, Any]:
         "input_tokens": r.input_tokens,
         "output_tokens": r.output_tokens,
         "cost_usd": round(
-            r.input_tokens * s.settings.price_input_per_mtok / 1e6
-            + r.output_tokens * s.settings.price_output_per_mtok / 1e6,
+            cost_usd(
+                s.settings,
+                tokens_in=r.input_tokens,
+                tokens_out=r.output_tokens,
+                cache_read=r.cache_read_tokens,
+                cache_written=r.cache_write_tokens,
+            ),
             4,
         ),
         "can_answer": r.status == "waiting" and _may_answer(a.role, r.question or {}),
@@ -219,9 +226,11 @@ async def decide(run_id: uuid.UUID, body: Decision, a: Tester, s: S) -> None:
             "comment": body.comment,
         }
     elif body.request_changes:
-        if question not in ("approve_scripts", "review_failures"):
+        if question not in ("approve_change_plan", "approve_scripts", "review_failures"):
             raise HTTPException(
-                422, "changes can be requested only when reviewing the tests or a failed run"
+                422,
+                "changes can be requested only when reviewing the change plan, the tests or a "
+                "failed run",
             )
         if int(r.question.get("changes_left") or 0) <= 0:
             raise HTTPException(409, "no change requests left: decide without one")

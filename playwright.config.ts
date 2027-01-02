@@ -26,8 +26,8 @@ const ONE_RUN = path.join(GENERATED_DIR, path.sep).replace(/[.*+?^${}()|[\]\\]/g
 const GENERATED_SPECS = process.env.E2E_GENERATED_DIR
   ? new RegExp(`^${ONE_RUN}[^\\/\\\\]+\\.spec\\.ts$`)
   : '**/*.spec.ts';
-// E2E_BASE_URL: your own app (APP_TARGET_KIND=external). It must already run: nothing is
-// started for it. Unset: a fresh ShopFlow per run, as below.
+// E2E_BASE_URL: the app already runs: nothing is started for it. Unset
+// (APP_TARGET_THROWAWAY=true): a fresh ShopFlow per run, as below.
 const EXTERNAL_URL = process.env.E2E_BASE_URL;
 const BASE_URL = EXTERNAL_URL ?? `http://127.0.0.1:${PORT}`; // 127.0.0.1, never localhost
 const PROXY = process.env.E2E_PROXY_SERVER; // the only way out of an isolated runner

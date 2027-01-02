@@ -20,7 +20,7 @@ export const test = base.extend<Fixtures>({
   // Option fixture: tests ask for `demoPassword` instead of hard-coding it.
   demoPassword: [process.env.E2E_DEMO_PASSWORD ?? '', { option: true }],
 
-  // The test users of your own app by name: credentials.admin.username (APP_TARGET_USERS).
+  // The test users of the app by name: credentials.admin.username (APP_TARGET_USERS).
   credentials: [
     JSON.parse(
       process.env.E2E_CREDENTIALS ??
@@ -51,17 +51,15 @@ export const test = base.extend<Fixtures>({
 
   // Auto fixture: every test starts with an empty cart. ShopFlow keeps the cart of a user, and
   // all tests of a run share one ShopFlow: "Add ... to cart" is gone when an earlier test left
-  // the product there. Not for your own app (E2E_BASE_URL). Has its own session, not the page's.
+  // the product there. Not for an app that already runs (E2E_BASE_URL). Every test user, each
+  // in a session of its own, not the page's; for one who can't log in there is nothing to do.
   emptyCart: [
-    async ({ request }, use) => {
-      if (!process.env.E2E_BASE_URL) {
-        await request.post('/login', {
-          form: { username: 'standard_user', password: process.env.E2E_DEMO_PASSWORD ?? '' },
-        });
-        const cart = await (await request.get('/cart')).text();
-        for (const [, path] of cart.matchAll(/action="(\/cart\/[^"/]+\/remove)"/g)) {
-          await request.post(path, { form: { return_to: '/cart' } });
-        }
+    async ({ playwright, baseURL, credentials }, use) => {
+      for (const user of process.env.E2E_BASE_URL ? [] : Object.values(credentials)) {
+        const request = await playwright.request.newContext({ baseURL });
+        await request.post('/login', { form: user });
+        await request.post('/cart/reset');
+        await request.dispose();
       }
       await use();
     },

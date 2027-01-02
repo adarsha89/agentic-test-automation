@@ -21,6 +21,9 @@
   {% endfor %}
   </tbody>
 </table>
+<form method="post" action="/cart/reset">
+  <button type="submit">Reset cart</button>
+</form>
 <a href="/checkout" data-testid="checkout-link">Checkout</a>
 {% else %}
 <p data-testid="cart-empty">Your cart is empty.</p>

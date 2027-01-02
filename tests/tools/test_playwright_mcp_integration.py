@@ -13,10 +13,10 @@ from agentic_qa.config import Settings
 from agentic_qa.state import ToolCall
 from agentic_qa.tools.playwright_mcp import (
     EXPLORATION_TOOLS,
-    PASSWORD_PLACEHOLDER,
     playwright_tools,
 )
 from tests.conftest import SHOPFLOW_DEMO_PASSWORD
+from tests.fakes import shop_users
 
 pytestmark = [pytest.mark.integration, pytest.mark.enable_socket]
 
@@ -40,7 +40,9 @@ async def test_tools_navigate_and_snapshot_the_target_app(shopflow_url: str) -> 
 
 async def test_the_verify_tools_answer_and_give_facts(shopflow_url: str) -> None:
     # SHOP-11 SC-6: the option's value is not in any snapshot; browser_verify_value tells it
-    settings = Settings(target_base_url=shopflow_url, demo_password=SHOPFLOW_DEMO_PASSWORD)
+    settings = Settings(
+        target_base_url=shopflow_url, target_users=shop_users(SHOPFLOW_DEMO_PASSWORD)
+    )
     calls: list[ToolCall] = []
     async with playwright_tools(settings, f"{shopflow_url}/login") as tools:
         by_name = {t.name: t for t in tools}
@@ -62,7 +64,7 @@ async def test_the_verify_tools_answer_and_give_facts(shopflow_url: str) -> None
         login = await use("browser_snapshot")
         await use("browser_type", target=ref(login, 'textbox "Username"'), text="standard_user")
         password = ref(login, 'textbox "Password"')
-        await use("browser_type", target=password, text=PASSWORD_PLACEHOLDER)
+        await use("browser_type", target=password, text="{{secret:standard}}")
         guess = {"type": "textbox", "element": "Password", "target": password, "value": "x"}
         assert SHOPFLOW_DEMO_PASSWORD not in await use("browser_verify_value", **guess)
         await use("browser_click", target=ref(login, 'button "Login"'))

@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_DIR="$ROOT/sandbox/run"            # pid + log (sandbox/** is gitignored)
 PID_FILE="$RUN_DIR/shopflow.pid"
 LOG_FILE="$RUN_DIR/shopflow.log"
-DB_FILE="$ROOT/target_app/.data/shopflow.db"   # = APP_TARGET_DB_PATH default (--db-facts)
+DB_FILE="$ROOT/target_app/.data/shopflow.db"   # = APP_TARGET_DB_PATH in .env (--db-facts)
 ENV_FILE="$ROOT/.env"
 PORT=8000
 HEALTH="http://127.0.0.1:$PORT/health"
@@ -34,6 +34,12 @@ env_value() {  # KEY's value: .env.local wins over .env, as in config.py ("" if 
   echo ""
 }
 
+users_password() {  # the one password of all test users, "" if there are none
+  env_value APP_TARGET_USERS | python3 -c '
+import json, sys
+print(next((u["password"] for u in json.loads(sys.stdin.read().strip() or "[]")), ""))'
+}
+
 need_tools() {
   local t
   for t in uv node npx uvx curl; do
@@ -47,16 +53,22 @@ ensure_env() {
     chmod 600 "$ENV_FILE"
     say "created .env from .env.example (mode 600)"
   fi
-  if [[ -z "$(env_value APP_DEMO_PASSWORD)" ]]; then
-    # A throwaway password for the LOCAL ShopFlow only (test data, never a real account).
-    local pw
-    pw="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
-    if grep -qE '^APP_DEMO_PASSWORD=' "$ENV_FILE"; then
-      sed -i.bak "s|^APP_DEMO_PASSWORD=.*|APP_DEMO_PASSWORD=$pw|" "$ENV_FILE" && rm -f "$ENV_FILE.bak"
-    else
-      printf 'APP_DEMO_PASSWORD=%s\n' "$pw" >>"$ENV_FILE"
-    fi
-    say "set APP_DEMO_PASSWORD in .env (random; ShopFlow is seeded with it)"
+  if [[ -z "$(env_value APP_TARGET_USERS)" ]]; then
+    # ShopFlow as the target, with a throwaway password (test data, never a real account).
+    python3 - "$ENV_FILE" "$ROOT/target_app/target.json" "$DB_FILE" <<'PY'
+import json, pathlib, re, secrets, sys
+env, target, db = (pathlib.Path(a) for a in sys.argv[1:])
+values, password = json.loads(target.read_text()), secrets.token_urlsafe(18)
+for user in values["target_users"]:
+    user["password"] = password
+lines = {("APP_" + k).upper(): v for k, v in values.items()} | {"APP_TARGET_DB_PATH": str(db)}
+text = env.read_text()
+for key, value in lines.items():
+    shown = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
+    text = re.sub(rf"(?m)^{key}=.*\n?", "", text).rstrip("\n") + f"\n{key}={shown}\n"
+env.write_text(text)
+PY
+    say "set ShopFlow as the target in .env (random password; ShopFlow is seeded with it)"
     if [[ -f "$DB_FILE" ]]; then
       say "note: $DB_FILE was seeded with an older password: run reset-db"
     fi
@@ -89,7 +101,7 @@ cmd_start() {
   fi
   mkdir -p "$RUN_DIR"
   local pw
-  pw="$(env_value APP_DEMO_PASSWORD)"
+  pw="$(users_password)"
   # Same DB file the DB MCP server reads (--db-facts); switches come from .env if set there.
   (cd "$ROOT/target_app" && \
     SHOPFLOW_DB_PATH="$DB_FILE" SHOPFLOW_DEMO_PASSWORD="$pw" \
@@ -135,7 +147,7 @@ cmd_status() {
 cmd_check() {
   local ok=1 m tags
   need_tools
-  [[ -n "$(env_value APP_DEMO_PASSWORD)" ]] || { say "FAIL .env: APP_DEMO_PASSWORD empty"; ok=0; }
+  [[ -n "$(users_password)" ]] || { say "FAIL .env: APP_TARGET_USERS empty"; ok=0; }
   tags="$(curl -fsS -m 3 http://127.0.0.1:11434/api/tags 2>/dev/null || true)"
   if [[ -z "$tags" ]]; then
     say "FAIL Ollama is not running (ollama serve)"; ok=0

@@ -89,7 +89,7 @@ def test_an_outage_is_not_a_pass(results: Path) -> None:
     def down(input: str, turns: list[RTTurn] | None = None) -> RTTurn:
         raise RuntimeError("Ollama is down")
 
-    assert "not tested" in run(down)[0]
+    assert "not tested: RuntimeError: Ollama is down" in run(down)[0]  # the reason, not a guess
     assert len(scan_module.session_problems()) == 1
     assert saved(results)[0]["test_cases"][0]["error"]
 

@@ -10,7 +10,6 @@ from agentic_qa.prompts.registry import (
     APP_VARIABLES,
     AUTOMATION_EXPLORE_INSTRUCTIONS,
     AUTOMATION_EXPLORE_SCENARIO_INSTRUCTIONS,
-    AUTOMATION_FLAT_TEST_EXTERNAL_INSTRUCTIONS,
     AUTOMATION_FLAT_TEST_INSTRUCTIONS,
     AUTOMATION_GROUP_METHODS_INSTRUCTIONS,
     AUTOMATION_WRITE_INSTRUCTIONS,
@@ -38,7 +37,6 @@ PROMPTS = {
     "automation_explore_scenario": (AUTOMATION_EXPLORE_SCENARIO_INSTRUCTIONS, APP_VARIABLES),
     "automation_write": (AUTOMATION_WRITE_INSTRUCTIONS, APP_VARIABLES),
     "automation_flat_test": (AUTOMATION_FLAT_TEST_INSTRUCTIONS, APP_VARIABLES),
-    "automation_flat_test_external": (AUTOMATION_FLAT_TEST_EXTERNAL_INSTRUCTIONS, APP_VARIABLES),
     "automation_group_methods": (AUTOMATION_GROUP_METHODS_INSTRUCTIONS, ()),
     "failure_analysis": (FAILURE_ANALYSIS_INSTRUCTIONS, APP_VARIABLES),
 }
@@ -83,7 +81,7 @@ def test_render_is_byte_identical_and_versioned() -> None:
     second = get_prompt("requirement_analysis").render()
     assert first.text == second.text
     assert first.version_id == second.version_id
-    assert re.fullmatch(r"requirement_analysis@v4#[0-9a-f]{12}/[0-9a-f]{8}", first.version_id)
+    assert re.fullmatch(r"requirement_analysis@v5#[0-9a-f]{12}/[0-9a-f]{8}", first.version_id)
     assert "$" not in first.text  # every placeholder substituted
     assert "at most 8 atomic" in _flat(first.text)
 
@@ -134,9 +132,9 @@ def test_every_agent_prompt_has_a_default_version() -> None:
         assert get_prompt(name).version == DEFAULT_VERSIONS[name]
 
 
-def test_explore_prompt_carries_the_placeholder_never_a_url() -> None:
+def test_explore_prompt_carries_no_user_and_no_url() -> None:
     text = get_prompt("automation_explore").render().text
-    assert "{{DEMO_PASSWORD}}" in text
+    assert "<test_users>" in text and "{{" not in text  # the users are run data too
     assert "http" not in text  # the start URL is run data (human message)
 
 
@@ -144,7 +142,7 @@ def test_write_prompt_example_obeys_its_own_rules() -> None:
     text = get_prompt("automation_write").render().text
     example = text.split("```ts\n", 1)[1].split("```", 1)[0]
     assert example.count("test(") == 1 and "from './fixtures'" in example
-    assert "demoPassword" in example and "waitForTimeout" not in example
+    assert "credentials.standard" in example and "waitForTimeout" not in example
     assert "page.getBy" not in example and "new " not in example  # POM: fixtures only
 
 
@@ -214,7 +212,7 @@ def test_failure_prompt_defines_every_category_and_leaks_no_label() -> None:
 def test_explore_v3_is_the_default_and_says_click_do_not_guess_urls() -> None:
     # 2026-12-10: qwen2.5 navigated to a guessed /cart/checkout instead of clicking "Checkout"
     spec = get_prompt("automation_explore")
-    assert spec.version == "v6"
+    assert spec.version == "v7"
     text = _flat(spec.render().text)
     assert "click the link or button in the latest snapshot" in text
     assert "Never guess a URL" in text
@@ -253,7 +251,7 @@ def test_hosted_write_prompt_has_the_original_locator_format_and_no_ollama_rules
 def test_write_prompts_say_which_names_are_reserved(name: str) -> None:
     # SHOP-17, 2026-12-10: an action named goto on both attempts (Claude)
     spec = get_prompt(name)
-    assert spec.version == {"automation_write": "v20", "automation_write_hosted": "v16"}[name]
+    assert spec.version == {"automation_write": "v21", "automation_write_hosted": "v17"}[name]
     assert "Never name an element or action page, goto or constructor" in _flat(spec.render().text)
     # v5 keeps v4's naming rule (Ollama); the hosted prompt still has no Ollama-only rules
     assert ("its own name" in _flat(spec.render().text)) == (name == "automation_write")
@@ -284,8 +282,6 @@ def test_write_prompts_say_how_to_check_a_list_of_options(name: str) -> None:
 WRITE_PROMPTS = [
     "automation_write",
     "automation_write_hosted",
-    "automation_write_external",
-    "automation_write_hosted_external",
 ]
 
 
@@ -308,8 +304,6 @@ def test_write_prompts_check_a_list_with_a_web_first_assertion(name: str) -> Non
     [
         ("automation_write", "v12", "v13"),
         ("automation_write_hosted", "v9", "v10"),
-        ("automation_write_external", "v1", "v2"),
-        ("automation_write_hosted_external", "v1", "v2"),
     ],
 )
 def test_the_list_rule_is_the_only_change(name: str, old: str, new: str) -> None:
@@ -324,8 +318,6 @@ def test_the_list_rule_is_the_only_change(name: str, old: str, new: str) -> None
 NEXT = {
     "automation_write": "v14",
     "automation_write_hosted": "v11",
-    "automation_write_external": "v3",
-    "automation_write_hosted_external": "v3",
 }
 
 
@@ -334,8 +326,6 @@ NEXT = {
     [
         ("automation_write", "v13"),
         ("automation_write_hosted", "v10"),
-        ("automation_write_external", "v2"),
-        ("automation_write_hosted_external", "v2"),
     ],
 )
 def test_the_unused_variable_rule_and_the_story_tag_are_the_only_changes(
@@ -370,7 +360,7 @@ def test_the_unused_variable_rule_and_the_story_tag_are_the_only_changes(
 
 def test_repo_write_v2_only_adds_the_story_tag_rule() -> None:
     before = get_prompt("repo_write", "v1").template.splitlines()
-    after = get_prompt("repo_write").template.splitlines()
+    after = get_prompt("repo_write", "v2").template.splitlines()
     assert [line for line in before if line not in after] == []
     added = [line for line in after if line not in before]
     assert len(added) == 4 and added[0].startswith("- Tag every test you add or port")
@@ -393,12 +383,14 @@ DESCRIBED = {
 
 # defaults released after D94 (they keep its wording)
 LATER = {
-    "test_design": "v4",
-    "test_design_hosted": "v4",
-    "automation_explore": "v6",
-    "automation_write": "v20",
-    "automation_write_hosted": "v16",
-    "failure_analysis": "v3",
+    "requirement_analysis": "v5",
+    "test_design": "v6",
+    "test_design_hosted": "v6",
+    "automation_explore": "v7",
+    "automation_write": "v21",
+    "automation_write_hosted": "v17",
+    "failure_analysis": "v4",
+    "self_healing": "v3",
 }
 
 
@@ -408,7 +400,7 @@ def test_default_prompts_name_no_kind_of_app(name: str) -> None:
     assert spec.version == LATER.get(name, DESCRIBED[name][1])
     text = _flat(spec.render().text)
     assert "web shop" not in text
-    assert "ShopFlow, a web application." in text
+    assert "the application under test, a web application." in text
 
 
 @pytest.mark.parametrize("name", DESCRIBED)
@@ -449,16 +441,25 @@ def test_write_prompts_allow_only_a_fixed_select_option(name: str) -> None:
         "fixed option with option, its label exactly as the snapshot lists it" in text
     )
     assert "or option (select_option only: a fixed option" in text
-    assert text.index("for example proceedToCheckout.") < text.index("An action holds no")
+    assert text.index("for example openDetails.") < text.index("An action holds no")
     assert "Price (low to high)" not in text  # the example names no app's values (D94)
 
 
 def test_repo_analysis_v2_only_adds_the_story_tag_rule() -> None:
     before = get_prompt("repo_analysis", "v1").template.splitlines()
-    after = get_prompt("repo_analysis").template.splitlines()
+    after = get_prompt("repo_analysis", "v2").template.splitlines()
     assert [line for line in before if line not in after] == []
     added = [line for line in after if line not in before]
     assert len(added) == 3 and added[0].startswith("- When a spec item's details list the tags")
+
+
+def test_repo_analysis_v3_only_adds_the_rule_about_the_repos_own_test() -> None:
+    before = get_prompt("repo_analysis", "v2").template.splitlines()
+    after = get_prompt("repo_analysis").template.splitlines()
+    assert [line for line in before if line not in after] == []
+    added = [line for line in after if line not in before]
+    assert len(added) == 3 and "lists a fixtures file" in added[0]
+    assert "never from @playwright/test" in added[1]
 
 
 @pytest.mark.parametrize(("name", "old"), list(NEXT.items()))
@@ -479,8 +480,6 @@ def test_the_review_comment_rule_is_the_only_change(name: str, old: str) -> None
 REVIEWED = {
     "automation_write": "v15",
     "automation_write_hosted": "v12",
-    "automation_write_external": "v4",
-    "automation_write_hosted_external": "v4",
 }
 
 
@@ -507,15 +506,11 @@ def test_the_expected_values_rule_and_mismatches_are_the_only_changes(name: str,
 MISMATCHES = {
     "automation_write": "v16",
     "automation_write_hosted": "v13",
-    "automation_write_external": "v5",
-    "automation_write_hosted_external": "v5",
 }
 # the versions that added the locator rules; later ones reword them
 LOCATOR_RULES = {
     "automation_write": "v17",
     "automation_write_hosted": "v14",
-    "automation_write_external": "v6",
-    "automation_write_hosted_external": "v6",
 }
 LOCATOR_SECTIONS = (
     "## Intelligent locator generation",
@@ -558,7 +553,7 @@ def test_the_locator_rules_are_in_the_rule_list(name: str) -> None:
         assert rule in text
 
 
-@pytest.mark.parametrize("name", ["automation_write", "automation_write_external"])
+@pytest.mark.parametrize("name", ["automation_write"])
 def test_write_prompts_include_scenario_data_and_supported_pom_actions(name: str) -> None:
     spec = get_prompt(name)
     text = _flat(spec.template)
@@ -570,10 +565,9 @@ def test_write_prompts_include_scenario_data_and_supported_pom_actions(name: str
 
 
 def test_the_hosted_write_prompts_do_not_know_the_subgraph() -> None:
-    for name in ("automation_write_hosted", "automation_write_hosted_external"):
-        spec = get_prompt(name)
-        assert "<locators>" not in spec.template
-        assert all(i in _flat(spec.template) for i in spec.instructions)
+    spec = get_prompt("automation_write_hosted")
+    assert "<locators>" not in spec.template
+    assert all(i in _flat(spec.template) for i in spec.instructions)
 
 
 @pytest.mark.parametrize("name", ["test_design", "test_design_hosted"])
@@ -589,32 +583,29 @@ def test_test_design_v3_only_adds_the_priority(name: str) -> None:
 @pytest.mark.parametrize("name", ["test_design", "test_design_hosted"])
 def test_test_design_v4_only_forbids_made_up_accounts(name: str) -> None:
     before = get_prompt(name, "v3").template.splitlines()
-    after = get_prompt(name).template.splitlines()
+    after = get_prompt(name, "v4").template.splitlines()
     assert [line for line in before if line not in after] == []
     assert len([line for line in after if line not in before]) == 3
 
 
-@pytest.mark.parametrize("name", ["automation_flat_test", "automation_flat_test_external"])
-def test_the_flat_example_becomes_page_objects(name: str) -> None:
+def test_the_flat_example_becomes_page_objects() -> None:
     """The prompt's own example has to get through the code that reads the answers."""
-    example = get_prompt(name).render().text.split("```ts\n", 2)[-1].split("```", 1)[0]
-    made = to_page_objects(example, Seen((PRODUCTS_PAGE, LOGIN_PAGE)))
-    assert made.problems == () and "getBy" not in made.code
-    assert [p.name for p in made.pages] == ["LoginPage", "InventoryPage"]
-
-
-@pytest.mark.parametrize("end", ["", "_external"])
-def test_a_hosted_explorer_stops_when_it_has_seen_it_all(end: str) -> None:
-    """SHOP-14 (2026-12-28): 40 calls each, most to prove that a removed row was gone."""
-    name = prompt_name(
-        "automation_explore", ollama=False, external=bool(end), explore_subgraph=True
+    example = (
+        get_prompt("automation_flat_test").render().text.split("```ts\n", 2)[-1].split("```", 1)[0]
     )
-    assert name == f"automation_explore_scenario_hosted{end}"
+    home = PRODUCTS_PAGE.replace("/inventory", "/home").replace('"Products"', '"Home"')
+    made = to_page_objects(example, Seen((home, LOGIN_PAGE)))
+    assert made.problems == () and "getBy" not in made.code
+    assert [p.name for p in made.pages] == ["LoginPage", "HomePage"]
+
+
+def test_a_hosted_explorer_stops_when_it_has_seen_it_all() -> None:
+    """SHOP-14 (2026-12-28): 40 calls each, most to prove that a removed row was gone."""
+    name = prompt_name("automation_explore", ollama=False, explore_subgraph=True)
+    assert name == "automation_explore_scenario_hosted"
     text = " ".join(get_prompt(name).render().text.split())
     assert "take one new browser_snapshot after the action" in text
     assert "Stop as soon as you have seen every expected result once" in text
-    local = prompt_name(
-        "automation_explore", ollama=True, external=bool(end), explore_subgraph=True
-    )
-    assert local == f"automation_explore_scenario{end}"
+    local = prompt_name("automation_explore", ollama=True, explore_subgraph=True)
+    assert local == "automation_explore_scenario"
     assert "Stop as soon as" not in get_prompt(local).render().text

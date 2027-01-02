@@ -88,6 +88,10 @@ class Proxy:
     def __init__(self, policy: Policy) -> None:
         self.policy = policy
 
+    def policy_of(self, client: str) -> Policy:
+        """The rules for the caller with this IP address. Raises Refused."""
+        return self.policy
+
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream: asyncio.StreamWriter | None = None
         try:
@@ -103,7 +107,8 @@ class Proxy:
                 if parts.scheme != "http" or not parts.hostname:
                     raise Refused("only http:// and CONNECT requests")
                 host, number = parts.hostname, parts.port or 80
-            ip = await self.policy.address(host, number)
+            client = str(writer.get_extra_info("peername")[0])
+            ip = await self.policy_of(client).address(host, number)
             connecting = asyncio.open_connection(ip, number)
             up_reader, up_writer = await asyncio.wait_for(connecting, 15)
             upstream = up_writer

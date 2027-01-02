@@ -1,0 +1,23 @@
+name: app-knowledge
+
+services:
+  neo4j:
+    image: neo4j:5.26.35-community
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7474:7474"   # browser
+      - "127.0.0.1:7687:7687"   # bolt, used by the harness
+    environment:
+      NEO4J_AUTH: neo4j/${HARNESS_NEO4J_PASSWORD:?set it in .env, at least 8 characters}
+      NEO4J_server_memory_heap_max__size: 1g
+      NEO4J_dbms_security_allow__csv__import__from__file__urls: "false"
+      NEO4J_dbms_usage__report_enabled: "false"
+    volumes:
+      - neo4j:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  neo4j:

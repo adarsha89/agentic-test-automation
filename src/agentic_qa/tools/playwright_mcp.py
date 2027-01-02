@@ -13,7 +13,7 @@ Security layers (each one alone is not enough):
 3. `OriginGuard`, an MCP tool-call interceptor: rejects calls to tools outside the allow-list
    and navigation outside the target origin, and returns the browser to the target app when
    any action (a click, a redirect) ends on another origin.
-4. `SecretFiller` (Step 6, D24): the model types {{DEMO_PASSWORD}}; the browser gets the
+4. `SecretFiller` (Step 6, D24): the model types {{secret:admin}}; the browser gets the
    real value; no result ever shows it to the model.
 5. `KnownPagesOnly`: browser_navigate only to a page the run knows (the start URL, a path the
    test plan names, a page or link seen in a result). Not security: it stops a model from
@@ -40,7 +40,7 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import SecretStr
 
 from agentic_qa.config import get_settings
-from agentic_qa.engine.config import DEMO_PLACEHOLDER, PROJECT_ROOT, EngineConfig
+from agentic_qa.engine.config import PROJECT_ROOT, EngineConfig
 
 PLAYWRIGHT_MCP_VERSION = "0.0.86"  # == package.json devDependencies (tests/tools checks it)
 SERVER_NAME = "playwright"
@@ -285,7 +285,7 @@ class OneAtATime:
             return await handler(request)
 
 
-PASSWORD_PLACEHOLDER = DEMO_PLACEHOLDER
+PLACEHOLDER_START = "{{secret:"  # TargetUser.placeholder
 TYPING_TOOLS = frozenset({"browser_type", "browser_fill_form"})
 
 
@@ -323,10 +323,8 @@ class SecretFiller:
     convenience and not a security feature". This one is code you own and test.
     """
 
-    def __init__(self, secrets: SecretStr | Mapping[str, SecretStr]) -> None:
-        """One password (typed as {{DEMO_PASSWORD}}), or one per placeholder."""
-        if isinstance(secrets, SecretStr):
-            secrets = {PASSWORD_PLACEHOLDER: secrets}
+    def __init__(self, secrets: Mapping[str, SecretStr]) -> None:
+        """placeholder -> password (EngineConfig.typed_secrets)."""
         self._secrets = dict(secrets)
 
     async def __call__(self, request: MCPToolCallRequest, handler: Handler) -> MCPToolCallResult:

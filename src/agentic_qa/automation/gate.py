@@ -26,7 +26,7 @@ from typing import Any, Literal, cast, get_args
 from agentic_qa.automation.tags import has_tag, tag_example
 from agentic_qa.engine.config import PROJECT_ROOT, EngineConfig
 from agentic_qa.state import GeneratedScript
-from agentic_qa.tools.playwright_mcp import PASSWORD_PLACEHOLDER
+from agentic_qa.tools.playwright_mcp import PLACEHOLDER_START
 
 BIN = PROJECT_ROOT / "node_modules" / ".bin"  # the pinned local tools, never `npx <pkg>`
 MAX_ERROR_CHARS = 4000
@@ -118,7 +118,7 @@ ALLOWED_MODULE = "./fixtures"
 
 
 def script_problems(
-    script: GeneratedScript, secret: str | Sequence[str], fixture: str = "demoPassword"
+    script: GeneratedScript, secret: str | Sequence[str], fixture: str = "credentials"
 ) -> list[str]:
     """Checks that need no Node toolchain. ESLint does the real AST checks."""
     return [f"{script.path}: {p}" for p in _script_problems(script, secret, fixture)]
@@ -144,7 +144,7 @@ def _script_problems(
         if module != ALLOWED_MODULE:
             problems.append(
                 f"imports '{module}'; import only test and expect from './fixtures' "
-                "(page objects, demoPassword and credentials are fixtures; no other file exists "
+                "(page objects and credentials are fixtures; no other file exists "
                 "for this test)"
             )
     fixture_import = re.search(
@@ -172,7 +172,7 @@ def _script_problems(
         problems.append("get page objects from fixtures; do not construct them in the spec")
     if not re.search(r"\bawait\s+expect\s*\(", code):
         problems.append("assert the scenario's expected result with an awaited expect")
-    placeholder = PASSWORD_PLACEHOLDER in code or "{{secret:" in code
+    placeholder = PLACEHOLDER_START in code
     if placeholder or any(s and s in code for s in secrets):
         problems.append(f"never write a password: use the {fixture} fixture")
     return problems
@@ -397,11 +397,10 @@ def run_gate(
 ) -> GateResult:
     """All four stages on a folder the writer just wrote."""
     secrets = [s.get_secret_value() for s in settings.typed_secrets().values()]
-    fixture = "credentials" if settings.target_kind == "external" else "demoPassword"
     found = [
         GateProblem(file=s.path, message=p, rule="checks")
         for s in scripts
-        for p in _script_problems(s, secrets, fixture)
+        for p in _script_problems(s, secrets, "credentials")
     ]
     try:
         page_models = json.loads((folder / "pages.json").read_text(encoding="utf-8"))

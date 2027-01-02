@@ -113,7 +113,7 @@ def retrieve(
 
 
 def _about(c: KnowledgeChunk) -> str:
-    """'json, from shopflow_files, updated 2026-12-10': each part only when known."""
+    """'json, from app_files, updated 2026-12-10': each part only when known."""
     parts = [c.source_type]
     if c.source:
         parts.append(f"from {c.source}")

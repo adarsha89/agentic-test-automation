@@ -5,12 +5,16 @@ from agentic_qa.tools.mcp_servers import DB_TOOLS
 from tests.integrations.data import SCRIPTS
 from tests.integrations.fakes import FakeCaller
 
+USERS = {"standard": "standard_user", "locked": "locked_out_user"}
+
 
 def test_login_users_of_the_failed_tests_only() -> None:
-    assert usernames_in(SCRIPTS, ["SC-2"]) == ["locked_out_user"]
-    assert usernames_in(SCRIPTS, ["SC-1", "SC-2"]) == ["locked_out_user", "standard_user"]
-    assert usernames_in(SCRIPTS, []) == []
-    assert users_of("await loginPage.login(`x`, p)") == set()  # template literals: not data
+    assert usernames_in(SCRIPTS, ["SC-2"], USERS) == ["locked_out_user"]
+    assert usernames_in(SCRIPTS, ["SC-1", "SC-2"], USERS) == ["locked_out_user", "standard_user"]
+    assert usernames_in(SCRIPTS, [], USERS) == []
+    assert users_of("await loginPage.login(`x`, p)", USERS) == set()  # template literals: not data
+
+    assert users_of("credentials.ghost.username", USERS) == {"ghost"}  # nobody has it
 
 
 async def test_facts_come_from_the_db_tool() -> None:

@@ -9,8 +9,10 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import uuid
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +22,12 @@ from fastapi.testclient import TestClient
 from pydantic import HttpUrl, SecretStr
 
 from agentic_qa.config import PROJECT_ROOT, Settings
-from agentic_qa.engine.config import E2E_DEMO_PASSWORD, EngineConfig, TargetUser
+from agentic_qa.engine.config import EngineConfig, TargetUser
 from agentic_qa.state import GeneratedScript, RepoSuite, RepoTest
 from agentic_qa_server.isolation.launcher import LauncherSettings, create_app
 from agentic_qa_server.isolation.runner import IsolatedRunner, RunnerError
+from tests.fakes import shop_users
+from tests.server.docker_ecs import pretended_fargate
 
 pytestmark = [
     pytest.mark.integration,
@@ -53,8 +57,12 @@ class Bridge(httpx.BaseTransport):
         return httpx.Response(answer.status_code, content=answer.content)
 
 
-@pytest.fixture
-def runner() -> Iterator[IsolatedRunner]:
+@pytest.fixture(params=["launcher", "fargate"])
+def runner(request: pytest.FixtureRequest) -> Iterator[IsolatedRunner]:
+    if request.param == "fargate":  # as on AWS: isolation/fargate.py, serve.py, shared_egress.py
+        with pretended_fargate(private="helpdesk:8200") as made:
+            yield made
+        return
     settings = LauncherSettings(token=SecretStr("tok"), private_hosts="helpdesk:8200")
     with TestClient(create_app(settings)) as client:
         yield IsolatedRunner("http://launcher", "tok", uuid.uuid4().hex, Bridge(client))
@@ -65,7 +73,8 @@ def config(sandbox_settings: Settings) -> EngineConfig:
     return EngineConfig(
         llm_provider="ollama",
         chat_model="none",
-        demo_password=SecretStr(E2E_DEMO_PASSWORD),
+        target_throwaway=True,
+        target_users=shop_users("e2e-demo-password"),
         execution_timeout_s=60,
         sandbox_dir=sandbox_settings.sandbox_dir,
     )
@@ -73,7 +82,7 @@ def config(sandbox_settings: Settings) -> EngineConfig:
 
 def external(config: EngineConfig) -> EngineConfig:
     values = {
-        "target_kind": "external",
+        "target_throwaway": False,
         "target_base_url": HttpUrl("http://helpdesk:8200"),
         "target_start_path": "/signin",
     }
@@ -288,3 +297,32 @@ def test_a_customers_repository_runs_with_its_own_packages(
     out = runner.run_repo(folder, target, tests)
     assert out.report is not None, out.stderr_tail
     assert out.exit_code == 0, json.dumps(out.report)[:3000]
+
+
+def test_on_aws_one_job_cannot_use_the_way_out_of_another(config: EngineConfig) -> None:
+    """The proxy is shared there. It also runs a browser to explore with."""
+    with pretended_fargate(private="helpdesk:8200") as aws:
+        browser = aws._open(
+            ["http://helpdesk:8200"],
+            60,
+            lambda p: aws._archive("browser", None, external(config), p),
+        )
+        answer = None
+        for _ in range(60):
+            with suppress(httpx.HTTPError), aws._http(5) as client:
+                answer = client.get(browser["url"])
+                break
+            time.sleep(0.5)
+        assert answer is not None and answer.status_code == 400  # Playwright MCP: no session
+        body = f"""
+    const http = await import('node:http');
+    const ask = (host, port, path, method = 'GET') => new Promise((ok) => {{
+      const to = {{ host, port, path, method, timeout: 5000 }};
+      const r = http.request(to, (a) => ok(a.statusCode));
+      r.on('error', () => ok('error')); r.end();
+    }});
+    const got = {{ out: await ask('egress', 3128, 'http://helpdesk:8200/health') }};
+    {NOTE}"""
+        _, got, _ = run(aws, config, body)  # the demo app: this job may go nowhere
+        assert got == {"out": 403}
+        aws._close(browser["id"])

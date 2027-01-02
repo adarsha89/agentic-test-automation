@@ -393,7 +393,7 @@ async def test_a_made_up_password_is_repaired_before_the_review(
     sandbox_settings: Settings,
 ) -> None:
     """SHOP-15, 2026-12-24: 'secret_sauce' passed the gate, the login then failed."""
-    made_up = GOOD_SC1.replace("demoPassword)", "'secret_sauce')")
+    made_up = GOOD_SC1.replace("credentials.standard.password)", "'secret_sauce')")
     assert made_up != GOOD_SC1
     draft = {**DRAFT, "scripts": [{"scenario_id": "SC-1", "code": made_up}, DRAFT["scripts"][1]]}
     model = fake_model(*_explore_turns(), script_call(draft), repair_call(("SC-1", GOOD_SC1)))
@@ -404,13 +404,13 @@ async def test_a_made_up_password_is_repaired_before_the_review(
     ask = _text(model.calls[-1][-1])
     # SC-2 checks a refused login: its wrong password stays
     assert ask.startswith("These specs did not pass the checks: SC-1.")
-    assert "add demoPassword to the test's fixtures" in ask
+    assert "add credentials to the test's fixtures" in ask
     assert [s.code for s in update["scripts"]] == [GOOD_SC1, GOOD_SC2]
     assert update["events"][0].detail.endswith("repairs=1 gate=checks,repair,passed")
 
 
 def test_a_made_up_password_joins_the_problems_of_the_gate(sandbox_settings: Settings) -> None:
-    made_up = GOOD_SC1.replace("demoPassword)", "'secret_sauce')")
+    made_up = GOOD_SC1.replace("credentials.standard.password)", "'secret_sauce')")
     draft = OllamaAutomationDraft.model_validate(DRAFT).to_draft()
     scripts = to_scripts(PLAN, with_codes(draft, {"SC-1": made_up}))[0]
     pages = to_pages(draft, [LOGIN_PAGE])[0]
@@ -418,7 +418,7 @@ def test_a_made_up_password_joins_the_problems_of_the_gate(sandbox_settings: Set
     assert both.failing_specs() == frozenset({"sc-1.spec.ts", "sc-2.spec.ts"})
     assert both.stage == "eslint"
     # your own app without test users has no fixture to use instead
-    own = sandbox_settings.model_copy(update={"target_kind": "external", "target_users": ()})
+    own = sandbox_settings.model_copy(update={"target_users": ()})
     assert refuse_typed_passwords(PASSED, scripts, pages, PLAN, own) is PASSED
 
 
@@ -1416,6 +1416,22 @@ async def test_a_writer_out_of_turns_fails_the_attempt_and_retries(
     assert "gate=schema,passed" in update["events"][0].detail
     retry = _text(model.calls[-1][-1])
     assert retry.startswith("Your scripts did not pass the checks: " + NO_ANSWER)
+
+
+async def test_the_last_turn_is_kept_for_the_answer(sandbox_settings: Settings) -> None:
+    """Browser calls were left, turns were not: the writer was never told (SHOP-20, 2027-01-02)."""
+    settings = sandbox_settings.model_copy(
+        update={"max_write_model_calls": 3, "max_write_tool_calls": 12}
+    )
+    model = fake_model(*_explore_turns(), *_write_turns(script_call(DRAFT), snapshots=2))
+    browser = FakeBrowser()
+
+    update = await _node(model, settings, ScriptedGate(PASSED), browser, write_tools=True)(STATE)
+
+    assert "gate=passed" in update["events"][0].detail
+    assert [c[0] for c in browser.calls].count("browser_snapshot") == 2  # explore 1 + write 1
+    told = model.calls[-1][-1]
+    assert isinstance(told, ToolMessage) and told.content == BUDGET_SPENT
 
 
 async def test_an_invalid_draft_with_the_browser_is_a_schema_error_retried(

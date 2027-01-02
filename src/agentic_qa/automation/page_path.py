@@ -1,7 +1,7 @@
 """Do the steps of a drafted test case lead from page to page as the app does?
 
 A small model walks the right way through the app, then leaves a page change out of the steps it
-writes down (SHOP-15, 2026-12-24: 'Click the "Remove Baseball Cap" button', which is on /cart,
+writes down (SHOP-15, 2026-12-24: 'Click the "Remove <item>" button', which is on /cart,
 while the test was on /checkout). Pure code: it follows the steps through the pages and clicks
 exploring saw. Whatever it can't tell (a click exploring never did, an element it never saw)
 makes the page unknown, and nothing is reported until the page is known again.
@@ -180,8 +180,8 @@ def _next_to_kind(words: str, app: SeenApp) -> str | None:
 
 def _acted_name(step: str, app: SeenApp, *, add: bool) -> str | None:
     """The control an action names in other words than the page does, still one that was seen:
-    "Fill in the first name field", "Add the Baseball Cap to the cart" (the button is "Add
-    Baseball Cap to cart"). For add / remove every word of the control must be in the step."""
+    "Fill in the first name field", "Add the Item A to the list" (the button is "Add
+    Item A to list"). For add / remove every word of the control must be in the step."""
     if name := _next_to_kind(_QUOTED.split(step, maxsplit=1)[0], app):
         return name
     if not add:

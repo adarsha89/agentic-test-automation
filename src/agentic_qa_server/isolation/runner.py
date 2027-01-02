@@ -8,7 +8,7 @@ import hashlib
 import json
 import shutil
 import socket
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -66,16 +66,23 @@ class IsolatedRunner:
 
     @staticmethod
     def _origins(kind: Kind, config: EngineConfig) -> list[str]:
-        own = config.target_origins if config.target_kind == "external" else ()
+        own = () if config.target_throwaway else config.target_origins
         return [*own, *(NPM if kind in REPO_KINDS else ())]
 
-    def _archive(self, kind: Kind, folder: Path | None, config: EngineConfig, **job: Any) -> bytes:
+    def _archive(
+        self,
+        kind: Kind,
+        folder: Path | None,
+        config: EngineConfig,
+        proxy: str = PROXY,
+        **job: Any,
+    ) -> bytes:
         settings = config.model_dump(mode="json", include=set(JOB_SETTINGS))
         settings["target_users"] = [
             {"name": u.name, "username": u.username, "password": u.password.get_secret_value()}
             for u in config.target_users
         ]
-        settings["browser_proxy"] = PROXY if self._origins(kind, config) else None
+        settings["browser_proxy"] = proxy if self._origins(kind, config) else None
         inside = (
             folder.resolve().relative_to(SANDBOX_ROOT.resolve()).as_posix()
             if folder
@@ -94,30 +101,59 @@ class IsolatedRunner:
     def _params(self, timeout_s: int) -> dict[str, str | int]:
         return {"run": self.run_id, "timeout": timeout_s}
 
-    def _do(
-        self, kind: Kind, folder: Path, config: EngineConfig, timeout_s: int, **job: Any
-    ) -> dict[str, Any]:
-        if kind in REPO_KINDS:
-            timeout_s += INSTALL_S
-        headers = {"X-Allow": json.dumps(self._origins(kind, config))}
+    # ---- where jobs run: the launcher's containers here, ECS tasks in isolation/fargate.py ------
+
+    def _submit(self, origins: list[str], timeout_s: int, archive: Callable[[str], bytes]) -> bytes:
+        """One job, done: its result archive. archive: makes the job's, given the proxy's URL."""
         try:
             with self._client(timeout_s + 120) as client:
                 answer = client.post(
                     "/jobs",
                     params=self._params(timeout_s),
-                    headers=headers,
-                    content=self._archive(kind, folder, config, **job),
+                    headers={"X-Allow": json.dumps(origins)},
+                    content=archive(PROXY),
                 )
         except httpx.HTTPError as exc:
             raise RunnerError(f"the runner service did not answer ({type(exc).__name__})") from exc
         if answer.status_code != 200:
             raise RunnerError(_detail(answer))
+        return answer.content
+
+    def _open(
+        self, origins: list[str], timeout_s: int, archive: Callable[[str], bytes]
+    ) -> dict[str, str]:
+        """A browser that stays until _close(id): {"id", "url"}."""
+        with self._client(120) as client:
+            answer = client.post(
+                "/browsers",
+                params={**self._params(timeout_s), "caller": socket.gethostname()},
+                headers={"X-Allow": json.dumps(origins)},
+                content=archive(PROXY),
+            )
+        if answer.status_code != 200:
+            raise RunnerError(_detail(answer))
+        found: dict[str, str] = answer.json()
+        return found
+
+    def _close(self, browser: str) -> None:
+        self._delete(f"/browsers/{browser}")
+
+    def _do(
+        self, kind: Kind, folder: Path, config: EngineConfig, timeout_s: int, **job: Any
+    ) -> dict[str, Any]:
+        if kind in REPO_KINDS:
+            timeout_s += INSTALL_S
+        answer = self._submit(
+            self._origins(kind, config),
+            timeout_s,
+            lambda proxy: self._archive(kind, folder, config, proxy, **job),
+        )
         results = folder / "test-results"
         results.mkdir(parents=True, exist_ok=True)
         if kind == "run":  # never the report of an earlier run, if this one made none
             shutil.rmtree(results / HTML_REPORT, ignore_errors=True)
         try:
-            result = unpack(answer.content, RESULT, results, limit=MAX_OUT)
+            result = unpack(answer, RESULT, results, limit=MAX_OUT)
         except ProtocolError as exc:
             raise RunnerError(f"the runner's answer is not usable: {exc}") from exc
         if result.get("ok") is not True or not isinstance(result.get("value"), dict):
@@ -195,24 +231,12 @@ class IsolatedRunner:
     ) -> AsyncIterator[list[BaseTool]]:
         """Playwright MCP in a runner, one browser for the whole block, with the same guards as
         on a laptop. The address of the page is checked here AND by the job's proxy."""
-        limit = 1800
-        params = {**self._params(limit), "caller": socket.gethostname()}
-        headers = {"X-Allow": json.dumps(self._origins("browser", config))}
-
-        def start() -> dict[str, str]:
-            with self._client(120) as client:
-                answer = client.post(
-                    "/browsers",
-                    params=params,
-                    headers=headers,
-                    content=self._archive("browser", None, config),
-                )
-            if answer.status_code != 200:
-                raise RunnerError(_detail(answer))
-            found: dict[str, str] = answer.json()
-            return found
-
-        started = await asyncio.to_thread(start)
+        started = await asyncio.to_thread(
+            self._open,
+            self._origins("browser", config),
+            1800,
+            lambda proxy: self._archive("browser", None, config, proxy),
+        )
         try:
             await _ready(started["url"])
             interceptors: list[ToolCallInterceptor] = [
@@ -234,7 +258,7 @@ class IsolatedRunner:
                 )
                 yield select_tools(tools)
         finally:
-            await asyncio.to_thread(self._delete, f"/browsers/{started['id']}")
+            await asyncio.to_thread(self._close, started["id"])
 
     def _delete(self, path: str) -> None:
         try:

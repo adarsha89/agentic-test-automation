@@ -1,0 +1,19 @@
+name = "Reset the cart"
+goal = "A customer removes everything from the cart at once"
+
+[[steps]]
+name = "Open the cart"
+page = "products.html"
+element = 'base.html:link "Cart {cart_count}"'
+next_page = "cart.html"
+needs = "logged in"
+expects = "the products in the cart are listed"
+
+[[steps]]
+name = "Reset the cart"
+page = "cart.html"
+element = 'cart.html:button "Reset cart"'
+next_page = "cart.html"
+needs = "at least one product in the cart; the button isn't shown for an empty cart"
+writes = ["cart_items"]
+expects = "the cart is empty and the badge is gone; other users' carts and past orders stay"

@@ -47,7 +47,11 @@ from agentic_qa.automation_repo.apply import (
 from agentic_qa.automation_repo.checkout import CheckoutError, tracked_files
 from agentic_qa.automation_repo.chunking import analyze
 from agentic_qa.automation_repo.inventory import profile_text
-from agentic_qa.automation_repo.port_checks import port_problems
+from agentic_qa.automation_repo.port_checks import (
+    imports_playwright_test,
+    own_test_modules,
+    port_problems,
+)
 from agentic_qa.automation_repo.render import change_plan_block
 from agentic_qa.automation_repo.suite import (
     MAX_TESTS,
@@ -96,7 +100,7 @@ MAX_EXAMPLE_CHARS = 5000
 FILE_ATTEMPTS = 3  # per file, when the files are written one at a time
 SANDBOX_NOTE = (
     "The tests below passed against the app. They use this tool's own layout (a local "
-    "./fixtures with one fixture per page object, demoPassword, pages/*.page.ts). Port their "
+    "./fixtures with one fixture per page object, credentials, pages/*.page.ts). Port their "
     "flows, locators and assertions; do not copy that layout."
 )
 KNOWN_BUGS_NOTE = (
@@ -470,6 +474,16 @@ def repo_change_problems(
                 problems.append(f"{f.path}: remove .only")
             if len(_SKIP.findall(f.content)) > len(_SKIP.findall(old)):
                 problems.append(f"{f.path}: no new skipped or fixme tests")
+            # With Playwright's own `test` a spec silently skips what the repo's one does, such as
+            # its shared browser. A spec of the team that already does so is left alone.
+            if imports_playwright_test(f.content) and not imports_playwright_test(old):
+                texts = {d.path: d.content for d in draft.files}
+                if own := own_test_modules(root, known_files, texts):
+                    sources = ", ".join(f"'{_relative_import(f.path, m)}'" for m in own[:5])
+                    problems.append(
+                        f"{f.path}: import `test` and `expect` from the repo's own fixtures "
+                        f"({sources}), not from Playwright: the repo's `test` sets up the browser"
+                    )
             marked, wrong = mark_problems(old, f.content, bugs or {})
             unmarked = {i: k for i, k in unmarked.items() if i not in marked}
             problems += [f"{f.path}: {w}" for w in wrong]
@@ -491,7 +505,7 @@ def repo_change_problems(
             )
         if any(s and s in f.content for s in secrets):
             problems.append(
-                f"{f.path}: contains the demo password; take credentials from the repo's "
+                f"{f.path}: contains a test user's password; take credentials from the repo's "
                 "data / env files instead"
             )
     if unmarked:

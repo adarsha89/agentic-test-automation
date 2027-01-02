@@ -8,7 +8,9 @@ from ai_qe_core.prompts import PromptSpec, PromptVariable
 NOT_FOUND = "I could not find this in the connected sources."
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
-APP_NAME = PromptVariable("target_app_name", "Application the chat is about", default="ShopFlow")
+APP_NAME = PromptVariable(
+    "target_app_name", "Application the chat is about", default="the application"
+)
 
 ANSWER_INSTRUCTIONS = (
     "Use only facts stated in the evidence.",

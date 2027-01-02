@@ -94,10 +94,11 @@ def test_main_reads_the_job_file_and_the_password_from_the_environment(
         seen.append((job, password))
 
     monkeypatch.setattr(explore_server, "serve", serve)
-    monkeypatch.setenv("APP_DEMO_PASSWORD", "s3cret-demo")
+    monkeypatch.setenv("EXPLORE_PASSWORDS", '{"admin": "s3cret-demo"}')
     job_file = tmp_path / "job.json"
     job_file.write_text(
         '{"plan_text": "log in", "target_base_url": "http://127.0.0.1:8123",'
+        ' "usernames": {"admin": "ann"},'
         ' "browser_headed": true, "max_calls": 7}'
     )
     explore_server.main([str(job_file)])
@@ -105,7 +106,7 @@ def test_main_reads_the_job_file_and_the_password_from_the_environment(
     settings = job.settings(password)
     assert str(settings.target_base_url) == "http://127.0.0.1:8123/"
     assert settings.browser_headed and job.max_calls == 7
-    assert settings.demo_password.get_secret_value() == "s3cret-demo"
+    assert settings.target_users[0].password.get_secret_value() == "s3cret-demo"
 
 
 @pytest.mark.parametrize("argv", [[], ["a", "b"]])

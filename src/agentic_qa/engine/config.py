@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Literal, NamedTuple, Self
 from urllib.parse import urlsplit
 
-from ai_qe_core.models import Provider
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -18,6 +17,10 @@ from pydantic import (
 )
 
 from agentic_qa.state import DEFAULT_PLAN_SCENARIOS, MAX_PLAN_SCENARIOS
+
+# ai-qe-core builds the first three. Bedrock is built in llm.py: it signs in with an IAM role, so
+# it has no API key, and it needs the `server` extra (langchain-aws).
+Provider = Literal["ollama", "anthropic", "openai", "bedrock"]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]  # src/agentic_qa/engine/config.py → project
 SANDBOX_ROOT = PROJECT_ROOT / "sandbox"
@@ -39,12 +42,6 @@ MODEL_AGENTS = (
 WRITE_AGENT = "automation_write"
 
 
-TargetKind = Literal["shopflow", "external"]
-DEMO_PLACEHOLDER = "{{DEMO_PASSWORD}}"
-# Test data for a run's throwaway ShopFlow (same default as playwright.config.ts), no secret.
-E2E_DEMO_PASSWORD = "e2e-demo-password"  # noqa: S105
-
-
 class TargetUser(BaseModel):
     """A test user of the application under test. A model sees `name`, `username` and the
     placeholder; only code ever holds the password."""
@@ -54,6 +51,9 @@ class TargetUser(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")  # credentials.<name> in a spec
     username: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")
     password: SecretStr
+    # true: can log in and do what the first user can, so a scenario explored at the same time
+    # as others may get this one. Never for a locked user or one with another role.
+    parallel: bool = False
 
     @property
     def placeholder(self) -> str:
@@ -126,26 +126,31 @@ class EngineConfig(BaseModel):
     request_timeout_s: float = Field(default=120.0, gt=0)
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
+    # Bedrock only. Mumbai: the model ids "in.…" keep a prompt in India
+    bedrock_region: str = Field(default="ap-south-1", pattern=r"^[a-z]{2}(-[a-z]+)+-\d$")
 
     # Controlled environment
     # dev server the agents explore (Step 5); validators below keep it on loopback
     target_base_url: HttpUrl = HttpUrl("http://127.0.0.1:8000")
-    # D94: what kind of app the agents' prompts say it is ("a web shop" for ShopFlow). One
+    # D94: what kind of app the agents' prompts say it is ("a help desk"). One
     # short printable line: it goes into every system prompt (PromptVariable checks it too).
     target_app_description: str = Field(
         default="a web application", min_length=1, max_length=40, pattern=r"^[^\x00-\x1f\x7f]+$"
     )
     target_app_name: str = Field(
-        default="ShopFlow", min_length=1, max_length=40, pattern=r"^[^\x00-\x1f\x7f]+$"
+        default="the application under test",
+        min_length=1,
+        max_length=40,
+        pattern=r"^[^\x00-\x1f\x7f]+$",
     )
-    # shopflow: the demo app; every run starts its own copy. external: your own test URL: it
-    # must already run, nothing is started, and its data stays between runs.
-    target_kind: TargetKind = "shopflow"
+    # false: the app at target_base_url already runs, and its data stays between runs. true: only
+    # for exploring; tests run against a fresh copy that execution/throwaway.py starts and drops
+    target_throwaway: bool = False
     target_start_path: str = Field(default="/login", pattern=r"^/[^\s\x00-\x1f]*$", max_length=200)
-    # external only: other origins the pages may use (a login domain, a CDN)
+    # other origins the pages may use (a login domain, a CDN)
     target_allowed_origins: tuple[str, ...] = Field(default=(), max_length=20)
-    target_users: tuple[TargetUser, ...] = Field(default=(), max_length=10)  # external only
-    # external --repo-tests: variables the team's own config reads, e.g.
+    target_users: tuple[TargetUser, ...] = Field(default=(), max_length=20)
+    # --repo-tests: variables the team's own config reads, e.g.
     # {"LOGIN_USER": "{{user:admin}}", "LOGIN_PASSWORD": "{{secret:admin}}"}
     repo_test_env: dict[str, str] = Field(default={}, max_length=30)
     # The browser's only way out of an isolated runner (server mode); None = direct
@@ -159,9 +164,6 @@ class EngineConfig(BaseModel):
     # --repo-tests (D87): the team repo's tests run in a copy here, never in the clone
     repo_runs_dir: Path = SANDBOX_ROOT / "repo_runs"
     repo_project: str = Field(default="chromium", pattern=r"^[A-Za-z0-9_-]{1,40}$")
-    # The ShopFlow you explore was seeded with this password (SHOPFLOW_DEMO_PASSWORD there).
-    # The model never sees it: it types {{DEMO_PASSWORD}} and SecretFiller swaps it (D24).
-    demo_password: SecretStr = SecretStr("")
 
     # Automation Agent (Step 6, D26)
     max_explore_calls: int = Field(default=25, ge=5, le=60)  # browser tool calls per run
@@ -174,8 +176,8 @@ class EngineConfig(BaseModel):
     # Only with the subgraph: it writes from what exploring left in the run folder.
     flat_tests: bool = False
     # The subgraph: scenarios explored at the same time, each in its own browser. More than 1
-    # only when they can't disturb each other: they log in as the same test users, and
-    # ShopFlow keeps the cart per user.
+    # only when they can't disturb each other. Never more than there are parallel_users: each
+    # has a test user of its own (engine/user_locks.py), as an app may keep data per user.
     explore_workers: int = Field(default=1, ge=1, le=4)
     # The subgraph: test cases that must be explored for the run to go on. The others are left
     # out and named at "Review the tests" (D123). A plan with fewer needs all of its own.
@@ -197,16 +199,18 @@ class EngineConfig(BaseModel):
     # 2026-12-19: the writer checks doubtful locators in the live browser (the explore step's
     # tools and browser), per write attempt. 0 = no browser: one tool-free call, as before.
     max_write_tool_calls: int = Field(default=12, ge=0, le=40)
-    max_write_model_calls: int = Field(default=10, ge=2, le=30)  # turns, the answer included
+    # Turns, the answer included: more than the browser calls, one a turn. 10 ended a run on AWS
+    # before the writer was told to answer (SHOP-20, 2027-01-02)
+    max_write_model_calls: int = Field(default=16, ge=2, le=45)
     max_repair_rounds: int = Field(default=3, ge=0, le=5)
     min_gated_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
 
-    # Execution Agent (Step 7, D32). The run's ShopFlow switches are set HERE, never by your
-    # shell: Step 8 seeds bugs and Step 9 drifts the UI on purpose. ShopFlow rejects an
+    # Execution Agent (Step 7, D32). A throwaway app's switches are set HERE, never by your
+    # shell: Step 8 seeds bugs and Step 9 drifts the UI on purpose. The app rejects an
     # unknown bug name at start-up, and the run then fails with exit 7 (no results).
     execution_timeout_s: int = Field(default=600, ge=30, le=3600)
-    target_bugs: str = Field(default="", pattern=r"^([a-z_]+(,[a-z_]+)*)?$")  # E2E_SHOPFLOW_BUGS
-    target_ui_variant: Literal["v1", "v2"] = "v1"  # E2E_SHOPFLOW_UI_VARIANT
+    target_bugs: str = Field(default="", pattern=r"^([a-z_]+(,[a-z_]+)*)?$")
+    target_ui_variant: Literal["v1", "v2"] = "v1"
 
     # Failure Analysis Agent (Step 8, D35): one model call per failed test, at most this many
     # per run. Failures beyond the cap get no diagnosis: a human looks, nothing is healed.
@@ -235,8 +239,8 @@ class EngineConfig(BaseModel):
     # true (server): a story may only come from jira_project, checked in code
     jira_project_only: bool = False
     test_repo_dir: Path = SANDBOX_ROOT / "test-repo"  # D62: never this coaching repo
-    # D63: the DB the dev ShopFlow was seeded into (the one the Automation Agent explored)
-    target_db_path: Path = PROJECT_ROOT / "target_app" / ".data" / "shopflow.db"
+    # --db-facts (D63): the database file of the app the Automation Agent explored
+    target_db_path: Path | None = None
     atlassian_server: str = ""  # an installed mcp-atlassian; "" = the pin, through uvx
     mcp_timeout_s: float = Field(default=60.0, gt=0, le=600)
     # Story sources: Confluence pages (--confluence), read through the same pinned
@@ -255,7 +259,7 @@ class EngineConfig(BaseModel):
     knowledge_backend: Literal["none", "chroma"] = "none"
     knowledge_chroma_dir: Path | None = None
     knowledge_collection: str = Field(
-        default="shopflow", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,510}[a-zA-Z0-9]$"
+        default="app_knowledge", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,510}[a-zA-Z0-9]$"
     )
     knowledge_embedding_model: str = "nomic-embed-text"  # Ollama, at APP_OLLAMA_BASE_URL
     # Several Chroma indexes (local folders and/or Chroma servers), one entry each in a YAML
@@ -265,6 +269,13 @@ class EngineConfig(BaseModel):
     knowledge_access: str = Field(default="public,internal", pattern=r"^[a-z]+(,[a-z]+)*$")
     knowledge_top_k: int = Field(default=4, ge=1, le=10)  # chunks per query
     knowledge_max_chunks: int = Field(default=6, ge=1, le=20)  # per message, after merging
+
+    # A map of the app's pages, elements and journeys for the scenario explorer
+    # (explore_subgraph), written by `app-knowledge map` in target_app_knowledge_harness.
+    # None = off.
+    target_map_file: Path | None = None
+    # The same map as text, from a customer's own file (hosted app). It wins over the file.
+    target_map: str = ""
 
     # Automation repo analysis (off unless a URL is set AND the CLI gets --automation-repo):
     # the team's Playwright repo is cloned at a pinned commit, ingested into its OWN Chroma
@@ -305,17 +316,18 @@ class EngineConfig(BaseModel):
     # Cost per agent in the report: USD per million tokens. 0 = a local model (Ollama).
     price_input_per_mtok: float = Field(default=0.0, ge=0)
     price_output_per_mtok: float = Field(default=0.0, ge=0)
+    # Input a provider keeps between calls (Claude). None = the input's price
+    price_cache_read_per_mtok: float | None = Field(default=None, ge=0)
+    price_cache_write_per_mtok: float | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _target_is_usable(self) -> Self:
         url = self.target_base_url
-        if self.target_kind == "shopflow":
-            if url.scheme != "http" or url.host != "127.0.0.1":
-                raise ValueError(
-                    "APP_TARGET_BASE_URL must be http://127.0.0.1:<port> (controlled env); "
-                    "for your own app set APP_TARGET_KIND=external"
-                )
-            return self
+        if self.target_throwaway and (url.scheme != "http" or url.host != "127.0.0.1"):
+            raise ValueError(
+                "APP_TARGET_BASE_URL must be http://127.0.0.1:<port> with "
+                "APP_TARGET_THROWAWAY=true (controlled env)"
+            )
         if (url.path or "/") != "/" or url.query or url.fragment:
             raise ValueError("APP_TARGET_BASE_URL must have no path: use APP_TARGET_START_PATH")
         origin(str(url))
@@ -372,13 +384,24 @@ class EngineConfig(BaseModel):
     def automation_repo_configured(self) -> bool:
         return bool(self.automation_repo_url and self.automation_repo_commit)
 
-    @field_validator("knowledge_chroma_dir", "knowledge_sources_file")
+    @field_validator(
+        "knowledge_chroma_dir", "knowledge_sources_file", "target_map_file", "target_db_path"
+    )
     @classmethod
     def _from_project_root(cls, path: Path | None) -> Path | None:
         # a relative path means the same file or folder from any working directory
         if path is None:
             return None
         return (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+
+    @model_validator(mode="after")
+    def _target_map_is_usable(self) -> Self:
+        if (file := self.target_map_file) is None:
+            return self
+        # `app-knowledge map > file` leaves an empty file behind when it fails
+        if not file.is_file() or not file.read_text("utf-8").strip():
+            raise ValueError(f"APP_TARGET_MAP_FILE: {file} is missing or empty")
+        return self
 
     @model_validator(mode="after")
     def _mostly_ollama_needs_its_model(self) -> Self:
@@ -407,6 +430,13 @@ class EngineConfig(BaseModel):
         """True = the agent's model is Ollama, so the Ollama-only workarounds apply to it
         (docs/agentic-test-automation/ollama-fixes.md). Never true for a hosted model."""
         return self.model_for(agent)[0] == "ollama"
+
+    @property
+    def app_map(self) -> str:
+        """The map for the scenario explorer; "" = none."""
+        if self.target_map or self.target_map_file is None:
+            return self.target_map
+        return self.target_map_file.read_text("utf-8")
 
     @property
     def uses_explore_subgraph(self) -> bool:
@@ -455,7 +485,7 @@ class EngineConfig(BaseModel):
     def knowledge_embedding_id(self) -> str:
         """`<provider>:<model>`, as Project 2 stores it on the collection."""
         model = self.knowledge_embedding_model
-        return model if model.startswith("openai:") else f"ollama:{model}"
+        return model if model.startswith(("openai:", "bedrock:")) else f"ollama:{model}"
 
     @property
     def knowledge_access_levels(self) -> tuple[str, ...]:
@@ -514,24 +544,42 @@ class EngineConfig(BaseModel):
     @property
     def target_origins(self) -> tuple[str, ...]:
         """Every origin a page may load from; the app's own first."""
-        extra = self.target_allowed_origins if self.target_kind == "external" else ()
-        return tuple(dict.fromkeys([self.target_origin, *(origin(o) for o in extra)]))
+        extra = (origin(o) for o in self.target_allowed_origins)
+        return tuple(dict.fromkeys([self.target_origin, *extra]))
 
     @property
     def target_start_url(self) -> str:
         return f"{self.target_origin}{self.target_start_path}"
 
+    @property
+    def usernames(self) -> dict[str, str]:
+        """credentials.<name> in a spec -> the user name it stands for."""
+        return {u.name: u.username for u in self.target_users}
+
+    @property
+    def parallel_users(self) -> tuple[TargetUser, ...]:
+        """The users that can stand in for each other: the first one and those marked parallel."""
+        return tuple(u for i, u in enumerate(self.target_users) if i == 0 or u.parallel)
+
+    @property
+    def explore_at_once(self) -> int:
+        """explore_workers, but no more than there are users for them. No test users: no login,
+        so nothing to run out of."""
+        return min(self.explore_workers, len(self.parallel_users) or self.explore_workers)
+
+    def as_user(self, user: TargetUser) -> Self:
+        """These settings for one scenario: `user` first, and none of the other parallel ones."""
+        others = tuple(u for u in self.target_users if u not in self.parallel_users)
+        return self.model_copy(update={"target_users": (user, *others)})
+
     def typed_secrets(self) -> Mapping[str, SecretStr]:
         """placeholder -> value: what the browser gets when a model types the placeholder."""
-        if self.target_kind == "external":
-            return {u.placeholder: u.password for u in self.target_users}
-        return {DEMO_PLACEHOLDER: self.demo_password}
+        return {u.placeholder: u.password for u in self.target_users}
 
     def secret_values(self) -> list[str]:
         """Every value that must never reach a prompt, a trace, a report or a ticket."""
         found = [
             *(u.password for u in self.target_users),
-            self.demo_password,
             self.jira_api_token,
             self.confluence_api_token,
             self.langfuse_secret_key,
@@ -539,7 +587,7 @@ class EngineConfig(BaseModel):
             self.anthropic_api_key,
             self.automation_repo_token,
         ]
-        values = [E2E_DEMO_PASSWORD, *(s.get_secret_value() for s in found if s is not None)]
+        values = [s.get_secret_value() for s in found if s is not None]
         return [v for v in dict.fromkeys(values) if v]
 
     # ---- folders ---------------------------------------------------------------------------

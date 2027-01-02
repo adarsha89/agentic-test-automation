@@ -1,0 +1,37 @@
+#!/bin/bash
+# Runs once, at the server's first start. After that systemd starts Chroma at every start.
+set -euo pipefail
+
+# the disk is attached a moment after the server starts
+for _ in $(seq 1 60); do [ -e "${device}" ] && break; sleep 5; done
+blkid "${device}" || mkfs.ext4 -L chroma "${device}"   # only a new, empty disk
+mkdir -p /data
+grep -q LABEL=chroma /etc/fstab || echo "LABEL=chroma /data ext4 defaults,nofail,x-systemd.device-timeout=60 0 2" >> /etc/fstab
+systemctl daemon-reload
+mount -a
+
+until dnf install -y docker; do sleep 30; done   # from S3, so also without the NAT gateway
+
+cat > /etc/systemd/system/chroma.service <<'UNIT'
+[Unit]
+Description=Chroma
+Requires=docker.service
+After=docker.service
+# never on the small system disk, where the data would be lost with the server
+AssertPathIsMountPoint=/data
+
+[Service]
+ExecStartPre=-/usr/bin/docker rm -f chroma
+ExecStart=/usr/bin/docker run --rm --name chroma -p 8000:8000 -v /data:/data \
+  --cap-drop ALL --security-opt no-new-privileges -e ANONYMIZED_TELEMETRY=FALSE ${image}
+ExecStop=/usr/bin/docker stop chroma
+# the first download of the image needs the NAT gateway: try until it is there
+Restart=always
+RestartSec=30
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now docker chroma

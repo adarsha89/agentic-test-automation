@@ -5,14 +5,8 @@ import { can, usePlace } from '../App';
 import { api } from '../api';
 import type { Org, Role } from '../types';
 import { Field, Problem, Text, when } from '../ui';
-import { ACTION } from '../words';
+import { ACTION, ROLES } from '../words';
 
-const ROLES: Record<Role, string> = {
-  viewer: 'Viewer: reads runs and reports',
-  tester: 'Tester: also starts runs and answers questions',
-  reviewer: 'Reviewer: also approves tests, repairs, bugs and pull requests',
-  admin: 'Admin: also manages settings, knowledge, members and budget',
-};
 type Member = { id: string; email: string; role: Role; joined: boolean };
 type Entry = { id: number; at: string; actor: string; action: string; run_id: string | null; detail: Record<string, unknown> };
 

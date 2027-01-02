@@ -1,17 +1,23 @@
 """SERVER_LLM_PROVIDER decides who explores; what was learnt stays in its workspace."""
 
 import uuid
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from agentic_qa.engine.config import WRITE_AGENT
+from agentic_qa.engine.config import WRITE_AGENT, EngineConfig
+from agentic_qa.execution.runner import target_env
+from agentic_qa.execution.throwaway import users_password
 from agentic_qa_server.aws import Aws
+from agentic_qa_server.isolation.protocol import JOB, MAX_IN, unpack
+from agentic_qa_server.isolation.runner import IsolatedRunner
 from agentic_qa_server.schemas import WorkspaceConfig
 from agentic_qa_server.settings import ServerSettings
 from agentic_qa_server.worker.config import EXPLORE_MEMORY, engine_config
 from agentic_qa_server.worker.files import WorkFolder
+from agentic_qa_server.worker.html_report import secrets_of
 
 
 @pytest.mark.parametrize(("provider", "used"), [("ollama", True), ("anthropic", False)])
@@ -105,3 +111,55 @@ def test_claude_can_use_it_and_only_the_demo_app_in_parallel(kind: str, workers:
     config = engine_config(settings, workspace, {}, run_id=uuid.uuid4())
     assert config.uses_explore_subgraph and config.explore_workers == workers
     assert not config.uses_flat_tests  # Ollama only
+
+
+def test_the_demo_app_is_a_preset_and_reaches_the_runner_whole() -> None:
+    """What a workspace saved before 2026-12-29 has, too: kind "demo" and the old name."""
+    settings = ServerSettings(database_url=SecretStr("postgresql://x"), llm_provider="ollama")
+    target = {"kind": "demo", "name": "ShopFlow", "demo_variant": "v2"}
+    workspace = WorkspaceConfig.model_validate({"target": target})
+    config = engine_config(settings, workspace, {}, run_id=uuid.uuid4())
+    assert (config.target_app_name, config.target_ui_variant) == ("ShopFlow", "v2")
+    assert config.target_throwaway and config.usernames["standard"] == "standard_user"
+    assert "standard_user" not in secrets_of(config)  # public; the passwords are hidden
+    assert users_password(config) in secrets_of(config)
+    # the explorer reads the map on the server; the runner is not told about it
+    assert config.uses_explore_subgraph and config.target_map_file is not None
+    assert "Reset cart" in config.target_map_file.read_text("utf-8")
+
+    runner = IsolatedRunner("http://launcher", "token", "run")
+    assert runner._origins("run", config) == []  # no way out: the app is in the runner
+    job = unpack(runner._archive("run", None, config), JOB, Path(), limit=MAX_IN)
+    received = EngineConfig(llm_provider="ollama", chat_model="none", **job["config"])
+    assert target_env(received) == target_env(config)
+    assert received.target_map_file is None
+    assert "E2E_BASE_URL" not in target_env(received)
+
+
+@pytest.mark.parametrize("kind", ["demo", "external"])
+def test_a_workspace_can_have_its_own_app_map(kind: str) -> None:
+    settings = ServerSettings(database_url=SecretStr("postgresql://x"), llm_provider="ollama")
+    target = {"kind": kind, "base_url": "https://shop.example.com"}
+    own = {"name": "map.md", "text": 'Page home: /\n- link "Help"\n'}
+    without = WorkspaceConfig.model_validate({"target": target})
+    workspace = WorkspaceConfig.model_validate({"target": target, "app_map": own})
+    config = engine_config(settings, workspace, {}, run_id=uuid.uuid4())
+    assert config.app_map == 'Page home: /\n- link "Help"'
+    # none given: the demo shop keeps its own, another app has none (and never the demo's)
+    default = engine_config(settings, without, {}, run_id=uuid.uuid4()).app_map
+    assert ("Reset cart" in default) if kind == "demo" else (default == "")
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("map.pdf", "x"),
+        ("../map.md", "x"),
+        ("map.md", "  \n"),
+        ("map.md", "a\x00b"),
+        ("map.md", "x" * 20_001),
+    ],
+)
+def test_an_app_map_that_is_refused(name: str, text: str) -> None:
+    with pytest.raises(ValidationError):
+        WorkspaceConfig.model_validate({"app_map": {"name": name, "text": text}})

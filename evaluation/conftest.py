@@ -22,8 +22,12 @@ os.environ["DEEPEVAL_RESULTS_FOLDER"] = RESULTS_FOLDER  # `deepeval test run` sa
 @pytest.fixture(autouse=True)
 def _isolated_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     isolate_env(
-        monkeypatch, ("APP_", "SHOPFLOW_", "PLAYWRIGHT_", "E2E_", "DEEPEVAL_", "CONFIDENT_")
+        monkeypatch,
+        ("APP_", "SERVER_", "SHOPFLOW_", "PLAYWRIGHT_", "E2E_", "DEEPEVAL_", "CONFIDENT_"),
     )
+    # `import deepeval` loads .env.local into os.environ; these two switches have no APP_ prefix
+    for name in ("USE_OLLAMA_MODEL", "USE_CLAUDE_CLI_MODEL"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")  # no usage data sent
     monkeypatch.setenv("DEEPEVAL_RESULTS_FOLDER", RESULTS_FOLDER)  # isolate_env removed it
     monkeypatch.setitem(Settings.model_config, "env_file", None)  # never read your .env

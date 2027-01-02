@@ -211,7 +211,7 @@ NOT_A_ROLE = frozenset({"generic", "strong", "emphasis", "text", "term", "defini
 class Locator(Artifact):
     """ONE getBy… call, written the way Playwright reads: exactly one of the strategy keys,
     plus `name` for a role. {"role": "button", "name": "Login"} -> getByRole('button',
-    { name: 'Login', exact: true }); {"label": "Username"}; {"test_id": "cart-badge"}.
+    { name: 'Login', exact: true }); {"label": "Username"}; {"test_id": "status-text"}.
     (Not strategy + value: qwen2.5 put the role into `value`, 2026-12-08.)"""
 
     role: AriaRole | None = None
@@ -252,8 +252,8 @@ class LocatorSpec(Artifact):
     JSON-schema grammars handle it). Rendered in this order:
         within[.filter({ hasText: within_has_text })][.filter({ has: within_has })]
         .target[.filter({ hasText: has_text })]
-    e.g. getByRole('article').filter({ has: getByRole('heading', { name: 'Coffee Mug',
-    exact: true }) }).getByRole('button', { name: 'Add to basket', exact: true })"""
+    e.g. getByRole('article').filter({ has: getByRole('heading', { name: 'Item A',
+    exact: true }) }).getByRole('button', { name: 'Edit', exact: true })"""
 
     target: Locator
     within: Locator | None = None  # the container, e.g. role article
@@ -370,7 +370,7 @@ def _check_page(
         raise ValueError(
             f"{page}: reserved names: {', '.join(reserved)} ({why}); every page object "
             "already has these. Rename the element or action after what it does or where it "
-            "leads, for example proceedToCheckout"
+            "leads, for example openDetails"
         )
     for action in actions:
         where = f"{page}.{action.name}"
@@ -442,14 +442,14 @@ class PageModel(Artifact):
 
     @property
     def path(self) -> str:
-        """LoginPage -> pages/login.page.ts; ProductDetailsPage -> pages/product-details.page.ts"""
+        """LoginPage -> pages/login.page.ts; TaskDetailsPage -> pages/task-details.page.ts"""
         stem = re.sub(r"(?<!^)(?=[A-Z])", "-", self.name.removesuffix("Page")).lower()
         return f"pages/{stem}.page.ts"
 
 
 class ExpectationMismatch(Artifact):
     """The writer saw a page contradict a value the plan expects (SHOP-20, 2026-12-17: the
-    story said $5.99, the cheapest product cost $9.99). The test still asserts the plan's
+    story said $5.99, the app showed $9.99). The test still asserts the plan's
     value; this is shown at "Review the tests" and keeps the failure a product bug."""
 
     scenario_id: ScenarioId
@@ -638,8 +638,8 @@ _CALL_ARG = re.compile(r"""\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|[\w.]+)
 def _drop_call_args(code: str, page: dict[str, Any], action: dict[str, Any]) -> str:
     """The calls of an action whose params `_without_click_args` leaves out: without those
     values too (tsc: "Expected 0 arguments, but got 1", SHOP-15, 2026-12-24, gpt-oss). Only a
-    value the clicked elements name anyway: addToCart('Baseball Cap') that clicks "Add Baseball
-    Cap to cart". Any other value would silently be ignored, so the check must refuse it."""
+    value the clicked elements name anyway: edit('Item A') that clicks "Edit
+    Item A". Any other value would silently be ignored, so the check must refuse it."""
     params = list(action.get("params") or ())
     kept = list(_without_click_args(action).get("params") or ())
     gone = {i for i, p in enumerate(params) if p not in kept}
@@ -1042,7 +1042,7 @@ class StorySource(Artifact):
 
 
 class SeedFact(Artifact):
-    """What the read-only ShopFlow DB server (D63) says about a username a test uses."""
+    """What the read-only DB server (D63) says about a username a test uses."""
 
     username: str = Field(max_length=64)
     exists: bool
@@ -1332,7 +1332,7 @@ class RepoTest(Artifact):
     """One selected test of the team's repo, as `playwright test --list` showed it."""
 
     __test__ = False
-    file: str  # relative to the repo's testDir: ui/shopflow/login.spec.ts
+    file: str  # relative to the repo's testDir: ui/login.spec.ts
     title: str  # describe > … > title
     tags: tuple[str, ...] = ()
     test_id: str = Field(pattern=r"^[a-z0-9-]{1,64}$")  # healing folders use it
@@ -1355,13 +1355,16 @@ MAX_SCRIPT_CHANGES = 2
 # "Review the failed run" (2026-12-17): how many times, apart from the above, a reviewer may
 # send the tests back after a run of them failed
 MAX_FAILURE_CHANGES = 2
+# "Review the change plan" (2026-12-30): how many times a reviewer may have it corrected
+MAX_CHANGE_PLAN_CHANGES = 2
 
 
 class ApprovalDecision(Artifact):  # what a human sends to resume
     approved: bool
     reviewer: str = Field(min_length=1)
     comment: str = ""
-    # approve_scripts / review_failures only: not approved, but rewritten as the comment asks
+    # approve_change_plan / approve_scripts / review_failures only: not approved, but rewritten
+    # as the comment asks
     change_requested: bool = False
     # review_failures only: look for a repair, then ask again (D117)
     try_healing: bool = False
@@ -1399,6 +1402,7 @@ class ModelUsage(Artifact):  # one per model call
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
     cached_input_tokens: int | None = None  # None = provider didn't report it (Ollama today)
+    cache_write_tokens: int | None = None  # both are part of input_tokens
     load_ms: int | None = None  # Ollama: large = model was (re)loaded, cold cache
 
 
@@ -1426,6 +1430,10 @@ class WorkflowState(BaseModel):
     repo_profile: RepoProfile | None = None
     change_plan: ChangePlan | None = None
     change_plan_approval: ApprovalDecision | None = None
+    # what reviewers asked to change in the plan, oldest first (at most MAX_CHANGE_PLAN_CHANGES),
+    # and why the last request changed nothing ("" when it did)
+    change_plan_requests: tuple[str, ...] = ()
+    change_plan_problem: str = ""
     # after the run is green: the planned files in the repo's conventions (approved, written)
     repo_changes: RepoChanges | None = None
     repo_changes_approval: ApprovalDecision | None = None

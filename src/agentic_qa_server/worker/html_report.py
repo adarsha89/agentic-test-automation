@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from agentic_qa.engine.config import E2E_DEMO_PASSWORD, EngineConfig
+from agentic_qa.engine.config import EngineConfig
 
 HIDDEN = "[hidden]"
 MAX_REPORT_BYTES = 50_000_000
@@ -33,8 +33,8 @@ _DATA = re.compile(
 def secrets_of(config: EngineConfig) -> tuple[str, ...]:
     """What must not leave: passwords and tokens, and the user names of the customer's own app
     (the demo shop's are public). The longest first: one may be part of another."""
-    found = {E2E_DEMO_PASSWORD, *config.secret_values()}
-    if config.target_kind == "external":
+    found = set(config.secret_values())
+    if not config.target_throwaway:
         found |= {u.username for u in config.target_users}
     spelled = {v for s in found if s for v in (s, quote(s, safe=""), html.escape(s))}
     return tuple(sorted(spelled, key=len, reverse=True))

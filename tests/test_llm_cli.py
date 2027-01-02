@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
@@ -156,7 +157,7 @@ def test_every_agent_uses_the_cli_but_a_langchain_tool_agent_never_does(
     for agent in ("requirement", "test_design", "automation", "failure_analysis", "self_healing"):
         model = get_chat_model(s, agent)
         assert isinstance(model, ClaudeCLIChatModel) and model.model == "claude-sonnet-5-5"
-    assert type(get_chat_model(s, "automation", tools=True)).__name__ == "ChatAnthropic"
+    assert isinstance(get_chat_model(s, "automation", tools=True), ChatAnthropic)
 
 
 def test_the_cli_switch_needs_no_api_key(monkeypatch: pytest.MonkeyPatch) -> None:

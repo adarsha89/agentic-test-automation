@@ -34,6 +34,7 @@ from tests.fakes import (
     TwoPages,
     fake_model,
     final_turn,
+    shop_users,
     structured_call,
     tool_turn,
 )
@@ -176,7 +177,7 @@ async def test_the_scenario_survives_summarizing(sandbox_settings: Settings) -> 
 
 
 def test_your_own_app_gets_its_own_users() -> None:
-    spec = get_prompt("automation_explore_scenario_external")
+    spec = get_prompt("automation_explore_scenario")
     flat = " ".join(spec.template.split())
     assert "standard_user" not in flat and "DEMO_PASSWORD" not in flat
     assert all(i in flat for i in spec.instructions)
@@ -231,7 +232,7 @@ class LoginPages(TwoPages):
             return "### Ran Playwright code"
 
         async def try_login(**kwargs: Any) -> str:
-            if typed and typed[-1] == "{{DEMO_PASSWORD}}":
+            if typed and typed[-1] == "{{secret:standard}}":
                 return str(await click.ainvoke(kwargs))
             return f"### Page\n- Page URL: {LOGIN}\n- HTTP status: 401 Unauthorized"
 
@@ -268,7 +269,7 @@ async def explore_login(model: Any, settings: EngineConfig) -> ExploredScenario:
 async def test_a_failed_login_is_answered_with_the_one_that_works(
     sandbox_settings: Settings,
 ) -> None:
-    real = "{{DEMO_PASSWORD}}"
+    real = "{{secret:standard}}"
     model = fake_model(turns()[0], *login_turns("guess", 1), *login_turns(real, 2), DONE)
     found = await explore_login(model, sandbox_settings)
     told = str(model.calls[3][-1].content)
@@ -308,15 +309,33 @@ def test_which_scenarios_need_a_login(change: dict[str, Any], needed: bool) -> N
 
 
 def test_the_scenario_comes_with_the_login_that_works() -> None:
-    demo = EngineConfig(llm_provider="ollama", chat_model="m")
+    # the first one: the other is a locked user
+    demo = EngineConfig(llm_provider="ollama", chat_model="m", target_users=shop_users("pw"))
     message = scenario_message(PLAN.scenarios[0], demo)
-    assert "Login that works: username standard_user, password {{DEMO_PASSWORD}}." in message
+    assert "locked_out_user" in message and "Login that works: username locked" not in message
+    assert "Login that works: username standard_user, password {{secret:standard}}." in message
     user = TargetUser(name="agent", username="a@x.io", password=SecretStr("s3cret-value"))
-    own = demo.model_copy(update={"target_kind": "external", "target_users": (user,)})
+    own = demo.model_copy(update={"target_users": (user,)})
     assert login_text(own) == f"username a@x.io, password {user.placeholder}"
     assert "s3cret-value" not in scenario_message(PLAN.scenarios[0], own)
     nobody = own.model_copy(update={"target_users": ()})
     assert "Login that works" not in scenario_message(PLAN.scenarios[0], nobody)
+
+
+def test_the_app_map_is_added_only_when_set(tmp_path: Path) -> None:
+    off = EngineConfig(llm_provider="ollama", chat_model="m")
+    file = tmp_path / "app_map.md"
+    file.write_text('Page cart.html: /cart\n- link "Checkout" -> GET /checkout\n')
+    on = EngineConfig(llm_provider="ollama", chat_model="m", target_map_file=file)
+    without, with_map = (scenario_message(PLAN.scenarios[0], s) for s in (off, on))
+    assert "app_map" not in without
+    assert '<app_map>\nPage cart.html: /cart\n- link "Checkout"' in with_map
+    assert "the page wins" in with_map
+    assert with_map.endswith("Start now: open the start URL.")  # still the last line
+
+    own = on.model_copy(update={"target_map": "Page home: /"})  # a customer's text wins
+    message = scenario_message(PLAN.scenarios[0], own)
+    assert "<app_map>\nPage home: /" in message and "cart.html" not in message
 
 
 SKIPS = {  # Login is on /login, which the test has left

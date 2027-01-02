@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agentic_qa.state import ToolCall
-from agentic_qa.tools.playwright_mcp import PASSWORD_PLACEHOLDER
+from agentic_qa.tools.playwright_mcp import PLACEHOLDER_START
 
 MAX_CHECKS = 30
 MAX_TEXT = 200  # per name or value
@@ -37,7 +37,7 @@ def _value(args: dict[str, Any], result: str) -> str | None:
     if other is None and not _DONE.search(result):
         return None  # blocked, a stale ref: nothing was read
     got = other["got"] if other else wanted
-    if any(p in t for p in (PASSWORD_PLACEHOLDER, "{{secret:") for t in (got, wanted)):
+    if any(PLACEHOLDER_START in t for t in (got, wanted)):
         return None  # a password field: never a value to assert
     line = f"{_quoted(args.get('element', ''))} ({args.get('type')}) has value {_quoted(got)}"
     return f"{line}, not {_quoted(wanted)}" if other else line

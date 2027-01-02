@@ -33,7 +33,7 @@ CALLS = [*LOGIN, _click("Cart", "getByTestId('cart-link')"), ADD, CART, CHECKOUT
 LOGIN_STEPS = [
     "Open the login page",
     'Type "standard_user" into the Username textbox',
-    'Type "{{DEMO_PASSWORD}}" into the Password textbox',
+    'Type "{{secret:standard}}" into the Password textbox',
     "Click the Login button",
 ]
 END = ["Click the Checkout link", "Click the Cancel link on the checkout page"]

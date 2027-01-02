@@ -4,7 +4,7 @@ Code copies the approved run (specs + page objects, unchanged bytes) into
 sandbox/healing/<run_id>/<test_id>/<stage>/, renames its fixtures.ts to run-fixtures.ts and
 writes a fixtures.ts that adds one AUTO fixture. Playwright tears it down after the test
 body and before `page`, so the code after `await use()` runs on the page exactly as the
-failure left it (recorded on Playwright 1.65.2, 2026-12-08: a v1 login click on ShopFlow v2
+failure left it (recorded on Playwright 1.65.2, 2026-12-08: a v1 login click on the redesigned app
 failed after 5 s, then the teardown counted, and the annotation was in the JSON report).
 
 Locators in the probe are rendered by code from LocatorSpecs; no model text reaches it.

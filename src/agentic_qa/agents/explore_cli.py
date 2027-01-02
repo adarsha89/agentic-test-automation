@@ -37,7 +37,7 @@ from agentic_qa.engine.config import EngineConfig
 from agentic_qa.llm import usage_from
 from agentic_qa.llm_cli import MAX_ERROR_CHARS, cli_env, cli_model, usage_of
 from agentic_qa.state import ModelUsage, TestPlan
-from agentic_qa.tools.explore_server import PASSWORD_ENV, SERVER_NAME, ExploreJob
+from agentic_qa.tools.explore_server import PASSWORDS_ENV, SERVER_NAME, ExploreJob
 from agentic_qa.tools.playwright_mcp import EXPLORATION_TOOLS
 
 TOOL_PREFIX = f"mcp__{SERVER_NAME}__"
@@ -133,7 +133,7 @@ class StreamRecord:
 def mcp_config(job_file: Path, *, password: bool) -> dict[str, Any]:
     """Our server, and the password by reference: the CLI expands ${…} from its environment,
     so the value is in no file and no command line."""
-    env = {PASSWORD_ENV: f"${{{PASSWORD_ENV}}}"} if password else {}
+    env = {PASSWORDS_ENV: f"${{{PASSWORDS_ENV}}}"} if password else {}
     return {
         "mcpServers": {
             SERVER_NAME: {
@@ -160,17 +160,16 @@ def explore_argv(command: str, config: Path, system: str, settings: EngineConfig
 def explore_env(settings: EngineConfig) -> dict[str, str]:
     env = cli_env()  # without ANTHROPIC_API_KEY
     env["ENABLE_TOOL_SEARCH"] = "false"  # our few tools are loaded at once, not searched for
-    env.pop(PASSWORD_ENV, None)
+    env.pop(PASSWORDS_ENV, None)
     if password := _passwords(settings):
-        env[PASSWORD_ENV] = password
+        env[PASSWORDS_ENV] = password
     return env
 
 
 def _passwords(settings: EngineConfig) -> str:
-    """What ExploreJob.settings() expects: the demo password, or all users' as JSON."""
-    if settings.target_kind != "external":
-        return settings.demo_password.get_secret_value()
-    return json.dumps({u.name: u.password.get_secret_value() for u in settings.target_users})
+    """What ExploreJob.settings() expects: user name -> password, as JSON; '' without users."""
+    users = {u.name: u.password.get_secret_value() for u in settings.target_users}
+    return json.dumps(users) if users else ""
 
 
 async def _stop(process: asyncio.subprocess.Process) -> None:
@@ -246,10 +245,9 @@ def make_cli_explorer(
         job = ExploreJob(
             plan_text=message,  # with the start URL, so it is a known page
             target_base_url=settings.target_base_url,
-            target_kind=settings.target_kind,
             target_start_path=settings.target_start_path,
             target_allowed_origins=settings.target_allowed_origins,
-            usernames={u.name: u.username for u in settings.target_users},
+            usernames=settings.usernames,
             browser_headed=settings.browser_headed,
             max_calls=settings.max_explore_calls,
         )

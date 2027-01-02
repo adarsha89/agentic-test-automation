@@ -9,8 +9,6 @@ Off unless APP_AUTOMATION_REPO_URL (+ _COMMIT) is set and the CLI gets --automat
 from dataclasses import dataclass
 from pathlib import Path
 
-from langchain_ollama import OllamaEmbeddings
-
 from agentic_qa.automation_repo.checkout import (
     CheckoutError,
     commit_date,
@@ -29,7 +27,7 @@ from agentic_qa.automation_repo.ingest import (
 )
 from agentic_qa.automation_repo.inventory import build_profile
 from agentic_qa.engine.config import EngineConfig
-from agentic_qa.knowledge.chroma import ChromaRetriever, Embed, SourceConfig
+from agentic_qa.knowledge.chroma import ChromaRetriever, Embed, SourceConfig, embeddings_for
 from agentic_qa.knowledge.retriever import KnowledgeError
 from agentic_qa.state import RepoProfile
 
@@ -57,10 +55,9 @@ class PreparedRepo:
 
 
 def _embedder(settings: EngineConfig) -> EmbedDocuments:
-    client = OllamaEmbeddings(
-        model=settings.knowledge_embedding_model, base_url=settings.ollama_base_url or None
-    )
-    return client.embed_documents
+    """The same model as the search (open_retriever). It was always Ollama's, which AWS doesn't
+    have (2027-01-02)."""
+    return embeddings_for(settings.knowledge_embedding_model, settings).embed_documents
 
 
 def _prefixes(settings: EngineConfig, given: tuple[str, ...] | None) -> tuple[str, ...]:

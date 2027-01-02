@@ -168,7 +168,7 @@ def inventory(
     )
 
 
-# --- cart (REQ-CART-001..003) ------------------------------------------------------------
+# --- cart (REQ-CART-001..004) ------------------------------------------------------------
 @router.post("/cart/{sku}/add")
 def add_to_cart(store: StoreDep, user: UserDep, sku: str) -> Response:
     try:
@@ -190,6 +190,12 @@ def remove_from_cart(
     except ProductNotFound:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown product") from None
     return _see_other(return_to)
+
+
+@router.post("/cart/reset")
+def reset_cart(store: StoreDep, user: UserDep) -> Response:
+    store.reset_cart(user)  # only the user's own cart (REQ-CART-004)
+    return _see_other("/cart")
 
 
 @router.get("/cart", response_class=HTMLResponse)

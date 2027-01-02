@@ -5,12 +5,17 @@ import type { ReactNode } from 'react';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { follow } from './api';
+import { App } from './App';
+import { signOut } from './auth';
+import { SETUP } from './help';
+import { CHECK, HelpPage } from './pages/Help';
 import { NewRunPage } from './pages/NewRun';
 import { codeOf, Review } from './pages/Review';
 import { RunPage, safe } from './pages/Run';
 import { Checklist } from './pages/Runs';
 import { SettingsPage } from './pages/Settings';
 import type { Question, Run, Workspace } from './types';
+import { GATE } from './words';
 
 vi.mock('./auth', () => ({ token: async () => 'token', signOut: vi.fn() }));
 const sent = vi.fn();
@@ -19,12 +24,15 @@ const answer = (status: number, body: unknown) =>
     sent(url, init.body ? JSON.parse(String(init.body)) : undefined);
     return new Response(JSON.stringify(body), { status });
   });
-const show = (ui: ReactNode) =>
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+const show = (ui: ReactNode) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['logo', 'o1'], null); // no logo, and no request for one
+  return render(
+    <QueryClientProvider client={client}>
       <MemoryRouter>{ui}</MemoryRouter>
     </QueryClientProvider>,
   );
+};
 const HASH = 'a'.repeat(64);
 const run = (extra: Partial<Run> = {}) =>
   ({
@@ -47,6 +55,14 @@ const run = (extra: Partial<Run> = {}) =>
   }) as Run;
 
 beforeEach(() => sent.mockClear());
+
+test('an account that is not enabled sees why, and can sign out', async () => {
+  answer(403, { detail: 'Your account is not enabled yet.' });
+  show(<App />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Your account is not enabled yet.');
+  await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  expect(signOut).toHaveBeenCalled();
+});
 
 test('an approval names exactly what was on the screen', async () => {
   answer(202, null);
@@ -104,6 +120,7 @@ test('a finished run offers its files and shows no code', async () => {
   show(<Routes><Route element={<Outlet context={place} />}><Route path="/" element={<RunPage />} /></Route></Routes>);
   expect(await screen.findByRole('link', { name: 'Tests (ZIP)' })).toHaveAttribute('href', 'https://s3/tests.zip');
   expect(document.body.textContent).not.toContain(CODE);
+  expect(screen.getByText(/started by/).textContent).toBe('Create or update tests, started by a.'); // no time, no tokens
 });
 
 test('a failed run shows its run report', async () => {
@@ -194,11 +211,11 @@ test('a new knowledge server is shown at once, and its name can be typed', async
     id: 'w1', name: 'Main', version: 1, secrets: {}, checks: {}, github: { available: false }, sample: { repository: 'o/sample' },
     proof: { token: 't', required: false },
     config: {
-      target: { kind: 'demo', name: 'ShopFlow', description: '', base_url: '', start_path: '/login', allowed_origins: [], users: [], repo_env: {}, demo_variant: 'v1' },
+      target: { kind: 'demo', name: 'Demo shop', description: '', base_url: '', start_path: '/login', allowed_origins: [], users: [], repo_env: {}, demo_variant: 'v1' },
       chroma: [], jira: null, confluence: null, repository: null,
     },
   } as unknown as Workspace;
-  const place = { workspace, base: '/b', role: 'admin' };
+  const place = { org: 'o1', workspace, base: '/b', role: 'admin' };
   show(<Routes><Route element={<Outlet context={place} />}><Route path="/" element={<SettingsPage />} /></Route></Routes>);
   await userEvent.click(screen.getByRole('button', { name: 'Add a knowledge server' }));
   const name = document.activeElement as HTMLInputElement; // focused, so it is in view
@@ -209,16 +226,17 @@ test('a new knowledge server is shown at once, and its name can be typed', async
   expect(document.activeElement).toBe(name);
 });
 
-const settings = (repository: unknown, app = true) => {
-  const workspace = {
+const workspaceWith = (repository: unknown, app = true) =>
+  ({
     id: 'w1', name: 'Main', version: 1, secrets: {}, checks: {}, github: { available: app },
     sample: { repository: 'owner/sample' }, proof: { token: 't', required: false },
     config: {
-      target: { kind: 'demo', name: 'ShopFlow', description: '', base_url: '', start_path: '/login', allowed_origins: [], users: [], repo_env: {}, demo_variant: 'v1' },
+      target: { kind: 'demo', name: 'Demo shop', description: '', base_url: '', start_path: '/login', allowed_origins: [], users: [], repo_env: {}, demo_variant: 'v1' },
       chroma: [], jira: null, confluence: null, repository,
     },
-  } as unknown as Workspace;
-  const place = { workspace, base: '/b', role: 'admin' };
+  }) as unknown as Workspace;
+const settings = (repository: unknown, app = true) => {
+  const place = { org: 'o1', workspace: workspaceWith(repository, app), base: '/b', role: 'admin' };
   return <Routes><Route element={<Outlet context={place} />}><Route path="/" element={<SettingsPage />} /></Route></Routes>;
 };
 
@@ -304,6 +322,28 @@ test('approve_change_plan: the story tag is stated by the app, whatever the plan
   const question = { kind: 'approve_change_plan', repo: 'acme/tests @ abc', items: [], conventions: '', story_tag: '@SHOP-11' };
   show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
   expect(document.body.textContent).toContain('Every test this plan adds or ports is tagged @SHOP-11');
+});
+
+test('approve_change_plan: it can be sent back, and shows its test cases', async () => {
+  const question = {
+    kind: 'approve_change_plan', repo: 'r', items: [], conventions: '', changes_left: 1, change_requests: ['use login.spec.ts'],
+    scenarios: [{ id: 'SC-1', title: 'Valid login', steps: ['Open /login'], expected: ['Products is shown'] }],
+  };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  expect(screen.getByRole('status').textContent).toContain('Corrected as requested.');
+  expect(document.body.textContent).toContain('SC-1: Valid login');
+  expect(document.body.textContent).toContain('sends the plan back to be corrected');
+  await userEvent.click(screen.getByRole('button', { name: 'Request changes (1 left)' }));
+  expect(screen.getByRole('alert').textContent).toContain('Say in the comment what to change');
+});
+
+test('approve_change_plan: a request that changed nothing says why', () => {
+  const question = {
+    kind: 'approve_change_plan', repo: 'r', items: [], changes_left: 0, change_requests: ['x'], change_problem: 'The agent answered with the same plan.',
+  };
+  show(<Review org="o1" run={run({ question })} onDone={vi.fn()} />);
+  expect(screen.getByRole('status').textContent).toContain('The plan was not changed. The agent answered with the same plan.');
+  expect(screen.queryByRole('button', { name: /Request changes/ })).toBeNull();
 });
 
 test('approve_scripts: changes can be requested with a comment while some are left', async () => {
@@ -574,4 +614,91 @@ test('review_failures: none left, only approve', () => {
   show(<Review org="o1" run={run({ question: { ...FAILED_RUN, changes_left: 0 } })} onDone={vi.fn()} />);
   expect(screen.queryByRole('button', { name: /Request changes/ })).toBeNull();
   expect(screen.getByRole('button', { name: 'Approve failing tests' })).toBeTruthy();
+});
+
+test('the help page covers every review and every connection', () => {
+  expect(Object.keys(CHECK).sort()).toEqual(Object.keys(GATE).sort()); // a new review needs its help
+  const place = { org: 'o1', role: 'viewer' };
+  show(<Routes><Route element={<Outlet context={place} />}><Route path="/" element={<HelpPage />} /></Route></Routes>);
+  for (const g of Object.values(GATE)) expect(screen.getByRole('cell', { name: g.title })).toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'What this app does' })).getByText('Self-healing:')).toBeInTheDocument();
+  for (const s of Object.values(SETUP)) expect(screen.getByText(s.title, { selector: 'summary' })).toBeInTheDocument();
+  for (const a of within(screen.getByRole('navigation', { name: 'On this page' })).getAllByRole('link'))
+    expect(document.querySelector(a.getAttribute('href')!)).not.toBeNull();
+});
+
+test('the setup steps open in place and keep what was typed', async () => {
+  show(settings({ full_name: 'acme/tests', branch: 'main', project: 'chromium', installation_id: null }));
+  const card = within(screen.getByRole('region', { name: 'Test repository' }));
+  await userEvent.type(card.getByLabelText('Branch'), '-2');
+  await userEvent.click(card.getByText('How to set this up'));
+  expect(card.getByText(/often chromium/)).toBeInTheDocument();
+  expect(card.getByLabelText('Branch')).toHaveValue('main-2');
+});
+
+test('an app map file can be added, read and removed in Settings', async () => {
+  answer(200, { version: 2 });
+  show(settings(null));
+  const card = within(screen.getByRole('region', { name: 'App map' }));
+  expect(card.getByText(/the demo shop’s own map is used/)).toBeInTheDocument();
+  await userEvent.upload(card.getByLabelText('Add a file'), new File(['Page home: /\n'], 'graph.md'));
+  expect(await card.findByText('graph.md')).toBeInTheDocument();
+  expect(card.getByText(/not saved yet/)).toBeInTheDocument();
+  expect(card.getByRole('region', { name: 'Content of graph.md', hidden: true })).toHaveTextContent('Page home: /');
+  await userEvent.click(card.getByRole('button', { name: 'Save app map' }));
+  await waitFor(() => expect(sent).toHaveBeenCalled());
+  expect(sent.mock.calls[0]![1].config.app_map).toEqual({ name: 'graph.md', text: 'Page home: /' });
+  expect(sent).toHaveBeenCalledTimes(1); // saved, no connection to test
+
+  // a bad file is explained and does not replace the good one
+  await userEvent.upload(card.getByLabelText('Replace the file'), new File(['x'.repeat(20_001)], 'big.md'));
+  expect(await card.findByRole('alert')).toHaveTextContent('big.md has 20,001 characters');
+  expect(card.getByText('graph.md')).toBeInTheDocument();
+  await userEvent.click(card.getByRole('button', { name: 'Remove' }));
+  expect(card.queryByText('graph.md')).toBeNull();
+});
+
+test('a company logo is added, shown in the header and removed', async () => {
+  let logo: string | null = null;
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const json = (body: unknown) => new Response(JSON.stringify(body));
+    if (url === '/api/me') return json({ email: 'a@b.test', name: 'A', orgs: [{ id: 'o1', name: 'Acme', role: 'admin' }] });
+    if (url.endsWith('/logo')) {
+      if (init.method !== 'GET') calls.push(init.method!);
+      if (init.method === 'PUT') logo = JSON.parse(String(init.body)).logo;
+      if (init.method === 'DELETE') logo = null;
+      return init.method === 'GET' ? json({ logo }) : new Response(null, { status: 204 });
+    }
+    if (url.endsWith('/workspaces')) return json([{ id: 'w1', name: 'W' }]);
+    if (url.endsWith('/waiting')) return json([]);
+    return json(workspaceWith(null));
+  });
+  // jsdom loads no images
+  vi.stubGlobal('Image', class { onload?: () => void; onerror?: () => void; set src(url: string) { setTimeout(() => (url.includes(btoa('broken')) ? this.onerror?.() : this.onload?.())); } });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/orgs/o1/settings']}><App /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const card = within(await screen.findByRole('region', { name: 'Company logo' }));
+  expect(await card.findByText('No logo added.')).toBeInTheDocument();
+  const user = userEvent.setup({ applyAccept: false });
+  for (const [file, why] of [
+    [new File(['<svg/>'], 'a.svg', { type: 'image/svg+xml' }), 'a.svg is not a PNG, JPEG or WebP image.'],
+    [new File(['x'.repeat(150_001)], 'big.png', { type: 'image/png' }), 'big.png has 151 KB; the most is 150 KB.'],
+    [new File(['broken'], 'bad.png', { type: 'image/png' }), 'bad.png is not an image that can be shown.'],
+  ] as const) {
+    await user.upload(card.getByLabelText('Add a logo'), file);
+    expect(await card.findByText(why)).toBeInTheDocument();
+  }
+  await user.upload(card.getByLabelText('Add a logo'), new File(['fine'], 'acme.png', { type: 'image/png' }));
+  expect(await card.findByText('(not saved yet)')).toBeInTheDocument();
+  expect(card.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('img', { name: 'Acme' })).toBeNull(); // the header waits for "Save"
+  await user.click(card.getByRole('button', { name: 'Save logo' }));
+  expect(await screen.findByRole('img', { name: 'Acme' })).toHaveAttribute('src', `data:image/png;base64,${btoa('fine')}`);
+  await user.click(card.getByRole('button', { name: 'Remove logo' }));
+  await waitFor(() => expect(screen.queryByRole('img', { name: 'Acme' })).toBeNull());
+  expect(calls).toEqual(['PUT', 'DELETE']);
 });

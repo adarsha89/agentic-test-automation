@@ -49,6 +49,7 @@ server = [
     { name = "boto3" },
     { name = "docker" },
     { name = "fastapi" },
+    { name = "langchain-aws" },
     { name = "langchain-openai" },
     { name = "langgraph-checkpoint-postgres" },
     { name = "psycopg", extra = ["binary", "pool"] },
@@ -92,6 +93,7 @@ requires-dist = [
     { name = "jq", specifier = ">=1.13.0" },
     { name = "langchain", specifier = ">=1.5.2" },
     { name = "langchain-anthropic", specifier = ">=1.9.0" },
+    { name = "langchain-aws", marker = "extra == 'server'", specifier = ">=1.10.6" },
     { name = "langchain-community", specifier = ">=0.4.2" },
     { name = "langchain-mcp-adapters", specifier = ">=0.3.2" },
     { name = "langchain-ollama", specifier = ">=1.2.0" },
@@ -1773,6 +1775,21 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/8f/3b/8a179c1b06b9cc6d044845a13a5eb13dce28c1e9421d2bb76f20ddda6d46/langchain_anthropic-1.9.0.tar.gz", hash = "sha256:61d092f5d2be2d6d82d2ce8274db70121bf07e6195a2ed37faab8a4a49b89e06", size = 760178, upload-time = "2026-12-04T21:15:04.303Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a6/c3/7c77f9e6433f7bb707cf0c6d7cda5c171fe885278e25abbef021edde5a7b/langchain_anthropic-1.9.0-py3-none-any.whl", hash = "sha256:308a9ede7adc4b0c0a33c764cfe3fd05cbcd667fb79bf96587cdf14fe7ec14c6", size = 75019, upload-time = "2026-12-04T21:15:03.109Z" },
+]
+
+[[package]]
+name = "langchain-aws"
+version = "1.10.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "boto3" },
+    { name = "langchain-core" },
+    { name = "numpy" },
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/66/dd/9e421ea65ecd5f39c21d2c32be6ffa16fedb285054299f5643ef603950a1/langchain_aws-1.10.6.tar.gz", hash = "sha256:ca070d137c3cffc1485c3937df9e1b8d7094cd276be1b1097113df2bff36501a", size = 832391, upload-time = "2026-12-29T23:32:24.341Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/47/36/ef4e76b93630c8aec34400aac4d11bc563917d676f16e6db1aca2cc95708/langchain_aws-1.10.6-py3-none-any.whl", hash = "sha256:ee9f3419169d5f79a4842bf9545e1b6976641bad40456829660054a9a919b91d", size = 280943, upload-time = "2026-12-29T23:32:23.136Z" },
 ]
 
 [[package]]

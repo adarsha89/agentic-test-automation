@@ -20,7 +20,7 @@ from agentic_qa.automation.gate import PASSED
 from agentic_qa.automation.locators import add_locator, locator_data
 from agentic_qa.config import Settings
 from agentic_qa.engine.compose import render_prompt
-from agentic_qa.engine.config import EngineConfig
+from agentic_qa.engine.config import EngineConfig, TargetUser
 from agentic_qa.graph import build_graph, make_checkpointer
 from agentic_qa.prompts.registry import prompt_name
 from agentic_qa.state import AutomationTestCase, Scenario, WorkflowState
@@ -76,7 +76,11 @@ async def test_results_are_in_the_plans_order_whoever_finishes_first() -> None:
 
 @pytest.mark.parametrize("workers", [1, 2])
 async def test_only_so_many_browsers_at_once(sandbox_settings: Settings, workers: int) -> None:
-    settings = sandbox_settings.model_copy(update={"explore_workers": workers})
+    second = TargetUser(name="b", username="b", password=SecretStr("s3cret-demo"), parallel=True)
+    users = (*sandbox_settings.target_users, second)  # each browser needs a user of its own
+    settings = sandbox_settings.model_copy(
+        update={"explore_workers": workers, "target_users": users}
+    )
     open_now, most = 0, 0
 
     class Counting(TwoPages):
@@ -316,8 +320,8 @@ def test_any_run_that_asks_for_it(values: Mapping[str, Any], used: bool) -> None
     assert config.uses_explore_subgraph is used
     prompt = render_prompt("automation_explore", {}, ollama=True, config=config)
     assert prompt.version_id.startswith("automation_explore_scenario@") is used
-    name = prompt_name("automation_explore", ollama=True, external=True, explore_subgraph=used)
-    assert (name == "automation_explore_scenario_external") is used
+    name = prompt_name("automation_explore", ollama=True, explore_subgraph=used)
+    assert (name == "automation_explore_scenario") is used
 
 
 # ---- locators.json -> page object data -------------------------------------------------------

@@ -106,7 +106,7 @@ def words(text: str) -> set[str]:
 
 
 def similarity(a: str, b: str) -> float:
-    """Token overlap (Jaccard), 0..1: 'Add Coffee Mug to cart' vs '… to basket' = 0.67."""
+    """Token overlap (Jaccard), 0..1: 'Add Item A to list' vs '… to board' = 0.67."""
     wa, wb = words(a), words(b)
     return len(wa & wb) / len(wa | wb) if wa and wb else 0.0
 

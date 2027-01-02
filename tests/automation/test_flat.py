@@ -27,13 +27,13 @@ SEEN = Seen(
 )
 LOGIN = """\
   await page.goto('/login');
-  await page.getByLabel('Username', { exact: true }).fill('standard_user');
-  await page.getByLabel('Password', { exact: true }).fill(demoPassword);
+  await page.getByLabel('Username', { exact: true }).fill(credentials.standard.username);
+  await page.getByLabel('Password', { exact: true }).fill(credentials.standard.password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
 """
 
 
-def flat(body: str, fixtures: str = "page, demoPassword") -> str:
+def flat(body: str, fixtures: str = "page, credentials") -> str:
     return (
         "import { expect, test } from './fixtures';\n\n"
         f"test('SC-1: x', {{ tag: '@S-1' }}, async ({{ {fixtures} }}) => {{\n{body}}});\n"
@@ -58,13 +58,13 @@ def test_locators_become_elements_of_the_page_they_are_on() -> None:
     assert [e.name for e in products.elements] == ["productsHeading", "cartCount"]
     assert made.code == flat(
         "  await loginPage.goto();\n"
-        "  await loginPage.usernameField.fill('standard_user');\n"
-        "  await loginPage.passwordField.fill(demoPassword);\n"
+        "  await loginPage.usernameField.fill(credentials.standard.username);\n"
+        "  await loginPage.passwordField.fill(credentials.standard.password);\n"
         "  await loginPage.loginButton.click();\n"
         "  await expect(page).toHaveURL('/inventory');\n"
         "  await expect(inventoryPage.productsHeading).toBeVisible();\n"
         "  await expect(inventoryPage.cartCount).toHaveText('0');\n",
-        "page, loginPage, inventoryPage, demoPassword",
+        "page, loginPage, inventoryPage, credentials",
     )
 
 
@@ -106,7 +106,7 @@ def test_the_same_locator_is_one_element_and_shared_text_stays_on_the_page() -> 
         ("await page.getByRole('button').first().click();", ".first() is not allowed"),
         ("await page.getByRole('list').locator('li').click();", ".locator() is not allowed"),
         ("await page.getByRole('button', { name: /log/i }).click();", "not a literal"),
-        ("await page.getByText(demoPassword).click();", "not a string literal"),
+        ("await page.getByText(credentials.standard.password).click();", "not a string literal"),
         ("await dialog.getByRole('button').click();", "start every locator at page"),
         ("await page.getByRole('button', { name: 'Sign in' }).click();", 'shows: button "Login"'),
         ("await page.getByText('Login'.click();", "not valid TypeScript"),
@@ -183,10 +183,17 @@ def _logged_in() -> tuple[str, tuple]:  # type: ignore[type-arg]
 def test_neighbouring_steps_become_a_method() -> None:
     code, pages = _logged_in()
     ((user, password, click),) = runs(code, pages)  # the click on another page is on its own
-    assert (user.number, password.argument, click.op) == (1, "demoPassword", "click")
+    assert (user.number, password.argument, click.op) == (
+        1,
+        "credentials.standard.password",
+        "click",
+    )
     new, models, kept = with_methods(code, pages, [Method(1, 3, "login")])
     assert kept == ["LoginPage.login"]
-    assert "  await loginPage.login('standard_user', demoPassword);\n" in new
+    assert (
+        "  await loginPage.login(credentials.standard.username, credentials.standard.password);\n"
+        in new
+    )
     assert ".fill(" not in new
     assert "async login(username: string, password: string)" in render_page(models[0])
     # and open again: the test that the model wrote
@@ -230,7 +237,10 @@ def test_a_check_or_an_option_ends_a_group() -> None:
     )
     assert [len(r) for r in runs(checked, pages)] == [2]
     assert (
-        runs(code.replace("('standard_user')", "('a', { force: true })"), pages)[0][0].op == "fill"
+        runs(code.replace("(credentials.standard.username)", "('a', { force: true })"), pages)[0][
+            0
+        ].op
+        == "fill"
     )
 
 
@@ -245,7 +255,7 @@ def test_stored_locators_are_read_as_playwright_prints_them() -> None:
 def test_a_made_up_password_in_a_field() -> None:
     code, pages = _logged_in()
     assert typed_password_fields(code, pages) == []
-    made_up = code.replace("fill(demoPassword)", "fill('secret_sauce')")
+    made_up = code.replace("fill(credentials.standard.password)", "fill('secret_sauce')")
     assert typed_password_fields(made_up, pages) == [(6, "loginPage.passwordField.fill(...)")]
 
 

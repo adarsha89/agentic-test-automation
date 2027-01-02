@@ -10,7 +10,17 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import Field
+from pydantic import Field, SecretStr
+
+from agentic_qa.engine.config import TargetUser
+
+
+def shop_users(password: str) -> tuple[TargetUser, ...]:
+    """The test users of target_app/target.json, with another password."""
+    names = {"standard": "standard_user", "locked": "locked_out_user"}
+    return tuple(
+        TargetUser(name=n, username=u, password=SecretStr(password)) for n, u in names.items()
+    )
 
 
 class ToolCallingFake(GenericFakeChatModel):

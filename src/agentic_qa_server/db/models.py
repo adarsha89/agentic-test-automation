@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, LargeBinary, MetaData, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, LargeBinary, MetaData, Text, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -43,6 +43,11 @@ class User(Base):
     subject: Mapped[str] = mapped_column(unique=True)  # the login provider's id
     email: Mapped[str]
     name: Mapped[str] = mapped_column(default="")
+    # Off for everyone new. Only the owner role may change it (versions/0002, accounts.py), so
+    # there is no Python default: the API may not even name this column in an INSERT.
+    enabled: Mapped[bool] = mapped_column(server_default=false())
+    # May see every account and enable or disable it (api/accounts.py). Given only by accounts.py.
+    super_admin: Mapped[bool] = mapped_column(server_default=false())
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -54,6 +59,7 @@ class Org(Base):
     max_active_runs: Mapped[int] = mapped_column(default=2)
     retention_days: Mapped[int] = mapped_column(default=90)
     tracing: Mapped[bool] = mapped_column(default=False)
+    logo: Mapped[str | None]  # schemas.Logo: a checked data: URL of a small image
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -128,6 +134,8 @@ class Run(Base):
     attempts: Mapped[int] = mapped_column(default=0)
     input_tokens: Mapped[int] = mapped_column(default=0)
     output_tokens: Mapped[int] = mapped_column(default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(default=0)  # both are part of input_tokens
+    cache_write_tokens: Mapped[int] = mapped_column(default=0)
     lease_owner: Mapped[str | None]
     lease_until: Mapped[datetime | None]
     created_by: Mapped[str]

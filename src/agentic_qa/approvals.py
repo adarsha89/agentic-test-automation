@@ -45,9 +45,11 @@ def _change_plan(payload: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def _target(settings: EngineConfig | None) -> str:
-    if settings is not None and settings.target_kind == "external":
-        return f"{settings.target_origin} (its data stays after the run)"
-    return "a local ShopFlow"
+    if settings is None:
+        return "the application under test"
+    if settings.target_throwaway:
+        return f"a fresh local copy of {settings.target_app_name}"
+    return f"{settings.target_origin} (its data stays after the run)"
 
 
 def _scripts(payload: Mapping[str, Any], settings: EngineConfig | None) -> tuple[str, str, str]:

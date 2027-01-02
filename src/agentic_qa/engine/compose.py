@@ -187,11 +187,8 @@ def render_prompt(
 ) -> RenderedPrompt:
     """values win over what the configuration says about the application. Raises
     PromptVariableError when a required value is missing or a value is not allowed."""
-    external = config is not None and config.target_kind == "external"
     subgraph = config is not None and config.uses_explore_subgraph
-    spec = get_prompt(
-        prompt_name(agent, ollama=ollama, external=external, explore_subgraph=subgraph)
-    )
+    spec = get_prompt(prompt_name(agent, ollama=ollama, explore_subgraph=subgraph))
     resolved = dict(values)
     declared = {v.name for v in spec.variables}
     if config is not None:
@@ -221,8 +218,7 @@ def render_prompts(
 
 def flat_prompts(config: EngineConfig) -> tuple[RenderedPrompt, RenderedPrompt]:
     """The flat writer's own (uses_flat_tests): the test, and the names of its methods."""
-    external = config.target_kind == "external"
-    spec = get_prompt(f"automation_flat_test{'_external' if external else ''}")
+    spec = get_prompt("automation_flat_test")
     app = {n: getattr(config, n) for n in ("target_app_name", "target_app_description")}
     return spec.render(app), get_prompt("automation_group_methods").render()
 
@@ -260,13 +256,15 @@ def integration_nodes(
     nodes: dict[str, Any] = {}
     t = config.mcp_timeout_s
     if request.db_facts:
+        db_server = mcp_servers.db_server(config)  # fails now if there is no database file
         nodes["seed_facts"] = make_seed_facts_node(
             lambda: open_tools(
-                mcp_servers.db_server(config),
+                db_server,
                 allowed=mcp_servers.DB_TOOLS,
                 required=mcp_servers.DB_TOOLS,
                 timeout_s=t,
-            )
+            ),
+            config.usernames,
         )
     if request.file_defects:
         mcp_servers.jira_writer(config)  # fails now if Jira is not configured
@@ -332,7 +330,7 @@ def _real_nodes(
     resume: bool,
 ) -> tuple[AgentNodes, list[SourceText], list[str]]:
     executing = request.starts_at_execution
-    # No exploration, no RAG for existing tests. The runner starts its own ShopFlow (D29).
+    # No exploration, no RAG for existing tests. A throwaway app is the runner's own (D29).
     if not executing and not resume and (problem := deps.target_problem(config)):
         raise EngineError("target", problem)
     try:  # opened (and checked) before any model
@@ -425,7 +423,7 @@ def _real_nodes(
                 models["automation"],
                 prompts["automation_explore"],
                 settings=config,
-                tools_factory=lambda text: deps.browser(config, text, ollama=on_ollama),
+                tools_factory=lambda text, own: deps.browser(own, text, ollama=on_ollama),
             )
         # with the subgraph this node only writes, so it can have a model of its own
         write_model = (

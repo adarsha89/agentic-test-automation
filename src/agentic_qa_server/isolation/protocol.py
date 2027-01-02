@@ -19,7 +19,7 @@ JOB_SETTINGS = frozenset(
         "target_base_url",
         "target_app_description",
         "target_app_name",
-        "target_kind",
+        "target_throwaway",
         "target_start_path",
         "target_allowed_origins",
         "repo_test_env",

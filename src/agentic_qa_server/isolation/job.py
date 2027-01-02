@@ -17,7 +17,7 @@ from agentic_qa.automation.gate import run_gate
 from agentic_qa.engine.config import SANDBOX_ROOT, EngineConfig
 from agentic_qa.execution.repo_runner import list_tests, run_repo_playwright
 from agentic_qa.execution.runner import run_playwright
-from agentic_qa.execution.shopflow import throwaway_shopflow
+from agentic_qa.execution.throwaway import throwaway_app
 from agentic_qa.healing.repo import repo_gate
 from agentic_qa.state import GeneratedScript, RepoSuite
 from agentic_qa.tools.playwright_mcp import server_connection
@@ -106,10 +106,10 @@ def browser(config: EngineConfig) -> None:
             check=False,
         )
 
-    if config.target_kind == "external":
+    if not config.target_throwaway:
         serve(config)
     else:
-        with throwaway_shopflow(config, port=config.target_base_url.port or 8000):
+        with throwaway_app(config, port=config.target_base_url.port or 8000):
             serve(config)
 
 

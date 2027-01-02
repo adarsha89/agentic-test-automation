@@ -1,0 +1,77 @@
+name = "Buy a product"
+goal = "A customer logs in, puts one product in the cart and orders it"
+
+[[steps]]
+name = "Log in"
+page = "login.html"
+element = 'login.html:button "Login"'
+next_page = "products.html"
+needs = "a user who isn't locked"
+expects = "the product list and a login confirmation"
+
+[[steps]]
+name = "Open the cart to empty it first"
+page = "products.html"
+element = 'base.html:link "Cart {cart_count}"'
+next_page = "cart.html"
+needs = "logged in"
+expects = "the cart page"
+
+[[steps]]
+name = "Reset the cart (skip if the button isn't shown: the cart is already empty)"
+page = "cart.html"
+element = 'cart.html:button "Reset cart"'
+next_page = "cart.html"
+needs = "at least one product in the cart; the button isn't shown for an empty cart"
+writes = ["cart_items"]
+expects = "the cart is empty"
+
+[[steps]]
+name = "Go back to the products"
+page = "cart.html"
+element = 'cart.html:link "Continue shopping"'
+next_page = "products.html"
+needs = "logged in"
+expects = "the product list"
+
+[[steps]]
+name = "Add a product"
+page = "products.html"
+element = 'products.html:button "Add {name} to cart"'
+next_page = "products.html"
+needs = "logged in; the cart is empty"
+writes = ["cart_items"]
+expects = "the cart badge shows 1"
+
+[[steps]]
+name = "Open the cart"
+page = "products.html"
+element = 'base.html:link "Cart {cart_count}"'
+next_page = "cart.html"
+needs = "logged in"
+expects = "the product is listed with quantity 1"
+
+[[steps]]
+name = "Start checkout"
+page = "cart.html"
+element = 'cart.html:link "Checkout"'
+next_page = "checkout.html"
+needs = "at least one product in the cart"
+expects = "an empty form for name and postal code"
+
+[[steps]]
+name = "Enter details"
+page = "checkout.html"
+element = 'checkout.html:button "Continue"'
+next_page = "checkout_overview.html"
+needs = "first name, last name and postal code filled in; the cart isn't empty"
+expects = "the item total, tax and total"
+
+[[steps]]
+name = "Finish"
+page = "checkout_overview.html"
+element = 'checkout_overview.html:button "Finish"'
+next_page = "checkout_complete.html"
+needs = "details entered in this session; the cart isn't empty"
+writes = ["cart_items", "order_items", "orders"]
+expects = "one new order with its number shown; the cart is empty"

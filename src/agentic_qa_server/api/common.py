@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentic_qa_server.api.auth import Access
 from agentic_qa_server.db.models import Audit, Run, Workspace
+from agentic_qa_server.settings import ServerSettings
 
 
 async def workspace_of(a: Access, workspace_id: uuid.UUID, *, lock: bool = False) -> Workspace:
@@ -57,3 +58,8 @@ async def tokens_this_month(session: AsyncSession) -> int:
         )
     )
     return int(total or 0)
+
+
+def need_worker(settings: ServerSettings) -> None:
+    if not settings.worker_available:
+        raise HTTPException(409, "Test runs are switched off for now. Please try again later.")

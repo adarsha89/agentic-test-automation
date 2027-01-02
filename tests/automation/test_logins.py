@@ -38,7 +38,10 @@ LOGIN = _page("LoginPage", "/login", "login")
         ("await loginPage.login('standard_user', 'secret_sauce');", True),
         ('await loginPage.login(\n  "a, (b", `x`,\n);', True),
         ("const pw: string = 'x';\nawait loginPage.login('a', pw);", True),
-        ("await loginPage.login('standard_user', demoPassword);", False),
+        (
+            "await loginPage.login(credentials.standard.username, credentials.standard.password);",
+            False,
+        ),
         ("await loginPage.login(credentials.a.username, credentials.a.password);", False),
         ("const { password } = credentials.a;\nawait loginPage.login('a', password);", False),
         ("await otherPage.login('a', 'b');", False),

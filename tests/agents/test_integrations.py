@@ -245,7 +245,7 @@ async def test_seed_facts_ask_the_db_for_the_failed_tests_users() -> None:
             DB_TOOLS, user_exists=[{"username": "locked_out_user", "exists": True, "locked": True}]
         )
     )
-    node = make_seed_facts_node(db)
+    node = make_seed_facts_node(db, {})
     out = await node(state(execution=FAILED.model_copy(update={"outcomes": FAILED.outcomes[1:]})))
     assert [f.username for f in out["seed_facts"]] == ["locked_out_user"]
     assert db.caller.calls == [("user_exists", {"username": "locked_out_user"})]
@@ -254,7 +254,7 @@ async def test_seed_facts_ask_the_db_for_the_failed_tests_users() -> None:
 async def test_seed_facts_without_login_users_start_no_server() -> None:
     db = FakeOpener(FakeCaller(DB_TOOLS))
     s = state(execution=FAILED, scripts=(SCRIPTS[0].model_copy(update={"code": "test()"}),))
-    out = await make_seed_facts_node(db)(s)
+    out = await make_seed_facts_node(db, {})(s)
     assert db.opened == 0 and "seed_facts" not in out
 
 

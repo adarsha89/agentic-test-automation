@@ -22,10 +22,10 @@ from tests.fakes import LOGIN_PAGE, PRODUCTS_PAGE, ToolCallingFake, fake_model
 TEST = """\
 import { expect, test } from './fixtures';
 
-test('SC-1: login', { tag: '@KAN-1' }, async ({ page, demoPassword }) => {
+test('SC-1: login', { tag: '@KAN-1' }, async ({ page, credentials }) => {
   await page.goto('/login');
-  await page.getByLabel('Username', { exact: true }).fill('standard_user');
-  await page.getByLabel('Password', { exact: true }).fill(demoPassword);
+  await page.getByLabel('Username', { exact: true }).fill(credentials.standard.username);
+  await page.getByLabel('Password', { exact: true }).fill(credentials.standard.password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Products', exact: true })).toBeVisible();
 });
@@ -84,7 +84,10 @@ async def test_a_flat_test_becomes_a_test_on_page_objects(sandbox_settings: Sett
     model, gate = fake_model(answer(), AIMessage("1-3 login")), ScriptedGate(PASSED, PASSED)
     update = await write(model, sandbox_settings, gate)
     (script,) = update["scripts"]
-    assert "await loginPage.login('standard_user', demoPassword);" in script.code
+    assert (
+        "await loginPage.login(credentials.standard.username, credentials.standard.password);"
+        in script.code
+    )
     assert "getBy" not in script.code
     assert [p.model.name for p in update["pages"]] == ["LoginPage", "InventoryPage"]
     assert "methods=LoginPage.login" in update["events"][0].detail
@@ -136,11 +139,11 @@ async def test_methods_never_cost_a_test_that_passed(sandbox_settings: Settings,
 
 
 async def test_a_made_up_password_is_sent_back(sandbox_settings: Settings) -> None:
-    wrong = TEST.replace("fill(demoPassword)", "fill('secret_sauce')")
+    wrong = TEST.replace("fill(credentials.standard.password)", "fill('secret_sauce')")
     model = fake_model(answer(wrong), answer(), AIMessage("none"))
     await write(model, sandbox_settings, ScriptedGate(PASSED, PASSED))
     assert "line 6: this password does not exist" in sent(model, 1)
-    assert ".fill(demoPassword)" in sent(model, 1)
+    assert ".fill(credentials.<name>.password)" in sent(model, 1)
 
 
 async def test_a_reviewed_test_comes_back_without_its_page_objects(

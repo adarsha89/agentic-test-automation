@@ -17,7 +17,7 @@ def _call(name: str, code: str, url: str = "") -> ToolCall:
 def test_a_login_and_a_sort() -> None:
     fill = (
         "await page.getByRole('textbox', { name: 'Username' }).fill('standard_user');\n"
-        "await page.getByRole('textbox', { name: 'Password' }).fill('{{DEMO_PASSWORD}}');"
+        "await page.getByRole('textbox', { name: 'Password' }).fill('{{secret:standard}}');"
     )
     enter = "// Press Enter\nawait page.keyboard.press('Enter');"
     apply = "await page.getByRole('button', { name: 'Apply sort' }).click();"
@@ -31,7 +31,7 @@ def test_a_login_and_a_sort() -> None:
     assert proven_steps(calls) == [
         f"/login: goto('{ORIGIN}/login')",
         "/login: getByRole('textbox', { name: 'Username' }).fill('standard_user')",
-        "/login: getByRole('textbox', { name: 'Password' }).fill('{{DEMO_PASSWORD}}')",
+        "/login: getByRole('textbox', { name: 'Password' }).fill('{{secret:standard}}')",
         "/login: keyboard.press('Enter') (then on /inventory)",
         "/inventory: getByLabel('Sort by').selectOption('A')",
         "/inventory: getByRole('button', { name: 'Apply sort' }).click() "

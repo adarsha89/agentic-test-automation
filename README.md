@@ -23,7 +23,7 @@ Spec: `requirements.md` §3. Step guidance: `docs/agentic-test-automation/guidan
 | `sample_app/` | a second app to test against (a help desk) |
 | `tests/` | pytest tests of the Python agent code (network off, env isolated) |
 | `evaluation/` | DeepEval suites (Step 10, `uv run --group eval`); results in `eval-results/` |
-| `redteam/` | DeepTeam scan helper (`uv run --group redteam`); results in `redteam-results/` |
+| `redteam/` | DeepTeam scans of our own tools and the hosted app (`uv run --group redteam`); results in `redteam-results/` |
 | `utils/` | aggregate HTML reports of the DeepEval and DeepTeam results |
 | `stories/` | story files for `--story-file` (CI uses `KAN-1.md`) |
 | `.github/workflows/ci.yml` | Step 12 CI: deterministic tests on PR; nightly agentic run + evals |
@@ -31,7 +31,7 @@ Spec: `requirements.md` §3. Step guidance: `docs/agentic-test-automation/guidan
 ## Deploy (local)
 
 ```bash
-scripts/deploy_local.sh setup   # deps, Chromium, .env with a random APP_DEMO_PASSWORD
+scripts/deploy_local.sh setup   # deps, Chromium, .env with ShopFlow as the target
 scripts/deploy_local.sh start   # ShopFlow in the background on 127.0.0.1:8000
 scripts/deploy_local.sh run --story-id KAN-1 --story-file stories/KAN-1.md
 ```
@@ -133,7 +133,10 @@ Live integration checks (you run these: real servers, your token):
 
 ```bash
 uv run --group eval pytest -m eval evaluation/ -s           # DeepEval, local judge (slow)
-uv run --group redteam pytest -m redteam redteam/ -s        # DeepTeam scans, once written
+uv run --group eval pytest -m eval evaluation/test_customer_blackbox.py evaluation/test_customer_whitebox.py -s
+uv run --group redteam pytest -m redteam redteam/test_hosted_app.py -s   # DeepTeam: what customers use
+uv run --group redteam pytest -m redteam redteam/test_own_tools.py -s    # DeepTeam: what our team uses
+uv run --group redteam pytest redteam/                                   # the scans' own tests, no model
 scripts/generate_aggregate_eval_html_report.sh              # eval-results/html/deepeval_report.html
 scripts/generate_aggregate_redteam_html_report.sh           # redteam-results/html/redteam_report.html
 ```
@@ -144,6 +147,18 @@ Both report scripts take `--latest N`, files or folders, and `-o out.html`.
   DeepTeam: one `redteam-results/<time>.json` per scan. Both folders are git-ignored.
 - **Any failed evaluation fails the run** (exit code 1), also when its test is marked `xfail` or
   forgot to assert. A metric or attack that could not be measured counts as failed.
+- **Customer workflows** (`evaluation/customer.py`): the hosted app's settings, engine and review
+  screens with a scripted customer. Black box = the screens and the run page; white box = what the
+  agents did. `EVAL_FULL_RUN=1` adds story -> tests that run (20-30 min per test, locally).
+  `EVAL_AGENT_PROVIDER` + `EVAL_AGENT_MODEL` + its API key: a hosted model instead (paid).
+- **Red-team scans** put the attack where an attacker can write, not into a prompt:
+  - hosted app: an uploaded file, text on the customer's page (exploring, and explaining a failure);
+  - our own tools: a question or a document in the support chat, a page explored by `agentic-qa`, a
+    comment in the source the knowledge harness reads.
+
+  Attacks are new in every run: read each failed case before you change anything. The hosted
+  scans use `EVAL_AGENT_PROVIDER` too. What code decides (tenants, roles, addresses, approvals) is
+  not scanned: `tests/server` and `tests/tools` prove it.
 - **Every metric counts today**, `PromptAlignmentMetric` included (D100). A metric passed as
   `measure(..., reported=[...])` would be saved as "report only" and not fail the run.
 

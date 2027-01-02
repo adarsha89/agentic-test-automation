@@ -1,0 +1,2 @@
+bucket = "agentic-qa-tfstate-<account id>"
+region = "ap-south-1"

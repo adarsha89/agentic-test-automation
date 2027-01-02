@@ -8,6 +8,7 @@ import uuid
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from langchain_core.documents import Document
@@ -287,14 +288,18 @@ class Tasks:
             paths = {config.jira.project: f"/rest/api/3/project/{config.jira.project}"}
         else:
             spaces = config.confluence.spaces if config.confluence else ()
-            paths = {s: f"/wiki/rest/api/space/{s}" for s in spaces}
+            # v2: Confluence Cloud answers 410 (removed) to /wiki/rest/api/space
+            paths = {s: f"/wiki/api/v2/spaces?keys={quote(s, safe='')}" for s in spaces}
         host = httpx.URL(site.url).host
         with httpx.Client(auth=(site.email, secrets[kind]), timeout=15) as client:
             for name, path in paths.items():
                 try:
-                    status = client.get(f"{site.url}{path}").status_code
+                    answer = client.get(f"{site.url}{path}")
                 except httpx.HTTPError as exc:
                     raise ConnectionProblem(f"{host} does not answer") from exc
+                status = answer.status_code
+                if status == 200 and kind == "confluence" and not _has_space(answer, name):
+                    status = 404  # v2 gives an empty list for a space that is not there
                 if status == 401:
                     raise ConnectionProblem("the email or the API token is wrong")
                 if status in (403, 404):
@@ -327,6 +332,13 @@ class Tasks:
             await self.checkpointer.adelete_thread(run.id.hex)
             async with self.store.db.tenant(org) as s:
                 await s.execute(delete(Run).where(Run.id == run.id))
+
+
+def _has_space(answer: httpx.Response, key: str) -> bool:
+    try:
+        return any(space["key"] == key for space in answer.json()["results"])
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def chroma_problem(name: str, exc: Exception) -> str:

@@ -75,14 +75,15 @@ SCRIPTS = (
     GeneratedScript(
         path="sc-1.spec.ts",
         scenario_ids=("SC-1",),
-        code="test('SC-1: x', async ({ loginPage, demoPassword }) => {\n"
-        "  await loginPage.login('standard_user', demoPassword);\n});\n",
+        code="test('SC-1: x', async ({ loginPage, credentials }) => {\n"
+        "  await loginPage.login(credentials.standard.username, credentials.standard.password);\n"
+        "});\n",
     ),
     GeneratedScript(
         path="sc-2.spec.ts",
         scenario_ids=("SC-2",),
-        code="test('SC-2: y', async ({ loginPage, demoPassword }) => {\n"
-        '  await loginPage.login("locked_out_user", demoPassword);\n});\n',
+        code="test('SC-2: y', async ({ loginPage, credentials }) => {\n"
+        '  await loginPage.login("locked_out_user", credentials.locked.password);\n});\n',
     ),
 )
 

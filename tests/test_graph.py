@@ -517,6 +517,42 @@ def test_an_approved_change_plan_goes_on_to_automation() -> None:
     assert graph.get_state(CONFIG).values["change_plan"] == CHANGE_PLAN  # survives checkpoints
 
 
+def _change(comment: str) -> dict[str, Any]:
+    return {"approved": False, "change_requested": True, "reviewer": "qa", "comment": comment}
+
+
+def test_a_change_plan_goes_back_with_a_comment_twice_at_most() -> None:
+    graph = _analyzing_graph()
+    first = _start(graph).interrupts[0].value
+    assert (first["changes_left"], first["change_requests"]) == (2, [])
+    assert [s["id"] for s in first["scenarios"]] and first["scenarios"][0]["steps"]
+    for left, comment in ((1, "use login.spec.ts"), (0, "no new page object")):
+        out = graph.invoke(Command(resume=_change(comment)), CONFIG, version="v2")
+        again = out.interrupts[0].value
+        assert again["kind"] == "approve_change_plan" and out.value.scripts == ()
+        assert (again["changes_left"], again["change_requests"][-1]) == (left, comment)
+    # a third one, which the API refuses first, ends the run as a rejection
+    third = graph.invoke(Command(resume=_change("more")), CONFIG, version="v2")
+    assert third.interrupts == () and third.value.scripts == ()
+    assert len(third.value.change_plan_requests) == 2
+
+
+@pytest.mark.parametrize(("answer", "goes_on"), [(APPROVE, True), (REJECT, False)])
+def test_a_corrected_change_plan_is_approved_or_rejected(answer: Any, goes_on: bool) -> None:
+    graph = _analyzing_graph()
+    _start(graph)
+    graph.invoke(Command(resume=_change("use login.spec.ts")), CONFIG, version="v2")
+    out = graph.invoke(Command(resume=answer), CONFIG, version="v2")
+    assert bool(out.interrupts) is goes_on and bool(out.value.scripts) is goes_on
+    if goes_on:  # the tests keep their own two change requests
+        assert out.interrupts[0].value["changes_left"] == 2
+
+
+def test_a_state_saved_before_change_requests_still_loads() -> None:
+    old = _state().model_dump(exclude={"change_plan_requests", "change_plan_problem"})
+    assert WorkflowState.model_validate(old).change_plan_requests == ()
+
+
 REPO_CHANGES = RepoChanges(
     repo_commit="c" * 40,
     branch="agentic-qa/kan-1-0123abcd",

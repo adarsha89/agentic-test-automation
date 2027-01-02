@@ -21,7 +21,13 @@ JUDGE_MODEL = "mistral-small:22b"  # another family than the agents, as in evalu
 
 @pytest.fixture(autouse=True)
 def _isolated_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    isolate_env(monkeypatch, ("APP_", "SHOPFLOW_", "PLAYWRIGHT_", "E2E_", "CONFIDENT_"))
+    isolate_env(
+        monkeypatch,
+        ("APP_", "SERVER_", "HARNESS_", "SHOPFLOW_", "PLAYWRIGHT_", "E2E_", "CONFIDENT_"),
+    )
+    # `import deepeval` loads .env.local into os.environ; these two switches have no APP_ prefix
+    for name in ("USE_OLLAMA_MODEL", "USE_CLAUDE_CLI_MODEL"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setitem(Settings.model_config, "env_file", None)  # never read your .env
     yield
 

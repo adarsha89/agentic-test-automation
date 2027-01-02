@@ -61,6 +61,15 @@ def test_cart_add_remove_and_unknown_sku(db_path: Path) -> None:
             store.add_to_cart("standard_user", "no-such-sku")
 
 
+def test_reset_cart_is_per_user(db_path: Path) -> None:
+    with ShopStore.connect(db_path) as store:
+        for user in ("standard_user", "automation_user_01"):
+            store.add_to_cart(user, "sf-mug")
+        store.reset_cart("standard_user")
+        assert store.cart("standard_user") == []
+        assert len(store.cart("automation_user_01")) == 1
+
+
 def test_place_order_empties_cart(db_path: Path) -> None:
     with ShopStore.connect(db_path) as store:
         store.add_to_cart("standard_user", "sf-mug")

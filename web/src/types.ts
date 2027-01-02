@@ -1,6 +1,6 @@
 export type Role = 'viewer' | 'tester' | 'reviewer' | 'admin';
 export type Uploaded = { id: string; name: string };
-export type Me = { email: string; name: string; orgs: { id: string; name: string; role: Role }[] };
+export type Me = { email: string; name: string; super_admin?: boolean; runs_available?: boolean; orgs: { id: string; name: string; role: Role }[] };
 export type Org = {
   id: string;
   name: string;
@@ -35,6 +35,7 @@ export type Config = {
     repo_env: Record<string, string>;
     demo_variant: 'v1' | 'v2';
   };
+  app_map?: { name: string; text: string } | null;
   chroma: Chroma[];
   jira: { url: string; email: string; project: string } | null;
   confluence: { url: string; email: string; spaces: string[] } | null;
@@ -58,6 +59,7 @@ export type Workspace = {
   proof: { token: string; required: boolean };
   github: { available: boolean };
   sample: { repository: string };
+  app_map?: { used: boolean };
   max_scenarios: number;
   default_scenarios: number;
 };
@@ -134,7 +136,10 @@ export type Question = {
   // approve_repo_changes: the ids of the tests approved although they fail
   failing_tests?: ({ test_id: string; title: string; error: string; root_cause: string; bug: string } | string)[];
   to_repository?: boolean;
-  // approve_scripts / review_failures: change requests still allowed, and those sent so far
+  // approve_change_plan: the test cases the files are for, and why the last request changed nothing
+  scenarios?: Scenario[];
+  change_problem?: string;
+  // approve_change_plan / approve_scripts / review_failures: change requests still allowed, and those sent so far
   changes_left?: number;
   change_requests?: string[];
   // approve_scripts: tests of an earlier run or of the repository, run again: never rewritten

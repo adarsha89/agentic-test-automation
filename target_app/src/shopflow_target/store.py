@@ -183,6 +183,10 @@ class ShopStore:
         self._require_product(sku)
         self._conn.execute("DELETE FROM cart_items WHERE username = ? AND sku = ?", (username, sku))
 
+    def reset_cart(self, username: str) -> None:
+        """Removes every product. An empty cart stays empty: no error."""
+        self._conn.execute("DELETE FROM cart_items WHERE username = ?", (username,))
+
     def cart(self, username: str) -> list[CartLine]:
         rows = self._conn.execute(
             "SELECT p.sku, p.name, p.description, p.price, c.quantity "

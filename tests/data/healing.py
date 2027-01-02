@@ -59,17 +59,17 @@ PAGES = tuple(to_generated([LOGIN, PRODUCTS]))
 
 SC1 = """import { expect, test } from './fixtures';
 
-test('SC-1: valid login shows the Products page', async ({ page, loginPage, productsPage, demoPassword }) => {
+test('SC-1: valid login shows the Products page', async ({ page, loginPage, productsPage, credentials }) => {
   await loginPage.goto();
-  await loginPage.login('standard_user', demoPassword);
+  await loginPage.login(credentials.standard.username, credentials.standard.password);
   await expect(productsPage.heading).toBeVisible();
 });
 """  # noqa: E501
 SC2 = """import { expect, test } from './fixtures';
 
-test('SC-2: the cart badge counts one added product', async ({ page, loginPage, productsPage, demoPassword }) => {
+test('SC-2: the cart badge counts one added product', async ({ page, loginPage, productsPage, credentials }) => {
   await loginPage.goto();
-  await loginPage.login('standard_user', demoPassword);
+  await loginPage.login(credentials.standard.username, credentials.standard.password);
   await productsPage.addCoffeeMugToCart();
   await expect(productsPage.cartBadge).toHaveText('1');
 });

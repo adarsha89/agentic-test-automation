@@ -344,7 +344,7 @@ def test_a_rerun_never_sends_its_tests_back() -> None:
     start = WorkflowState(
         run_id="run-1", story_id="KAN-1", story="x", entry="execution", plan=plan, scripts=(script,)
     )
-    for answer in (APPROVE, _change("use demoPassword")):
+    for answer in (APPROVE, _change("use credentials")):
         graph = build_graph(
             stub_nodes(statuses=["failed"]),
             checkpointer=make_checkpointer(),
@@ -359,7 +359,7 @@ def test_a_rerun_never_sends_its_tests_back() -> None:
         if out.interrupts:  # the failed run is reviewed, but offers no change either
             assert _kind(out) == "review_failures"
             assert out.interrupts[0].value["changes_left"] == 0
-            out = _answer(graph, _change("use demoPassword"))
+            out = _answer(graph, _change("use credentials"))
         assert not out.interrupts
         assert out.value.scripts == (script,)
         nodes = [e.node for e in out.value.events]

@@ -2,15 +2,16 @@
 a customer's run never reads them (H2): worker/config.py copies over exactly what it needs."""
 
 from functools import lru_cache
-from typing import Any, Literal, Self
+from typing import Any, Self
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from agentic_qa.engine.config import Provider
 from agentic_qa.state import DEFAULT_PLAN_SCENARIOS, MAX_PLAN_SCENARIOS
 
 RUN_TIMEOUT_S = 3600
-OLLAMA_RUN_TIMEOUT_S = 3 * 3600  # a local model needs 20-30 min to explore and write one test
+OLLAMA_RUN_TIMEOUT_S = 5 * 3600  # a local model needs 20-30 min to explore and write one test
 
 
 def _run_timeout(values: dict[str, Any]) -> int:
@@ -47,11 +48,11 @@ class ServerSettings(BaseSettings):
     kms_key: str = "alias/agentic-qa"
 
     # The model every run uses. The claude CLI is refused: it is a personal login (H12).
-    llm_provider: Literal["ollama", "anthropic", "openai"] = "ollama"
+    llm_provider: Provider = "ollama"
     chat_model: str = "qwen2.5:14b-instruct"
     # The model that writes the tests (the worker of build_write_graph); unset: the one above.
     # Both or neither, and only with llm_provider=ollama: otherwise that subgraph is not used.
-    write_llm_provider: Literal["ollama", "anthropic", "openai"] | None = None
+    write_llm_provider: Provider | None = None
     write_chat_model: str = ""
     # true: a flat test first, its page objects by code (agentic_qa.agents.flat_writer). Only used
     # with llm_provider=ollama, as the subgraph it belongs to
@@ -71,8 +72,12 @@ class ServerSettings(BaseSettings):
     request_timeout_s: float = 600.0
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
+    bedrock_region: str = "ap-south-1"  # only used with llm_provider=bedrock
     price_input_per_mtok: float = Field(default=0.0, ge=0)
     price_output_per_mtok: float = Field(default=0.0, ge=0)
+    # Input a provider keeps between calls (Claude). None = the input's price
+    price_cache_read_per_mtok: float | None = Field(default=None, ge=0)
+    price_cache_write_per_mtok: float | None = Field(default=None, ge=0)
     embedding_model: str = "nomic-embed-text"
     chroma_host: str = "chroma"  # the platform's own Chroma: one database per workspace
     chroma_port: int = 8000
@@ -80,6 +85,12 @@ class ServerSettings(BaseSettings):
     # Where generated code runs
     launcher_url: str = "http://launcher:8090"
     launcher_token: SecretStr = SecretStr("")
+    # On AWS there is no launcher: each job is an ECS task (isolation/fargate.py). Set by Terraform
+    runner_cluster: str = ""  # empty: the launcher above
+    runner_task: str = ""  # the task definition, with its revision
+    runner_subnets: str = ""  # without a route to the internet; comma-separated
+    runner_security_group: str = ""
+    egress_service: str = "egress"
 
     # Private hosts customers' connections may use although they are private, "host:port":
     # only for a local stack (the sample app). Empty in production.
@@ -105,12 +116,15 @@ class ServerSettings(BaseSettings):
     smtp_port: int = 25
     mail_from: str = "agentic-qa@localhost"
 
-    # Of work, not of waiting for a person: it starts again after every answer. Unset: 3 hours
+    # Of work, not of waiting for a person: it starts again after every answer. Unset: 5 hours
     # with Ollama, else 1 hour.
     run_timeout_s: int = Field(default_factory=_run_timeout)
     # most test cases in the plan of one run: when it does not say, and the most it may ask for
     default_scenarios: int = Field(default=DEFAULT_PLAN_SCENARIOS, ge=1, le=MAX_PLAN_SCENARIOS)
     max_scenarios: int = Field(default=MAX_PLAN_SCENARIOS, ge=1, le=MAX_PLAN_SCENARIOS)
+    # false: no worker runs (the website alone). The API then refuses what only a worker can do,
+    # instead of letting it wait for ever
+    worker_available: bool = True
     lease_s: int = 90
     worker_concurrency: int = Field(default=1, ge=1, le=16)
     max_attempts: int = 3  # a run whose worker keeps dying is failed, not retried for ever
@@ -143,6 +157,11 @@ class ServerSettings(BaseSettings):
         if self.write_llm_provider is not None and self.llm_provider != "ollama":
             raise ValueError("SERVER_WRITE_LLM_PROVIDER needs SERVER_LLM_PROVIDER=ollama")
         return self
+
+    @property
+    def explores_per_scenario(self) -> bool:
+        """The explorer that reads the app map."""
+        return self.llm_provider == "ollama" or self.explore_subgraph
 
     @property
     def private_hosts(self) -> frozenset[str]:

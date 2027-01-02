@@ -1,7 +1,7 @@
 """Does a test log in with a password that exists?
 
 The writer never sees a password, so one typed into a spec is made up. SHOP-15, 2026-12-24:
-loginPage.login('standard_user', 'secret_sauce') passed every check (they look for the real
+loginPage.login('user', 'a guess') passed every check (they look for the real
 password only) and failed at the login when it ran. Pure code: which argument of which page
 object action fills a password field comes from the page objects' data.
 """

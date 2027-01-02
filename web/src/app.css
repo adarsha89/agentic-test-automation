@@ -27,6 +27,9 @@ header.top { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; align-items: ce
 header.top nav { display: flex; flex-wrap: wrap; gap: .25rem 1rem; flex: 1; }
 header.top nav a { text-decoration: none; padding: .35rem 0; color: var(--ink); border-bottom: 2px solid transparent; }
 header.top nav a.active { border-color: var(--accent); font-weight: 600; }
+/* white behind it: most logos are made for a light page */
+.logo { display: block; height: 2rem; max-width: 10rem; object-fit: contain; background: #fff; border-radius: 4px; padding: 2px 4px; }
+.logo.large { height: 5rem; max-width: 100%; border: 1px solid var(--line); }
 main { max-width: 64rem; margin: 0 auto; padding: 1.5rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1.25rem; margin-bottom: 1.25rem; min-width: 0; }
 .review { border: 2px solid var(--wait); }
@@ -76,3 +79,7 @@ ol.steps li { display: flex; gap: .75rem; align-items: baseline; padding: .6rem 
 .problem li.issue { margin-bottom: .6rem; }
 .problem li.issue > strong, .problem li.issue > .file-bug { display: inline-block; margin-top: .35rem; }
 .problem .file-bug { background: var(--card); }
+
+/* Help */
+.contents { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+.how { margin-bottom: 1rem; }

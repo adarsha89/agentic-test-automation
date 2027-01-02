@@ -1,30 +1,33 @@
 """DB facts (Step 11c, D63/D64): which seed users do the failed tests log in as?
 
-Asked through our own read-only MCP server (tools/shopflow_db_server.py). The answer is a
+Asked through our own read-only MCP server (tools/mcp_servers.db_server). The answer is a
 FACT for Step 8, applied in code by analysis.guard.data_guard; it is not shown to the model.
 """
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from agentic_qa.state import GeneratedScript, SeedFact
 from agentic_qa.tools.mcp_client import ToolCaller, loads
 
-# loginPage.login('standard_user', demoPassword) -> standard_user (the POM's login action)
+# loginPage.login('admin', ...) -> admin (the POM's login action)
 _LOGIN_USER = re.compile(r"""\.login\(\s*(['"])([\w.@-]{1,64})\1""")
+# credentials.admin.username -> the user name of the test user "admin"
+_CREDENTIALS = re.compile(r"\bcredentials\.(\w+)\.username\b")
 
 
-def usernames_in(scripts: Iterable[GeneratedScript], test_ids: Iterable[str]) -> list[str]:
+def usernames_in(
+    scripts: Iterable[GeneratedScript], test_ids: Iterable[str], users: Mapping[str, str]
+) -> list[str]:
     wanted = set(test_ids)
-    names: list[str] = []
-    for s in scripts:
-        if wanted & set(s.scenario_ids):
-            names += [m.group(2) for m in _LOGIN_USER.finditer(s.code)]
-    return sorted(set(names))
+    found = [users_of(s.code, users) for s in scripts if wanted & set(s.scenario_ids)]
+    return sorted(set().union(*found))
 
 
-def users_of(script_code: str) -> set[str]:
-    return {m.group(2) for m in _LOGIN_USER.finditer(script_code)}
+def users_of(script_code: str, users: Mapping[str, str]) -> set[str]:
+    """users: credentials.<name> -> the user name. A name nobody has is reported as it is."""
+    typed = {m.group(2) for m in _LOGIN_USER.finditer(script_code)}
+    return typed | {users.get(m[1], m[1]) for m in _CREDENTIALS.finditer(script_code)}
 
 
 async def seed_facts(db: ToolCaller, usernames: Sequence[str]) -> tuple[SeedFact, ...]:

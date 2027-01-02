@@ -4,7 +4,8 @@
 
 orchestrator: hands out the plan's scenarios. No model needed: the plan already holds them.
 worker:       the graph of agents/explore_and_enhance_scenarios.py on one scenario, in a new
-              browser. settings.explore_workers of them run at the same time.
+              browser and as a test user no other worker has (engine/user_locks.py).
+              settings.explore_at_once of them run at the same time.
 synthesizer:  puts the test cases back in the plan's order, and writes them out for people.
 
 The agentic_qa version of app_exploration/orchestrator_worker.py. The main graph's
@@ -16,10 +17,12 @@ Server runs on Ollama only (EngineConfig.uses_explore_subgraph).
 import logging
 import operator
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Annotated, Any, TypedDict
 
 from ai_qe_core.prompts import RenderedPrompt
 from langchain_core.language_models import BaseChatModel
+from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Send
@@ -27,7 +30,6 @@ from pydantic import BaseModel
 
 from agentic_qa.agents.automation import (
     AutomationAgentError,
-    ToolsFactory,
     dropped_tests,
     scenario_lines,
 )
@@ -41,6 +43,7 @@ from agentic_qa.automation.locators import LOCATORS_FILE, locator_lines, reset_l
 from agentic_qa.automation.logins import needs_login
 from agentic_qa.automation.writer import run_dir
 from agentic_qa.engine.config import EngineConfig
+from agentic_qa.engine.user_locks import reserved_user
 from agentic_qa.graph import AsyncNode, Update
 from agentic_qa.state import AutomationTestCase, NodeEvent, Scenario, TestPlan, WorkflowState
 
@@ -49,6 +52,8 @@ log = logging.getLogger(__name__)
 MAX_ERROR_CHARS = 300  # per scenario, in the report and the final exception
 
 Explore = Callable[[Scenario], Awaitable[ExploredScenario]]
+# the scenario's text and the worker's own settings, with its test user -> a new browser
+WorkerTools = Callable[[str, EngineConfig], AbstractAsyncContextManager[list[BaseTool]]]
 
 
 class WorkerResult(BaseModel):
@@ -136,7 +141,7 @@ def make_explore_scenarios_node(
     prompt: RenderedPrompt,
     *,
     settings: EngineConfig,
-    tools_factory: ToolsFactory,
+    tools_factory: WorkerTools,
 ) -> AsyncNode:
     """The main graph's node around the subgraph: WorkflowState in, test cases out. The two
     graphs have different states, so the node translates between them."""
@@ -153,23 +158,38 @@ def make_explore_scenarios_node(
 
         no_login: list[AutomationAgentError] = []
 
+        order = {s.id: i for i, s in enumerate(plan.scenarios)}
+        explored_as: dict[str, str] = {}  # scenario id -> name of its test user
+
         async def explore(scenario: Scenario) -> ExploredScenario:
+            async with reserved_user(settings, order[scenario.id]) as user:
+                if user is None:
+                    return await explore_as(scenario, settings, frozenset())
+                explored_as[scenario.id] = user.name
+                log.info("%s: explored as the test user %s", scenario.id, user.name)
+                taken = {u.username for u in settings.parallel_users} - {user.username}
+                return await explore_as(scenario, settings.as_user(user), frozenset(taken))
+
+        async def explore_as(
+            scenario: Scenario, own: EngineConfig, taken: frozenset[str]
+        ) -> ExploredScenario:
             if no_login:  # the next worker starts before LangGraph stops the graph
                 raise no_login[0]
             # An error leaving the browser's block would be wrapped by the MCP client's task
             # group in an ExceptionGroup: it is raised again, as it was, once it is closed.
             failure: Exception | None = None
             found: ExploredScenario | None = None
-            async with tools_factory("\n".join(scenario_lines(scenario))) as tools:
+            async with tools_factory("\n".join(scenario_lines(scenario)), own) as tools:
                 try:
                     found = await explore_scenario(
                         model,
                         tools,
                         prompt,
                         scenario,
-                        settings,
+                        own,
                         locators_file=locators_file,
                         memory=memory,
+                        taken=taken,
                     )
                 except Exception as exc:
                     failure = exc
@@ -190,7 +210,7 @@ def make_explore_scenarios_node(
 
         final = await build_explore_graph(explore).ainvoke(
             {"plan": plan, "scenarios": [], "completed": [], "results": [], "report": ""},
-            {"max_concurrency": settings.explore_workers},
+            {"max_concurrency": settings.explore_at_once},
         )
         results: list[WorkerResult] = final["results"]
         snapshots = [p for r in results for p in r.explored.snapshots]
@@ -240,6 +260,11 @@ def make_explore_scenarios_node(
             f"scenarios={len(results)} test_cases={len(cases)} snapshots={len(snapshots)} "
             f"locators={len(locator_lines(locators_file, snapshots=snapshots))} "
             f"tool_calls={len(calls)}"
+            + (
+                f" users={','.join(explored_as[s.id] for s in plan.scenarios)}"
+                if len(settings.parallel_users) > 1
+                else ""
+            )
             + (f" dropped={','.join(failures)}" if failures else "")
             + (f" wrong_pages={','.join(skipping)}" if skipping else "")
             + (f" ended_early={','.join(partly)}" if partly else "")

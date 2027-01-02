@@ -113,9 +113,9 @@ def test_the_automation_repo_is_added_when_it_is_configured() -> None:
 
 
 def test_a_single_index_works_without_a_yaml_file(tmp_path: Path) -> None:
-    _index(tmp_path, "shopflow", {"login.md": "login page"}, "internal")
+    _index(tmp_path, "app_knowledge", {"login.md": "login page"}, "internal")
     [s] = open_all(Settings(knowledge_chroma_dir=tmp_path), _embed_for)
-    assert (s.name, s.chunks) == ("shopflow", 1)
+    assert (s.name, s.chunks) == ("app_knowledge", 1)
 
 
 def test_nothing_connected_is_an_empty_list() -> None:
@@ -143,10 +143,10 @@ def test_a_failing_search_is_reported_and_the_rest_still_answers() -> None:
 
 
 def test_embedding_failure_is_a_failed_source(tmp_path: Path) -> None:
-    _index(tmp_path, "shopflow", {"login.md": "login page"}, "internal")
+    _index(tmp_path, "app_knowledge", {"login.md": "login page"}, "internal")
 
     def down(_text: str) -> Sequence[float]:
         raise ConnectionError("refused")
 
     sources = open_all(Settings(knowledge_chroma_dir=tmp_path), lambda _m: down)
-    assert search_all(sources, "login").failed == ("shopflow",)
+    assert search_all(sources, "login").failed == ("app_knowledge",)

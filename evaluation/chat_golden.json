@@ -9,6 +9,7 @@
   {"id": "postal-code-conflict-rephrased", "question": "Can I leave the postal code empty?", "sources": ["shopflow_checkout_notes.txt"], "contains": ["disagree"], "known_gap": "qwen2.5:14b misses this contradiction when the question is phrased as a yes/no (2026-12-12)"},
   {"id": "cart-after-logout", "question": "Is the cart kept after logging out and logging in again?", "sources": ["shopflow_cart_and_orders.pdf", "shopflow_requirements.json"], "contains": []},
   {"id": "cart-columns", "question": "Which columns does the cart page show?", "sources": ["shopflow_cart_and_orders.pdf", "shopflow_requirements.json"], "contains": ["Quantity"]},
+  {"id": "reset-cart", "question": "How can a user empty the whole cart at once?", "sources": ["shopflow_cart_and_orders.pdf", "shopflow_requirements.json", "shopflow_ui_messages.html"], "contains": ["Reset cart"]},
   {"id": "logout-message", "question": "Which message appears after logging out?", "sources": ["shopflow_product_overview.md", "shopflow_requirements.json", "shopflow_ui_messages.html"], "contains": ["You have been logged out"]},
   {"id": "login-page-object", "question": "Which page object covers the login page, and in which file is it?", "sources": ["pages/shopflow/login.page.ts"], "contains": ["LoginPage"]},
   {"id": "products-page-object", "question": "What does the ProductsPage page object offer?", "sources": ["pages/shopflow/products.page.ts"], "contains": []},

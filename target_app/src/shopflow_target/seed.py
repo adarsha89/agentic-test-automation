@@ -21,6 +21,8 @@ class SeedProduct:
 USERS: tuple[SeedUser, ...] = (
     SeedUser("standard_user", locked=False),
     SeedUser("locked_out_user", locked=True),  # REQ-AUTH-003
+    # For test automation: automation_user_01 to automation_user_10, each with its own cart
+    *(SeedUser(f"automation_user_{n:02d}", locked=False) for n in range(1, 11)),
 )
 
 # Two products share 9.99 on purpose: the price sorts need a name tie-break (REQ-CAT-002).

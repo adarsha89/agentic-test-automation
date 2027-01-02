@@ -121,8 +121,8 @@ def load_sources(path: Path) -> list[SourceConfig]:
 
 def embedding_id(model: str) -> str:
     """What a collection records: "nomic-embed-text" -> "ollama:nomic-embed-text"; a model
-    written as "openai:<name>" keeps its provider."""
-    return model if model.startswith("openai:") else f"ollama:{model}"
+    written as "openai:<name>" or "bedrock:<id>" keeps its provider."""
+    return model if model.startswith(("openai:", "bedrock:")) else f"ollama:{model}"
 
 
 def embeddings_for(model: str, settings: EngineConfig) -> Embeddings:
@@ -133,6 +133,12 @@ def embeddings_for(model: str, settings: EngineConfig) -> Embeddings:
             raise KnowledgeError(f"{model} needs an OpenAI API key")
         return OpenAIEmbeddings(
             model=model.removeprefix("openai:"), openai_api_key=settings.openai_api_key
+        )
+    if model.startswith("bedrock:"):
+        from langchain_aws import BedrockEmbeddings
+
+        return BedrockEmbeddings(
+            model_id=model.removeprefix("bedrock:"), region_name=settings.bedrock_region
         )
     return OllamaEmbeddings(model=model, base_url=settings.ollama_base_url or None)
 

@@ -2,7 +2,7 @@
 
 page_path.py asks whether every written step was really done. This asks the opposite: a small
 model walks the right way through the app and then writes the steps from memory, without "Add
-Coffee Mug to cart", so the test opens an empty cart (SHOP-15, 2026-12-26, twice). Pure code: it
+<item> to cart", so the test opens an empty cart (SHOP-15, 2026-12-26, twice). Pure code: it
 compares the recorded browser actions with the steps.
 
 Only actions that change something count: filling in a field, choosing an option, and clicks on

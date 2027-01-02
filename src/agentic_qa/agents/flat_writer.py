@@ -356,14 +356,13 @@ def make_flat_writer_node(
             result: GateResult, script: GeneratedScript, pages: Sequence[PageModel]
         ) -> GateResult:
             """automation.refuse_typed_passwords, for a test that fills the field itself."""
-            external = settings.target_kind == "external"
-            if (external and not settings.target_users) or not needs_login(scenario):
+            if not settings.target_users or not needs_login(scenario):
                 return result
-            instead = "credentials.<name>.password" if external else "demoPassword"
             made_up = tuple(
                 GateProblem(
                     script.path,
-                    f"this password does not exist: use the fixture, .fill({instead})",
+                    "this password does not exist: use the fixture, "
+                    ".fill(credentials.<name>.password)",
                     line,
                     "checks",
                 )

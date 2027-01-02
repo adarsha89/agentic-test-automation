@@ -10,7 +10,7 @@ from pydantic import Field
 from sqlalchemy import func, select
 
 from agentic_qa_server.api.auth import Access, S, Tester, Viewer
-from agentic_qa_server.api.common import audit, workspace_of
+from agentic_qa_server.api.common import audit, need_worker, workspace_of
 from agentic_qa_server.aws import prefix
 from agentic_qa_server.db.models import Upload
 from agentic_qa_server.schemas import MAX_KNOWLEDGE_FILES, UPLOAD_LIMITS, Model
@@ -72,6 +72,7 @@ async def create(workspace_id: uuid.UUID, body: NewUpload, a: Tester, s: S) -> d
         raise HTTPException(422, f"use one of these file types: {', '.join(sorted(types))}")
     if body.purpose == "knowledge":
         a.need("admin")
+        need_worker(s.settings)
         count = select(func.count(Upload.id)).where(
             Upload.workspace_id == w.id, Upload.purpose == "knowledge"
         )

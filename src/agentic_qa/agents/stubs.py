@@ -116,21 +116,21 @@ def make_failure_analysis(category: FailureCategory) -> Node:
     return failure_analysis
 
 
-_OLD = LocatorSpec(target=Locator(test_id="cart-badge"))
-_NEW = LocatorSpec(target=Locator(test_id="basket-count"))
+_OLD = LocatorSpec(target=Locator(test_id="item-badge"))
+_NEW = LocatorSpec(target=Locator(test_id="item-count"))
 
 
 def stub_patch(test_id: str) -> HealingPatch:
     return HealingPatch(
         test_id=test_id,
-        page_path="pages/cart.page.ts",
-        element="CartPage.badge",
+        page_path="pages/items.page.ts",
+        element="ItemsPage.badge",
         old_spec=_OLD,
         new_spec=_NEW,
-        old_locator="page.getByTestId('cart-badge')",
-        new_locator="page.getByTestId('basket-count')",
+        old_locator="page.getByTestId('item-badge')",
+        new_locator="page.getByTestId('item-count')",
         strategy="test_id",
-        probe_counts={"page.getByTestId('basket-count')": 1},
+        probe_counts={"page.getByTestId('item-count')": 1},
         affected_specs=(SCRIPT_PATH,),
         diff="stub",
         page_code="// stub",

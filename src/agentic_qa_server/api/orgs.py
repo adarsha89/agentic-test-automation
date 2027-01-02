@@ -11,7 +11,7 @@ from agentic_qa_server.api.auth import Admin, Me, S, Viewer, accept_invites
 from agentic_qa_server.api.common import audit, tokens_this_month
 from agentic_qa_server.api.workspaces import new_workspace
 from agentic_qa_server.db.models import Audit, Member, Org, Run, RunEvent, Secret, Upload, Workspace
-from agentic_qa_server.schemas import Model, Name, Role, WorkspaceConfig
+from agentic_qa_server.schemas import Logo, Model, Name, Role, WorkspaceConfig
 
 router = APIRouter()
 Email = Annotated[
@@ -57,7 +57,13 @@ async def me(s: S, who: Me) -> dict[str, Any]:
             .order_by(Org.name)
         )
         orgs = [{"id": r.id, "name": r.name, "role": r.role} for r in rows]
-    return {"email": who.email, "name": who.name, "orgs": orgs}
+    return {
+        "email": who.email,
+        "name": who.name,
+        "super_admin": who.super_admin,
+        "runs_available": s.settings.worker_available,
+        "orgs": orgs,
+    }
 
 
 @router.post("/orgs", status_code=201)
@@ -93,6 +99,23 @@ async def change_org(body: OrgSettings, a: Admin) -> None:
     for key, value in body.model_dump().items():
         setattr(found, key, value)
     audit(a, "org.changed", **body.model_dump())
+
+
+@router.get("/orgs/{org_id}/logo")
+async def logo(a: Viewer) -> dict[str, str | None]:
+    return {"logo": await a.db.scalar(select(Org.logo).where(Org.id == a.org_id))}
+
+
+@router.put("/orgs/{org_id}/logo", status_code=204)
+async def set_logo(body: Logo, a: Admin) -> None:
+    (await a.db.get_one(Org, a.org_id)).logo = body.logo
+    audit(a, "org.logo_changed")
+
+
+@router.delete("/orgs/{org_id}/logo", status_code=204)
+async def remove_logo(a: Admin) -> None:
+    (await a.db.get_one(Org, a.org_id)).logo = None
+    audit(a, "org.logo_removed")
 
 
 @router.get("/orgs/{org_id}/members")

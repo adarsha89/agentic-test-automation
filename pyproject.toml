@@ -123,4 +123,5 @@ server = [
     "pyjwt[crypto]>=2.15.1",
     "sqlalchemy[asyncio]>=2.1.10",
     "uvicorn>=0.56.0",
+    "langchain-aws>=1.10.6",
 ]
