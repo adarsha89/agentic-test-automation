@@ -11,24 +11,21 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from agentic_qa.engine.config import E2E_DEMO_PASSWORD, EngineConfig
+from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.runner import MAX_STDERR_CHARS, REPORT_NAME, RunOutput
-from agentic_qa.execution.shopflow import ShopFlowError, throwaway_shopflow
+from agentic_qa.execution.throwaway import AppStartError, throwaway_app
 from agentic_qa.state import RepoSuite
 
 # --list loads every spec (and the repo's env.ts) without a browser: any valid URL will do
 LIST_BASE_URL = "http://127.0.0.1:9"
-USERNAME = "standard_user"
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # what code sets itself, and what would change how Node or the browser starts
 _RESERVED = frozenset({"PATH", "HOME", "NODE_OPTIONS", "NODE_PATH", "BASE_URL", "LD_PRELOAD"})
 
 
 def _app_env(settings: EngineConfig) -> dict[str, str]:
-    """ShopFlow: the names the demo repo reads. Your own app: APP_REPO_TEST_ENV, with
-    {{user:NAME}} and {{secret:NAME}} replaced by that test user's values."""
-    if settings.target_kind != "external":
-        return {"SHOPFLOW_USERNAME": USERNAME, "SHOPFLOW_PASSWORD": E2E_DEMO_PASSWORD}
+    """APP_REPO_TEST_ENV, with {{user:NAME}} and {{secret:NAME}} replaced by that test user's
+    values."""
     values = {u.placeholder: u.password.get_secret_value() for u in settings.target_users}
     values |= {f"{{{{user:{u.name}}}}}": u.username for u in settings.target_users}
     env: dict[str, str] = {}
@@ -45,11 +42,11 @@ def _app_env(settings: EngineConfig) -> dict[str, str]:
 
 @contextmanager
 def target_app(settings: EngineConfig) -> Iterator[str]:
-    """The app's URL: a throwaway ShopFlow, or your own app, which already runs."""
-    if settings.target_kind == "external":
+    """The app's URL: a throwaway copy, or the app that already runs."""
+    if not settings.target_throwaway:
         yield settings.target_origin
     else:
-        with throwaway_shopflow(settings) as url:
+        with throwaway_app(settings) as url:
             yield url
 
 
@@ -104,7 +101,7 @@ def list_tests(folder: Path, settings: EngineConfig) -> dict[str, Any]:
 
 
 def run_repo_playwright(folder: Path, settings: EngineConfig, suite: RepoSuite) -> RunOutput:
-    """The selected tests, against a throwaway ShopFlow started for this run."""
+    """The selected tests, against the app under test."""
     results = folder / "test-results"
     report_file = results / REPORT_NAME
     report_file.unlink(missing_ok=True)
@@ -130,7 +127,7 @@ def run_repo_playwright(folder: Path, settings: EngineConfig, suite: RepoSuite) 
                 code, stderr = done.returncode, done.stderr
             except subprocess.TimeoutExpired:
                 code, stderr = 124, f"timed out after {settings.execution_timeout_s} s"
-    except ShopFlowError as exc:
+    except AppStartError as exc:
         code, stderr = 125, str(exc)
     duration_ms = int((time.monotonic() - start) * 1000)
     try:

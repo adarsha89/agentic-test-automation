@@ -1,3 +1,5 @@
+import type { Role } from './types';
+
 // The customer's words for what the engine calls things.
 export const STEP: Record<string, string> = {
   start: 'Started',
@@ -48,7 +50,7 @@ export const NEXT: Record<string, string> = {
   requirement: 'Planning test scenarios',
   clarify_requirement: 'Reading the story again',
   test_design: 'Exploring the app and writing tests',
-  approve_change_plan: 'Exploring the app and writing tests',
+  approve_change_plan: 'Going on as you decided: exploring the app, or correcting the plan',
   approve_scripts: 'Going on as you decided: running the tests, or filing the bugs you approved',
   file_mismatch_bugs: 'Asking you to review the tests again',
   execution: 'Looking at the results',
@@ -72,7 +74,7 @@ export const GATE: Record<string, { title: string; approve: string; effect: stri
   approve_change_plan: {
     title: 'Review the change plan',
     approve: 'Approve plan',
-    effect: 'The tests are then written to this plan. Nothing in GitHub changes.',
+    effect: 'The tests are then written to this plan. Nothing in GitHub changes. Rejecting ends the run.',
   },
   approve_scripts: {
     title: 'Review the tests',
@@ -160,6 +162,13 @@ export const ACTION: Record<string, string> = {
   'run.answered': 'Answered a question',
   'run.decided': 'Reviewed a run',
   'run.repair_requested': 'Asked for a repair',
-  'run.changes_requested': 'Asked for changes to the tests',
+  'run.changes_requested': 'Asked for changes',
   'run.cancelled': 'Cancelled a run',
+};
+
+export const ROLES: Record<Role, string> = {
+  viewer: 'Viewer: reads runs and reports',
+  tester: 'Tester: also starts runs and answers questions',
+  reviewer: 'Reviewer: also approves tests, repairs, bugs and pull requests',
+  admin: 'Admin: also manages settings, knowledge, members and budget',
 };

@@ -38,6 +38,7 @@ from agentic_qa_server.connections.github import GitHub, GitHubError
 from agentic_qa_server.connections.knowledge import open_all
 from agentic_qa_server.connections.publish import make_publish
 from agentic_qa_server.db.models import Run, now
+from agentic_qa_server.isolation.fargate import runner_for
 from agentic_qa_server.isolation.runner import IsolatedRunner, RunnerError
 from agentic_qa_server.schemas import UPLOAD_LIMITS, NewRun, WorkspaceConfig
 from agentic_qa_server.settings import ServerSettings
@@ -54,7 +55,7 @@ from agentic_qa_server.worker.review import (
     results,
     review,
 )
-from agentic_qa_server.worker.store import Store, usage_of
+from agentic_qa_server.worker.store import Store, Used, usage_of
 from agentic_qa_server.worker.tracing import WorkerTracer
 
 log = logging.getLogger("worker")
@@ -77,7 +78,7 @@ class Meter(BaseCallbackHandler):
 
     def __init__(self, left: int) -> None:
         self.left = left
-        self.new = [0, 0]  # not yet written to the database
+        self.new: Used = (0, 0, 0, 0)  # not yet written to the database
         self.stopped = False
 
     def _check(self, *_: Any, **__: Any) -> None:
@@ -97,12 +98,12 @@ class Meter(BaseCallbackHandler):
                 usage = usage_of(
                     getattr(getattr(generation, "message", None), "usage_metadata", None)
                 )
-                self.new[0] += usage[0]
-                self.new[1] += usage[1]
-                self.left -= sum(usage)
+                read, written = self.new[2] + usage[2], self.new[3] + usage[3]
+                self.new = (self.new[0] + usage[0], self.new[1] + usage[1], read, written)
+                self.left -= usage[0] + usage[1]  # cached tokens are part of the input
 
-    def take(self) -> tuple[int, int]:
-        used, self.new = (self.new[0], self.new[1]), [0, 0]
+    def take(self) -> Used:
+        used, self.new = self.new, (0, 0, 0, 0)
         return used
 
 
@@ -135,9 +136,7 @@ class RunWorker:
             return not claim.busy
         run = claim.run
         meter = Meter(await self.store.budget_left(org))
-        runner = IsolatedRunner(
-            self.settings.launcher_url, self.settings.launcher_token.get_secret_value(), run_id.hex
-        )
+        runner = runner_for(self.settings, run_id.hex)
         work = asyncio.create_task(self._work(run, meter, runner))
         beat = asyncio.create_task(self._beat(run, meter))
         try:

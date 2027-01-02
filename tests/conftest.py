@@ -10,9 +10,9 @@ from pathlib import Path
 import httpx
 import pytest
 from ai_qe_core.testing import isolate_env
-from pydantic import SecretStr
 
 from agentic_qa.config import PROJECT_ROOT, SANDBOX_ROOT, Settings, get_settings
+from tests.fakes import shop_users
 
 # Beyond ai-qe-core's defaults (OPENAI_, ANTHROPIC_, LANGFUSE_, AWS_, …):
 # APP_      our own settings (Step 2)
@@ -57,7 +57,8 @@ def sandbox_settings() -> Iterator[Settings]:
             sandbox_dir=root,
             snapshots_dir=root / "_snapshots",  # never the real store; "_" is no run id
             repo_runs_dir=root / "_repo_runs",
-            demo_password=SecretStr("s3cret-demo"),
+            target_throwaway=True,
+            target_users=shop_users("s3cret-demo"),
         )
     finally:
         shutil.rmtree(root, ignore_errors=True)

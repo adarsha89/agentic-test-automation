@@ -207,6 +207,54 @@ def test_imports_may_use_files_written_in_the_same_answer() -> None:
     assert _problems(_answer(**{"tests/login-errors.spec.ts": uses_new})) == []
 
 
+DIRECT = "import { expect, test } from '@playwright/test';\n\n"
+PLAIN = "test('SC-2: x', { tag: '@KAN-7' }, async ({ page }) => {\n  await page.goto('/');\n});\n"
+
+
+@pytest.mark.parametrize(
+    ("head", "refused"),
+    [
+        (DIRECT, True),
+        (
+            'import {\n  test as it,\n  expect,\n} from "@playwright/test";\nconst test = it;\n',
+            True,
+        ),
+        ("import * as pw from '@playwright/test';\nconst { test } = pw;\n", True),
+        (
+            "import { test } from '../fixtures';\nimport { expect } from '@playwright/test';\n",
+            False,
+        ),
+        (
+            "import { test } from '../fixtures';\nimport type { Page } from '@playwright/test';\n",
+            False,
+        ),
+        (
+            "import { test } from '../fixtures';\n// import { test } from '@playwright/test';\n",
+            False,
+        ),
+    ],
+)
+def test_a_new_spec_uses_the_repos_own_test(head: str, refused: bool) -> None:
+    problems = _problems(_answer(**{"tests/login-errors.spec.ts": head + PLAIN}))
+    assert len(problems) == int(refused)
+    if refused:
+        assert "from the repo's own fixtures ('../fixtures'), not from Playwright" in problems[0]
+
+
+def test_playwrights_test_is_fine_without_own_fixtures_or_where_it_was(tmp_path: Path) -> None:
+    path = "tests/a.spec.ts"
+    draft = RepoChangesDraft.model_validate({"files": [{"path": path, "content": DIRECT + PLAIN}]})
+    assert repo_change_problems(draft, {path: "create"}, tmp_path, set()) == []
+    (tmp_path / "tests").mkdir()
+    (tmp_path / path).write_text(DIRECT + PLAIN)
+    (tmp_path / "fixtures.ts").write_text(_current("fixtures/index.ts"))
+    known = {path, "fixtures.ts"}
+    assert repo_change_problems(draft, {path: "extend"}, tmp_path, known) == []
+    (tmp_path / path).unlink()  # a new spec in the same repo
+    (problem,) = repo_change_problems(draft, {path: "create"}, tmp_path, {"fixtures.ts"})
+    assert "('../fixtures')" in problem
+
+
 def test_no_only_no_new_skip_no_password_and_a_spec_has_tests() -> None:
     only = NEW_SPEC.replace("test('SC-2", "test.only('SC-2")
     skip = NEW_SPEC + "test.skip('later', async () => {});\n"
@@ -219,7 +267,7 @@ def test_no_only_no_new_skip_no_password_and_a_spec_has_tests() -> None:
         "tests/login-errors.spec.ts: no new skipped or fixme tests"
     ]
     assert _problems(_answer(**{"tests/login-errors.spec.ts": secret}), ("s3cret-demo",)) == [
-        "tests/login-errors.spec.ts: contains the demo password; take credentials from the "
+        "tests/login-errors.spec.ts: contains a test user's password; take credentials from the "
         "repo's data / env files instead"
     ]
     assert _problems(_answer(**{"tests/login-errors.spec.ts": empty})) == [

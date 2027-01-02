@@ -1,0 +1,26 @@
+{
+  "target_app_name": "ShopFlow",
+  "target_app_description": "a web shop",
+  "target_base_url": "http://127.0.0.1:8000",
+  "target_start_path": "/login",
+  "target_throwaway": true,
+  "target_map_file": "target_app/app_map.md",
+  "target_users": [
+    { "name": "standard", "username": "standard_user", "password": "e2e-demo-password" },
+    { "name": "locked", "username": "locked_out_user", "password": "e2e-demo-password" },
+    { "name": "automation_01", "username": "automation_user_01", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_02", "username": "automation_user_02", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_03", "username": "automation_user_03", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_04", "username": "automation_user_04", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_05", "username": "automation_user_05", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_06", "username": "automation_user_06", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_07", "username": "automation_user_07", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_08", "username": "automation_user_08", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_09", "username": "automation_user_09", "password": "e2e-demo-password", "parallel": true },
+    { "name": "automation_10", "username": "automation_user_10", "password": "e2e-demo-password", "parallel": true }
+  ],
+  "repo_test_env": {
+    "SHOPFLOW_USERNAME": "{{user:standard}}",
+    "SHOPFLOW_PASSWORD": "{{secret:standard}}"
+  }
+}

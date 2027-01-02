@@ -10,6 +10,10 @@ export class ApiError extends Error {
   }
 }
 
+/** A gateway answered instead of the API: the app is switched off (or restarting). */
+export const isOffline = (error: unknown) =>
+  error instanceof ApiError && [502, 503, 504].includes(error.status);
+
 export async function api<T = void>(method: string, path: string, body?: unknown): Promise<T> {
   let answer: Response;
   try {

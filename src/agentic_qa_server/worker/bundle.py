@@ -53,8 +53,6 @@ TSCONFIG = {
 ENV = """# Copy this file to .env and fill it in. Never commit .env.
 # The address of your test application:
 E2E_BASE_URL=
-# The password of the demo shop's users, if the tests use demoPassword:
-E2E_DEMO_PASSWORD=
 # Your test users by name, if the tests use credentials. One line of JSON, in single quotes:
 # E2E_CREDENTIALS='{"admin": {"username": "", "password": ""}}'
 # Other origins your application needs (a login domain, a CDN), separated by commas:

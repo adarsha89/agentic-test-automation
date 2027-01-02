@@ -513,7 +513,7 @@ def test_a_reserved_name_says_why_and_what_to_use_instead(model: type[Any]) -> N
         model.model_validate(data)
     text = str(caught.value)
     assert "goto is the built-in goto() that opens the page's url_path" in text
-    assert "proceedToCheckout" in text
+    assert "openDetails" in text
 
 
 # SHOP-17, 2026-12-09: qwen2.5 named the Finish button and the action that clicks it `finish`.

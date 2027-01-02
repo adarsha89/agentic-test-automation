@@ -119,13 +119,13 @@ button {
   transition: background .15s, box-shadow .15s;
 }
 button:hover { background: var(--brand-dark); box-shadow: 0 4px 12px rgb(79 70 229 / 25%); }
-/* secondary: remove and log out */
-form[action$="/remove"] button, nav button {
+/* secondary: remove, reset cart and log out */
+form[action$="/remove"] button, form[action="/cart/reset"] button, nav button {
   color: var(--ink);
   background: #fff;
   border-color: #cbd5e1;
 }
-form[action$="/remove"] button:hover, nav button:hover { background: #f8fafc; box-shadow: none; }
+form[action$="/remove"] button:hover, form[action="/cart/reset"] button:hover, nav button:hover { background: #f8fafc; box-shadow: none; }
 
 /* link-buttons */
 [data-testid="checkout-link"] {
@@ -213,6 +213,7 @@ th { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: 
 tbody tr:last-child td { border-bottom: 0; }
 td form { margin: 0; }
 td button { padding: .4rem .8rem; font-size: .875rem; }
+form[action="/cart/reset"] { margin: 1rem 0; }
 
 form[action="/checkout"], dl, [data-testid="overview-items"], [data-testid="order-list"],
 [data-testid="cart-empty"], [data-testid="orders-empty"] {

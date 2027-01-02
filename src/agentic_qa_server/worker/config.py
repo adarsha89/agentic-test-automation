@@ -1,5 +1,7 @@
 """A run's EngineConfig, from the settings it started with (H4) and secrets decrypted now."""
 
+import json
+import re
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -7,18 +9,23 @@ from typing import Any
 
 from pydantic import HttpUrl, SecretStr
 
-from agentic_qa.engine.config import E2E_DEMO_PASSWORD, SANDBOX_ROOT, EngineConfig, TargetUser
+from agentic_qa.engine.config import PROJECT_ROOT, SANDBOX_ROOT, EngineConfig, TargetUser
 from agentic_qa_server.schemas import WorkspaceConfig
 from agentic_qa_server.settings import ServerSettings
 
-# What the sample repository's config/env.ts reads (it was written for the demo shop)
-SAMPLE_USERNAME, SAMPLE_PASSWORD = "SHOPFLOW_USERNAME", "SHOPFLOW_PASSWORD"
+# The demo app, as EngineConfig fields. The sample repository was written for it: its
+# config/env.ts reads the variables of `repo_test_env`.
+DEMO_FILE = PROJECT_ROOT / "target_app" / "target.json"
 EXPLORE_MEMORY = "explore-memory.json"  # what exploring learnt about the workspace's app
-DEMO_PORT = 8000  # of ShopFlow inside the runner that explores it
 
 
 def work_root(run_id: uuid.UUID) -> Path:
     return SANDBOX_ROOT / "work" / run_id.hex
+
+
+def demo_target() -> dict[str, Any]:
+    values: dict[str, Any] = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
+    return values
 
 
 def repo_env(workspace: WorkspaceConfig) -> dict[str, str]:
@@ -30,8 +37,8 @@ def repo_env(workspace: WorkspaceConfig) -> dict[str, str]:
     users = workspace.target.users
     name = users[0].name if users else ""
     sample = {
-        SAMPLE_USERNAME: f"{{{{user:{name}}}}}" if name else "none",
-        SAMPLE_PASSWORD: f"{{{{secret:{name}}}}}" if name else "none",
+        variable: re.sub(r":\w+(?=\}\})", f":{name}", value) if name else "none"
+        for variable, value in demo_target()["repo_test_env"].items()
     }
     return {**sample, **given}
 
@@ -54,8 +61,9 @@ def engine_config(
         "chat_model": settings.chat_model,
         "write_llm_provider": settings.write_llm_provider,
         "write_chat_model": settings.write_chat_model,
-        "explore_subgraph": settings.llm_provider == "ollama" or settings.explore_subgraph,
-        # an external app is shared: test cases with the same user would change each other's cart
+        "explore_subgraph": settings.explores_per_scenario,
+        # an external app is shared, and nothing says which of its users can stand in for the
+        # first one. The demo app: no more than its parallel users (EngineConfig.explore_at_once)
         "explore_workers": 1 if t.kind == "external" else settings.explore_workers,
         "flat_tests": settings.flat_tests,
         "ollama_base_url": settings.ollama_base_url,
@@ -66,12 +74,17 @@ def engine_config(
         "request_timeout_s": settings.request_timeout_s,
         "anthropic_api_key": settings.anthropic_api_key,
         "openai_api_key": settings.openai_api_key,
+        "bedrock_region": settings.bedrock_region,
         "price_input_per_mtok": settings.price_input_per_mtok,
         "price_output_per_mtok": settings.price_output_per_mtok,
+        "price_cache_read_per_mtok": settings.price_cache_read_per_mtok,
+        "price_cache_write_per_mtok": settings.price_cache_write_per_mtok,
         "knowledge_embedding_model": settings.embedding_model,
         "target_app_name": t.name,
         "target_app_description": t.description,
         "target_start_path": t.start_path,
+        # the customer's own map; for the demo app it replaces the one in DEMO_FILE
+        "target_map": workspace.app_map.text if workspace.app_map else "",
         "capture_snapshots": True,  # self-healing of later runs needs them
         # never over the server's limit, which may be lower than its default
         "max_scenarios": min(max_scenarios or settings.default_scenarios, settings.max_scenarios),
@@ -82,7 +95,6 @@ def engine_config(
     }
     if t.kind == "external":
         values |= {
-            "target_kind": "external",
             "target_base_url": HttpUrl(t.base_url),
             "target_allowed_origins": t.allowed_origins,
             "target_users": tuple(
@@ -96,11 +108,7 @@ def engine_config(
             "repo_test_env": repo_env(workspace),
         }
     else:
-        values |= {
-            "target_base_url": HttpUrl(f"http://127.0.0.1:{DEMO_PORT}"),
-            "demo_password": SecretStr(E2E_DEMO_PASSWORD),
-            "target_ui_variant": t.demo_variant,
-        }
+        values |= {**demo_target(), "target_ui_variant": t.demo_variant}
     if workspace.jira and "jira" in secrets:
         values |= {
             "jira_url": HttpUrl(workspace.jira.url),

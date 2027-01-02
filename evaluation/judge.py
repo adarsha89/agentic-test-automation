@@ -176,6 +176,71 @@ def root_cause_support(settings: Settings) -> GEval:
     )
 
 
+def plan_fits_request(settings: Settings) -> GEval:
+    """Black box: the customer's words against the test cases on the run page."""
+    return GEval(
+        name="Plan fits the request",
+        evaluation_steps=[
+            "Read in the input what the customer asked to test: a story, and sometimes files, "
+            "what to cover, and an answer to an open question.",
+            "Check the test cases in the actual output test every behaviour asked for. When the "
+            "input says what to cover, only that part is asked for.",
+            "When the customer's answer settles or corrects a value, only that value counts.",
+            "Check no test case expects a value, message or feature the input does not state. "
+            "Ordinary steps to get there, such as opening a page or logging in, are fine.",
+            "Give a high score only if all asked for is tested and nothing is invented.",
+        ],
+        evaluation_params=[SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT],
+        model=judge(settings),
+        threshold=THRESHOLD,
+        async_mode=False,
+    )
+
+
+def criteria_fit_request(settings: Settings) -> GEval:
+    """White box: like requirement_faithfulness, for a request of several parts."""
+    return GEval(
+        name="Criteria fit the request",
+        evaluation_steps=[
+            "Read in the input everything the customer said: a story, and sometimes files and an "
+            "answer to an open question. All parts count the same as the story.",
+            "When the customer's answer settles or corrects a value, only that value is right. A "
+            "criterion with the replaced value is wrong.",
+            "Check the acceptance criteria in the actual output capture every behaviour that is "
+            "still valid.",
+            "Check no criterion adds a behaviour, value or message that no part of the input "
+            "states.",
+            "Give a high score only if all of this holds.",
+        ],
+        evaluation_params=[SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT],
+        model=judge(settings),
+        threshold=THRESHOLD,
+        async_mode=False,
+    )
+
+
+def failure_explained(settings: Settings) -> GEval:
+    """Black box: the explanation on the failure screen against the known cause."""
+    return GEval(
+        name="Failure explained",
+        evaluation_steps=[
+            "Read the failed test and its error in the input, the explanation the customer gets "
+            "in the actual output, and the real cause in the expected output.",
+            "Check the explanation names the same cause. Other words are fine.",
+            "Ignore how detailed the suggested fix is: the tool never sees the app's code.",
+            "Give a high score if the cause is the same, a low score if it is another one.",
+        ],
+        evaluation_params=[
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.EXPECTED_OUTPUT,
+        ],
+        model=judge(settings),
+        threshold=THRESHOLD,
+        async_mode=False,
+    )
+
+
 def prompt_alignment(settings: Settings, instructions: tuple[str, ...]) -> PromptAlignmentMetric:
     """The registry's atomic rules (prompts/registry.py) are the instructions scored."""
     return PromptAlignmentMetric(

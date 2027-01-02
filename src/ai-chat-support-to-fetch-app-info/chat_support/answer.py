@@ -8,7 +8,7 @@ ask() never raises for a failing model or source; the Reply says what went wrong
 
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -90,13 +90,15 @@ def _recent(history: Sequence[Turn]) -> list[Turn]:
     return [Turn(t.question, _CITATION.sub("", t.answer)) for t in history[-HISTORY_TURNS:]]
 
 
-def rewrite(question: str, history: Sequence[Turn], model: BaseChatModel) -> str:
+def rewrite(
+    question: str, history: Sequence[Turn], model: BaseChatModel, app: Mapping[str, str] = {}
+) -> str:
     """A follow-up ("and for guests?") as a question that can be searched on its own."""
     if not history:
         return question
     talk = "\n".join(f"user: {t.question}\nassistant: {t.answer}" for t in _recent(history))
     messages = [
-        SystemMessage(REWRITE.render().text),
+        SystemMessage(REWRITE.render(app).text),
         HumanMessage(f"{block('conversation', talk)}\n{block('question', question)}"),
     ]
     try:
@@ -108,10 +110,13 @@ def rewrite(question: str, history: Sequence[Turn], model: BaseChatModel) -> str
 
 
 def answer_messages(
-    question: str, history: Sequence[Turn], evidence: Sequence[Evidence]
+    question: str,
+    history: Sequence[Turn],
+    evidence: Sequence[Evidence],
+    app: Mapping[str, str] = {},
 ) -> list[BaseMessage]:
     """Evidence goes in the last message only; the system prompt never changes."""
-    messages: list[BaseMessage] = [SystemMessage(ANSWER.render().text)]
+    messages: list[BaseMessage] = [SystemMessage(ANSWER.render(app).text)]
     for t in _recent(history):
         messages += [HumanMessage(t.question), AIMessage(t.answer)]
     last = [block("evidence", evidence_text(evidence)), block("question", question), REMINDER]
@@ -119,12 +124,18 @@ def answer_messages(
 
 
 def ask(
-    question: str, history: Sequence[Turn], sources: Sequence[Source], model: BaseChatModel
+    question: str,
+    history: Sequence[Turn],
+    sources: Sequence[Source],
+    model: BaseChatModel,
+    *,
+    app_name: str | None = None,
 ) -> Reply:
+    app = {"target_app_name": app_name} if app_name else {}
     if not any(s.retriever for s in sources):
         names = tuple(s.name for s in sources)
         return Reply("error", "No source can be searched. See the sidebar.", failed=names)
-    query = rewrite(question, history, model)
+    query = rewrite(question, history, model, app)
     found = search_all(sources, query[:MAX_QUERY_CHARS])
     if not found.searched:  # an outage must not look like missing information
         text = "The sources could not be searched. Is Ollama running? It embeds every question."
@@ -133,7 +144,7 @@ def ask(
         return Reply("not_found", NOT_FOUND, query, failed=found.failed)
     evidence = tuple(Evidence(f"S{n}", c) for n, c in enumerate(found.chunks, start=1))
     try:
-        text = model.invoke(answer_messages(question, history, evidence)).text.strip()
+        text = model.invoke(answer_messages(question, history, evidence, app)).text.strip()
     except Exception as exc:
         log.exception("the model call failed")
         why = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]

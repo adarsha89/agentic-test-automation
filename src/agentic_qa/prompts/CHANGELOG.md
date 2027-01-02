@@ -511,6 +511,15 @@ justified promoting it (Step 10 adds the scores).
   The review shows the story tag in any case (code, not the model). Nothing else changed.
   Not yet measured.
 
+### v3 (2026-12-30)
+
+- At the user's request: SHOP-15's change plan (run 31404a38) had its spec import `test` from
+  `@playwright/test` and use the repo's `authenticatedPage`, which only the repo's own `test`
+  has. One rule: with a fixtures file in the profile, specs take `test` and `expect` from it.
+  repo_write refuses the wrong import in the code anyway; this saves its attempts.
+- Not yet measured: a comparison with v2 was stopped before v3 answered, because a run needed the
+  GPU. The one v2 answer it gave had no wrong import, so the fault does not come every time.
+
 ## repo_write
 
 ### v1 (2026-12-10)
@@ -660,3 +669,47 @@ timeout, P10-2). Prompt alignment is reported only (D58). Report:
   (automation/flat.py). A second small call names the methods; its answer is optional.
 - Hypothesis: a test and its page objects can't disagree when one is made from the other, so fewer
   answers are refused, and a local model has less to write.
+
+## one set of prompts for every app (2026-12-29)
+
+requirement_analysis v5, test_design v5, test_design_hosted v5, automation_explore v7,
+automation_explore_scenario v7, automation_explore_scenario_hosted v2, automation_write v21,
+automation_write_hosted v17, automation_flat_test v3, automation_group_methods v2,
+failure_analysis v4, self_healing v3, repo_write v3, repo_write_file v2
+
+- The rule: outside `target_app/` nothing knows ShopFlow, and that includes what a model reads.
+- The ShopFlow prompts and their `*_external` twins are one again, under the plain name, made from
+  the external text: the users come in `<test_users>`, a test gets them from `credentials`. The
+  `*_external` names can't be loaded any more; their files stay as history.
+- The examples come from no shop: "Item A" and "Edit" for "Coffee Mug" and "Add to basket",
+  "Delete became Remove" for "cart became basket". Same for the examples in the JSON schemas.
+- "The app keeps its data" is now "may keep", and an exact count is fine when the plan states it: a
+  throwaway app is empty at the start, and its tests do check counts.
+- The name of the app defaults to "the application under test" instead of ShopFlow.
+- `tests/test_no_target_app_names.py` checks the current prompts and the schemas.
+- Also in requirement_analysis v5: never ask for test data, a starting state the tester can choose, or an
+  amount the story gives in words. Without these two rules it asked 3 blocking questions about SHOP-14 in
+  5 of 5 runs (v4: 0 of 5).
+- Measured with `gpt-oss:20b` (2026-12-29), one run each unless stated:
+  - failure_analysis: 15 of 16 labelled cases (v3: 13 of 16; one of its misses may be a crashed call).
+  - requirement_analysis v5, final text, 6 stories: no blocking question on 4 clear ones, and it asks
+    about the missing limit and the contradiction in the other 2. v4 asked one needless question.
+  - test_design v5: 2 scenarios for SHOP-14, all criteria covered, like v4.
+  - automation_explore_scenario v7, SHOP-14: 38 and 42 model calls, 292 and 724 s; one scenario of the
+    second run ended early on an unreadable tool call.
+  - automation_write v21, SHOP-14, one run: SC-1 not written (answer too long, then a locator field that
+    is not allowed); SC-2 written, but failed: it used "Reset cart", which an empty cart does not show.
+    No run with the old prompts to compare with.
+- Not measured: the hosted, flat-test, repo_write and self_healing versions.
+
+## simplest test data (2026-12-29)
+
+### test_design v6 / test_design_hosted v6
+
+- New rule: as few records as the scenario needs, one of each, unless the requirement asks for more.
+- Why: in run fb9c54d2 (SHOP-14, `gpt-oss:20b`) v5 planned "Product B (quantity 2)". The app's pages can't
+  do that, so the writer kept asking for a page nobody had seen and its answers were refused.
+- Measured on SHOP-14 with `gpt-oss:20b`, 2 tries per cell, v5/v6 with the old/new ShopFlow documents: no plan had a quantity
+  above 1, not even v5's 3 plans. So the fault of run fb9c54d2 was not reproduced, and this does not prove the rule helps.
+  v6 with the new documents was the only cell that said "one" of each product (2 of 2). Two of the 8 calls timed out while
+  a real run used the same model. test_design_hosted v6 is not measured.

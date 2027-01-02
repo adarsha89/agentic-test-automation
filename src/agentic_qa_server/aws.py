@@ -22,7 +22,9 @@ class Aws:
             retries={"max_attempts": 3, "mode": "standard"},
             connect_timeout=5,
             read_timeout=30,
-            s3={"addressing_style": "path"} if settings.aws_endpoint_url else {},
+            # virtual: links name the bucket's own region. Without it they use the global address,
+            # which redirects for a new bucket, and a browser's upload does not survive that
+            s3={"addressing_style": "path" if settings.aws_endpoint_url else "virtual"},
             proxies={},  # AWS is reached directly, never through the customers' way out
         )
 

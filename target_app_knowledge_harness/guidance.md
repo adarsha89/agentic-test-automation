@@ -17,15 +17,19 @@ langchain-ollama 1.2.0, neo4j driver 6.4.1, Neo4j 5.26.35 Community.
 
 | # | Step | Verify | Status |
 |---|---|---|---|
-| 1 | Project, settings, Neo4j | `docker compose ps` says healthy | Not started |
-| 2 | Read-only boundary | `uv run pytest tests/test_guard_and_backend.py` | Not started |
-| 3 | Index: code to facts | `uv run pytest tests/test_index.py` | Not started |
-| 4 | Graph: load and query | `uv run pytest -m integration` | Not started |
-| 5 | Agent tools | import check | Not started |
-| 6 | Checked answers | `uv run pytest tests/test_answer.py` | Not started |
-| 7 | The deep agent | `uv run pytest tests/test_agent.py` | Not started |
-| 8 | Command line | `uv run app-knowledge ask "..."` | Not started |
+| 1 | Project, settings, Neo4j | `docker compose ps` says healthy | Written by the coach 2026-12-28; container not started yet |
+| 2 | Read-only boundary | `uv run pytest tests/test_guard_and_backend.py` | Written by the coach 2026-12-28; tests pass |
+| 3 | Index: code to facts | `uv run pytest tests/test_index.py` | Written by the coach 2026-12-28; tests pass |
+| 4 | Graph: load and query | `uv run pytest -m integration` | Written by the coach 2026-12-28; tests pass on a scratch Neo4j |
+| 4b | Customer workflows (optional) | `uv run pytest tests/test_workflows.py` | Written by the coach 2026-12-28; tests pass |
+| 5 | Agent tools | import check | Written by the coach 2026-12-28; tested through step 7 |
+| 6 | Checked answers | `uv run pytest tests/test_answer.py` | Written by the coach 2026-12-28; tests pass |
+| 7 | The deep agent | `uv run pytest tests/test_agent.py` | Written by the coach 2026-12-28; tests pass |
+| 8 | Command line | `uv run app-knowledge ask "..."` | Written by the coach 2026-12-28; `ask` tried on 2 questions: 1 right, 1 incomplete; `build` not tried |
 | 9 | Evaluation | `uv run pytest -m eval evaluation` | Not started |
+| 10 | Map for the explorer | `uv run pytest tests/test_app_map.py` | Written by the coach 2026-12-29; tests pass; explored SHOP-14 three times each way: no clear benefit (see build-progress.md) |
+| 11 | Live access for the app | A run's events name the live map | Planned 2026-12-30; not started |
+| 12 | Triggers that refresh the knowledge | An edit shows in the next answer | Planned 2026-12-30; not started |
 
 ## How it works
 
@@ -43,6 +47,7 @@ build   topic ──> deep agent ──subagent researches──> writes /knowle
 | Layer | Owns | Never does |
 |---|---|---|
 | `extract_*.py`, `index.py` | Turning source into facts | Import or run target_app; talk to Neo4j; use a model |
+| `workflows.py` (optional) | Customer journeys, checked against the facts | Guess a journey; talk to Neo4j |
 | `graph.py` | Every Cypher statement, limits | Know about agents |
 | `tools.py` | Turning results and errors into text | Contain query logic |
 | `backend.py`, `guard.py` | What the agent can touch on disk | Trust the prompt |
@@ -109,6 +114,7 @@ build-backend = "uv_build"
 [tool.ruff]
 line-length = 110
 target-version = "py313"
+extend-exclude = ["*.md"]  # ruff format would rewrite the code samples in guidance.md
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
@@ -607,7 +613,8 @@ from app_knowledge.facts import Facts, Node
 
 HTTP = {"get", "post", "put", "patch", "delete"}
 REQ = re.compile(r"REQ-([A-Z]+)-(\d{3})(?:\.\.(\d{3}))?")
-CREATE = re.compile(r"CREATE TABLE(?: IF NOT EXISTS)? (\w+)", re.I)
+# (?!IF\b): prose such as "CREATE TABLE IF NOT EXISTS + seed" in a docstring isn't a table named IF.
+CREATE = re.compile(r"CREATE TABLE(?: IF NOT EXISTS)? (?!IF\b)(\w+)", re.I)
 WRITES = re.compile(r"(?:INSERT INTO|DELETE FROM|UPDATE)\s+(\w+)", re.I)
 READS = re.compile(r"(?<!DELETE )(?:FROM|JOIN)\s+(\w+)", re.I)
 TEST_ID = re.compile(r'data-testid="([^"]+)"')
@@ -1083,7 +1090,7 @@ from pathlib import Path
 
 import pytest
 
-from app_knowledge.extract_python import match_route, requirement_ids
+from app_knowledge.extract_python import CREATE, match_route, requirement_ids
 from app_knowledge.facts import Edge, Facts
 from app_knowledge.index import build_facts, read_sources
 
@@ -1141,6 +1148,11 @@ def test_delete_is_not_also_a_read(facts: Facts) -> None:
     assert Edge(clear, "READS", "table:cart_items") not in facts.edges
 
 
+def test_prose_about_create_table_is_not_a_table() -> None:
+    assert CREATE.findall("CREATE TABLE IF NOT EXISTS + idempotent seed") == []
+    assert CREATE.findall("CREATE TABLE IF NOT EXISTS users (") == ["users"]
+
+
 def test_line_numbers_survive_jinja_removal(facts: Facts) -> None:
     assert facts.nodes["testid:basket"].line_start == 3
 
@@ -1169,7 +1181,7 @@ def test_literal_route_wins() -> None:
 |---|---|---|---|---|
 | target_app | The small app from `conftest.py` | One example of each relation | `DELETE` counted as a read, a v2 comparison read as a test id | `ast`, `HTMLParser` |
 
-**Verify on the real app too.** Expect 264 nodes and 527 edges until ShopFlow changes:
+**Verify on the real app too.** Expect 263 nodes and 527 edges until ShopFlow changes:
 
 ```bash
 uv run pytest tests/test_index.py
@@ -1489,6 +1501,393 @@ uv run pytest -m integration    # replaces the graph with test data
 - Forgetting to index again after the integration tests. Step 8's `ask` notices and stops.
 - Changing the full-text index definition and seeing no effect: `IF NOT EXISTS` keeps the old one.
   Run `DROP INDEX entity_text` in the browser first.
+
+---
+
+# Step 4b (optional): Customer workflows
+
+**Goal:** ordered customer journeys in the graph, each step tied to its button, route and tables.
+
+**Rule:** a person writes the workflow; code checks it against the facts. A workflow that no longer
+matches the app stops `index`.
+
+Steps 3 and 4 record which moves are *possible*. They can't say which moves make up "buy a product":
+the shortest path to the checkout page skips adding an item. That order is a decision, so you write it down.
+
+**List the possible moves first.** Run this in the Neo4j browser, after loading the real app:
+
+```cypher
+MATCH (page:Template)-[:EXTENDS*0..1]->(:Template)-[:HAS_ELEMENT]->(e:Element)
+      -[:LINKS_TO|SUBMITS_TO]->(:Route)-[:HANDLED_BY]->(:Function)
+      -[:REDIRECTS_TO|HANDLED_BY*0..2]->(:Function)-[:RENDERS]->(next:Template)
+RETURN DISTINCT page.name, e.name, e.locator, next.name
+```
+
+It lists too much: `{% if %}` is ignored, so the login page seems to have a cart link. Pick from it.
+
+**`workflows/buy-a-product.toml`**
+
+```toml
+name = "Buy a product"
+goal = "A customer logs in, puts one product in the cart and orders it"
+
+[[steps]]
+name = "Log in"
+page = "login.html"
+element = 'login.html:button "Login"'
+next_page = "products.html"
+needs = "a user who isn't locked"
+expects = "the product list and a login confirmation"
+
+[[steps]]
+name = "Open the cart to empty it first"
+page = "products.html"
+element = 'base.html:link "Cart {cart_count}"'
+next_page = "cart.html"
+needs = "logged in"
+expects = "the cart page"
+
+[[steps]]
+name = "Reset the cart (skip if the button isn't shown: the cart is already empty)"
+page = "cart.html"
+element = 'cart.html:button "Reset cart"'
+next_page = "cart.html"
+needs = "at least one product in the cart; the button isn't shown for an empty cart"
+writes = ["cart_items"]
+expects = "the cart is empty"
+
+[[steps]]
+name = "Go back to the products"
+page = "cart.html"
+element = 'cart.html:link "Continue shopping"'
+next_page = "products.html"
+needs = "logged in"
+expects = "the product list"
+
+[[steps]]
+name = "Add a product"
+page = "products.html"
+element = 'products.html:button "Add {name} to cart"'
+next_page = "products.html"
+needs = "logged in; the cart is empty"
+writes = ["cart_items"]
+expects = "the cart badge shows 1"
+
+[[steps]]
+name = "Open the cart"
+page = "products.html"
+element = 'base.html:link "Cart {cart_count}"'
+next_page = "cart.html"
+needs = "logged in"
+expects = "the product is listed with quantity 1"
+
+[[steps]]
+name = "Start checkout"
+page = "cart.html"
+element = 'cart.html:link "Checkout"'
+next_page = "checkout.html"
+needs = "at least one product in the cart"
+expects = "an empty form for name and postal code"
+
+[[steps]]
+name = "Enter details"
+page = "checkout.html"
+element = 'checkout.html:button "Continue"'
+next_page = "checkout_overview.html"
+needs = "first name, last name and postal code filled in; the cart isn't empty"
+expects = "the item total, tax and total"
+
+[[steps]]
+name = "Finish"
+page = "checkout_overview.html"
+element = 'checkout_overview.html:button "Finish"'
+next_page = "checkout_complete.html"
+needs = "details entered in this session; the cart isn't empty"
+writes = ["cart_items", "order_items", "orders"]
+expects = "one new order with its number shown; the cart is empty"
+```
+
+**`workflows/one-of-each-product.toml`** (added 2026-12-30) empties the cart, then adds one product. Its name
+carries the rule "max quantity 1 per product", because the app map prints only names.
+
+**`workflows/reset-the-cart.toml`** (added 2026-12-29) has two steps: open the cart, then
+`cart.html:button "Reset cart"`, which writes `cart_items` and stays on `cart.html`.
+
+`element` is the key from step 3 without `element:`. It names UI variant v1; for v2, write a second file.
+
+| Field | Checked by code against the facts? |
+|---|---|
+| `page`, `element` | Yes: the element is on that page, or on the page it extends |
+| `next_page` | Yes: the route can end there, and the next step starts there |
+| `writes` | Yes: exactly the tables the route's functions write |
+| `needs`, `expects` | **No.** The graph has no rules or session data. Check these in the browser |
+
+**`src/app_knowledge/workflows.py`**
+
+```python
+"""Customer workflows: ordered steps written by a person, checked against the facts."""
+
+import tomllib
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app_knowledge.facts import Facts, Node
+
+
+class WorkflowError(ValueError):
+    pass
+
+
+class Step(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # a misspelled field is an error, not ignored
+
+    name: str
+    page: str
+    element: str
+    next_page: str
+    expects: str
+    needs: str = ""
+    writes: list[str] = Field(default_factory=list)
+
+
+class Workflow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str  # the file name
+    name: str
+    goal: str
+    steps: list[Step] = Field(min_length=1)
+
+
+def read_workflows(folder: Path) -> list[Workflow]:
+    return [
+        Workflow(slug=file.stem, **tomllib.loads(file.read_text("utf-8")))
+        for file in sorted(folder.glob("*.toml"))
+    ]
+
+
+def _follow(facts: Facts, sources: set[str], *types: str) -> set[str]:
+    return {e.target for e in facts.edges if e.source in sources and e.type in types}
+
+
+def _names(facts: Facts, keys: set[str]) -> list[str]:
+    return sorted(facts.nodes[key].name for key in keys)
+
+
+def _check(step: Step, facts: Facts) -> tuple[set[str], list[str]]:
+    """The routes the step calls, and everything in it that doesn't match the app."""
+    element = f"element:{step.element}"
+    if element not in facts.nodes:
+        return set(), [f"no element {step.element!r}"]
+    found = []
+    page = {f"template:{step.page}"}
+    if element not in _follow(facts, page | _follow(facts, page, "EXTENDS"), "HAS_ELEMENT"):
+        found.append(f"{step.element!r} isn't on {step.page}")
+
+    routes = _follow(facts, {element}, "LINKS_TO", "SUBMITS_TO")
+    handlers = _follow(facts, routes, "HANDLED_BY")
+    redirected = _follow(facts, _follow(facts, handlers, "REDIRECTS_TO"), "HANDLED_BY")
+    pages = _names(facts, _follow(facts, handlers | redirected, "RENDERS"))
+    if step.next_page not in pages:
+        found.append(f"leads to {pages}, not {step.next_page}")
+
+    called = set(handlers)
+    while new := _follow(facts, called, "CALLS") - called:
+        called |= new
+    writes = _names(facts, _follow(facts, called, "WRITES"))
+    if sorted(step.writes) != writes:
+        found.append(f"writes {writes}, not {sorted(step.writes)}")
+    return routes, found
+
+
+def add_workflows(facts: Facts, workflows: list[Workflow]) -> None:
+    """Adds nothing unless every workflow matches the app."""
+    problems: list[str] = []
+    nodes: list[Node] = []
+    links: list[tuple[str, str, str]] = []
+    for workflow in workflows:
+        key = f"workflow:{workflow.slug}"
+        nodes.append(Node(key, "Workflow", workflow.name, text=workflow.goal))
+        previous: Step | None = None
+        for number, step in enumerate(workflow.steps, 1):
+            step_key = f"step:{workflow.slug}/{number:02d}"  # sorting by key gives the order
+            routes, found = _check(step, facts)
+            if previous and previous.next_page != step.page:
+                found.append(f"starts on {step.page}, but the step before ends on {previous.next_page}")
+            problems += [f"{step_key} {step.name}: {problem}" for problem in found]
+            text = f"Page: {step.page}. Needs: {step.needs or 'nothing'}. Expects: {step.expects}."
+            nodes.append(Node(step_key, "Step", step.name, text=text))
+            links.append((key, "HAS_STEP", step_key))
+            links.append((step_key, "USES", f"element:{step.element}"))
+            links += [(step_key, "CALLS_ROUTE", route) for route in routes]
+            previous = step
+    if problems:
+        raise WorkflowError("workflows don't match the app:\n" + "\n".join(problems))
+    for node in nodes:
+        facts.add(node)
+    for source, type_, target in links:
+        facts.link(source, type_, target)
+```
+
+**Changes in other files**
+
+1. `graph.py`: add `"Workflow"` and `"Step"` to `KINDS`.
+2. `tools.py` (step 5): add the same two to `Kind`, and this to the docstring of `query_graph`:
+
+   ```text
+   Also kinds Workflow and Step: Workflow-HAS_STEP->Step, Step-USES->Element, Step-CALLS_ROUTE->Route.
+   Step.text holds its page, needs and expected result. A customer journey in order:
+   MATCH (:Workflow {key: "workflow:buy-a-product"})-[:HAS_STEP]->(s)-[:USES]->(e)
+   RETURN s.name, s.text, e.locator ORDER BY s.key
+   ```
+
+3. `cli.py` (step 8): in the `index` branch, between `build_facts` and `load_facts`:
+
+   ```python
+   add_workflows(facts, read_workflows(HARNESS_ROOT / "workflows"))
+   ```
+
+   with `from app_knowledge.workflows import add_workflows, read_workflows` at the top.
+
+**Concepts**
+
+- **No `NEXT` edge between steps.** `impact` follows every edge, so with `NEXT` a change to `orders`
+  would also report "Log in". The order is in the key instead.
+- **`CALLS_ROUTE` is a shortcut.** The route is also reachable through `USES`. The direct edge keeps a
+  table within `impact`'s limit of 5: `find_impact("table:orders", depth=5)` now names the workflow.
+- **All problems at once.** `add_workflows` collects every mismatch before it raises, and `index`
+  hasn't touched Neo4j yet, so the old graph stays.
+
+**`tests/test_workflows.py`**
+
+```python
+from pathlib import Path
+
+import pytest
+
+from app_knowledge.config import get_settings
+from app_knowledge.facts import Facts, Node
+from app_knowledge.graph import KnowledgeGraph, connect, load_facts
+from app_knowledge.workflows import Step, Workflow, WorkflowError, add_workflows, read_workflows
+
+OPEN = Step(
+    name="Open", page="home.html", element='base.html:link "Cart"', next_page="cart.html", expects="x"
+)
+PAY = Step(
+    name="Pay",
+    page="cart.html",
+    element='cart.html:button "Pay"',
+    next_page="done.html",
+    writes=["orders"],
+    expects="x",
+)
+
+
+@pytest.fixture
+def facts() -> Facts:
+    """home -> cart -> done. The cart link is in base.html; Pay redirects and writes orders."""
+    facts = Facts()
+    for source, type_, target in [
+        ("template:home.html", "EXTENDS", "template:base.html"),
+        ("template:base.html", "HAS_ELEMENT", 'element:base.html:link "Cart"'),
+        ('element:base.html:link "Cart"', "LINKS_TO", "route:GET /cart"),
+        ("route:GET /cart", "HANDLED_BY", "function:cart"),
+        ("function:cart", "RENDERS", "template:cart.html"),
+        ("template:cart.html", "HAS_ELEMENT", 'element:cart.html:button "Pay"'),
+        ('element:cart.html:button "Pay"', "SUBMITS_TO", "route:POST /pay"),
+        ("route:POST /pay", "HANDLED_BY", "function:pay"),
+        ("function:pay", "CALLS", "function:place_order"),
+        ("function:place_order", "WRITES", "table:orders"),
+        ("function:pay", "REDIRECTS_TO", "route:GET /done"),
+        ("route:GET /done", "HANDLED_BY", "function:done"),
+        ("function:done", "RENDERS", "template:done.html"),
+    ]:
+        for key in (source, target):
+            kind, name = key.split(":", 1)
+            facts.add(Node(key, kind.capitalize(), name))
+        facts.link(source, type_, target)
+    return facts
+
+
+def buy(*steps: Step) -> list[Workflow]:
+    return [Workflow(slug="buy", name="Buy", goal="Buy it", steps=list(steps))]
+
+
+def test_a_matching_workflow_is_linked(facts: Facts) -> None:
+    add_workflows(facts, buy(OPEN, PAY))
+    added = {(e.source, e.type, e.target) for e in facts.edges if e.source.startswith(("work", "step"))}
+    assert added == {
+        ("workflow:buy", "HAS_STEP", "step:buy/01"),
+        ("workflow:buy", "HAS_STEP", "step:buy/02"),
+        ("step:buy/01", "USES", 'element:base.html:link "Cart"'),
+        ("step:buy/01", "CALLS_ROUTE", "route:GET /cart"),
+        ("step:buy/02", "USES", 'element:cart.html:button "Pay"'),
+        ("step:buy/02", "CALLS_ROUTE", "route:POST /pay"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("steps", "problem"),
+    [
+        ([PAY.model_copy(update={"element": "gone"})], "no element 'gone'"),
+        ([PAY.model_copy(update={"page": "home.html"})], "isn't on home.html"),
+        ([PAY.model_copy(update={"next_page": "home.html"})], "not home.html"),
+        ([PAY.model_copy(update={"writes": []})], "writes ['orders'], not []"),
+        ([PAY, OPEN], "the step before ends on done.html"),
+    ],
+)
+def test_a_mismatch_is_named_and_adds_nothing(facts: Facts, steps: list[Step], problem: str) -> None:
+    before = set(facts.nodes)
+    with pytest.raises(WorkflowError) as error:
+        add_workflows(facts, buy(*steps))
+    assert problem in str(error.value)
+    assert set(facts.nodes) == before
+
+
+def test_a_misspelled_field_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "buy.toml").write_text('name = "Buy"\ngaol = "x"\n')
+    with pytest.raises(ValueError, match="gaol"):
+        read_workflows(tmp_path)
+
+
+@pytest.mark.integration
+@pytest.mark.enable_socket
+def test_impact_names_the_workflow_but_not_earlier_steps(facts: Facts) -> None:
+    add_workflows(facts, buy(OPEN, PAY))
+    with connect(get_settings()) as driver:
+        load_facts(driver, facts)
+        keys = {row["key"] for row in KnowledgeGraph(driver).impact("table:orders", depth=5)}
+    assert {"step:buy/02", "workflow:buy"} <= keys
+    assert "step:buy/01" not in keys
+```
+
+## Mocking plan
+
+| Dependency | Double | Fixed behaviour | Unhappy paths | Stays real |
+|---|---|---|---|---|
+| Facts of the app | Hand-written `Facts` | Three pages, one write | Missing element, wrong page, wrong next page, wrong tables, broken order | `add_workflows` |
+| Workflow files | A file in `tmp_path` | | Misspelled field | `tomllib`, pydantic |
+| Neo4j | none (integration test only) | Reloaded by the test | | The database |
+
+```bash
+uv run pytest tests/test_workflows.py
+uv run pytest -m integration            # replaces the graph with test data
+uv run python -c "
+from app_knowledge.config import HARNESS_ROOT
+from app_knowledge.index import build_facts, read_sources
+from app_knowledge.workflows import add_workflows, read_workflows
+facts = build_facts(read_sources(HARNESS_ROOT.parent / 'target_app'))
+add_workflows(facts, read_workflows(HARNESS_ROOT / 'workflows'))
+print(len(facts.nodes), len(facts.edges))"
+```
+
+The last command checks your workflow against the real app. Expect 282 nodes and 582 edges
+(2026-12-29, with `reset-the-cart.toml`; the numbers grow with `target_app`).
+
+**Known gaps:** `ask` notices changed app files, but not a changed workflow file: run `index` after
+editing one. The checks prove that each step is possible in the code, not that the journey works. Walk
+through it with Playwright in the running app before a test relies on it.
 
 ---
 
@@ -2078,6 +2477,8 @@ def test_a_page_that_was_only_printed_is_not_a_success(root: Path) -> None:
 
 **Goal:** three commands, each inside the guard.
 
+`cli.py` in this folder also has the `add_workflows` line from step 4b.
+
 **Rule:** a stale graph stops the run. An unverified answer is never reported as success.
 
 **`src/app_knowledge/cli.py`**
@@ -2261,6 +2662,254 @@ uv run pytest -m eval evaluation
 
 ---
 
+# Step 10: Give the map to the explorer
+
+**Goal:** the parent project's scenario explorer starts with a map of the app: pages, URLs, elements,
+where each one leads, and the journeys of step 4b.
+
+**Rule:** the map helps the explorer find its way; it proves nothing. Expected results come from the
+requirement, and a locator counts only once the browser has used it.
+
+```text
+target_app ──> facts ──app-knowledge map──> app_map.md ──APP_TARGET_MAP_FILE──> scenario_message()
+```
+
+There is no search, database or model in this path. The whole map is about 1,700 characters, so each
+explorer gets all of it in its first message.
+
+## In the harness
+
+**`src/app_knowledge/app_map.py`**
+
+```python
+"""Facts -> a short map of the app for a browser agent. Navigation only: no code, bugs or tests."""
+
+from app_knowledge.facts import Facts
+
+
+def app_map(facts: Facts) -> str:
+    def out(key: str, *types: str) -> list[str]:
+        return sorted(e.target for e in facts.edges if e.source == key and e.type in types)
+
+    urls: dict[str, set[str]] = {}  # template -> the URLs that show it
+    for route in (n for n in facts.nodes.values() if n.kind == "Route" and n.name.startswith("GET ")):
+        for handler in out(route.key, "HANDLED_BY"):
+            for template in out(handler, "RENDERS"):
+                urls.setdefault(template, set()).add(route.name.removeprefix("GET "))
+
+    lines: list[str] = []
+    for page in sorted((n for n in facts.nodes.values() if n.kind == "Template"), key=lambda n: n.name):
+        lines.append(f"\nPage {page.name}: {', '.join(sorted(urls.get(page.key, set()))) or 'shared layout'}")
+        for key in out(page.key, "HAS_ELEMENT"):
+            goes = [facts.nodes[r].name for r in out(key, "LINKS_TO", "SUBMITS_TO")]
+            lines.append(f"- {facts.nodes[key].name}" + (f" -> {', '.join(goes)}" if goes else ""))
+    for flow in (n for n in facts.nodes.values() if n.kind == "Workflow"):
+        lines.append(f"\nJourney: {flow.name}")
+        for number, step in enumerate(out(flow.key, "HAS_STEP"), 1):
+            used = ", ".join(facts.nodes[e].name for e in out(step, "USES"))
+            lines.append(f"{number}. {facts.nodes[step].name}: {used}")
+    return "\n".join(lines).strip()
+```
+
+**`src/app_knowledge/cli.py`**: import `app_map` and `Facts`, then share the building of facts between
+`index` and `map`:
+
+```python
+def _facts(sources: dict[str, str]) -> Facts:
+    facts = build_facts(sources)
+    add_workflows(facts, read_workflows(HARNESS_ROOT / "workflows"))
+    return facts
+```
+
+```python
+    commands.add_parser("map", help="print the app's pages, elements and journeys; needs no Neo4j")
+```
+
+```python
+    if args.command == "map":  # before connect(): works without the database
+        with target_unchanged(settings.target_dir):
+            print(app_map(_facts(read_sources(settings.target_dir))))
+        return 0
+```
+
+## In the parent project
+
+| File | Change |
+|---|---|
+| `src/agentic_qa/engine/config.py` | `target_map_file: Path \| None = None`, relative to the project root. Loading the settings fails if the file is missing or empty, or if the target is an external app |
+| `src/agentic_qa/agents/explore_and_enhance_scenarios.py` | `scenario_message()` adds `MAP_NOTE` and an `<app_map>` block when the setting is set |
+
+The map goes in the human message, not the system prompt. The system prompt stays the same for every
+scenario, and the map is marked as data, not instructions.
+
+From the parent folder:
+
+```bash
+uv run --project target_app_knowledge_harness app-knowledge map > app_map.new &&
+  mv app_map.new target_app/app_map.md   # not straight into target_app: it must not change during the run
+```
+
+In the parent's `.env.local`:
+
+```bash
+APP_EXPLORE_SUBGRAPH=true          # only the per-scenario explorer reads the map
+APP_TARGET_MAP_FILE=target_app/app_map.md
+```
+
+The hosted app reads it too (2026-12-29): `target_app/target.json` names the file for the demo shop, and the
+server image holds a copy. After a change of `target_app`, write the map again and redeploy;
+`test_the_saved_map_is_up_to_date` fails until you do.
+
+## Why the map leaves things out
+
+- **Code, tests, seeded bugs and a step's `expects`.** An agent that reads what the code does can write
+  a test that accepts a bug.
+- **Locators.** The explorer finds its own. `locators.json` must hold only what the browser proved.
+- **Which UI variant is live.** The source has both "Login" and "Sign in". `MAP_NOTE` says the page wins.
+
+## Mocking plan
+
+| Dependency | Double (tool) | Fixed behaviour scripted | Unhappy paths covered | Stays real |
+|---|---|---|---|---|
+| Facts | Hand-written `Facts` | One page, link, journey and bug | A bug, code or expected result in the map: the exact text is compared | `app_map` |
+| `target_app` | The miniature app of `conftest.py` | One template and its routes | | Extractors, `cli.main` |
+| Neo4j | `connect` replaced (`monkeypatch`) | Raises when called | `map` connecting to the database | |
+| Map file (parent) | `tmp_path` | A two-line map | Missing, empty, external app | Settings, `scenario_message` |
+
+## Verify
+
+```bash
+uv run pytest tests/test_app_map.py          # here
+cd .. && uv run pytest tests/test_config.py tests/agents/test_explore_and_enhance_scenarios.py
+```
+
+Then see whether it helps. Run the same story a few times with `APP_TARGET_MAP_FILE` set and a few times
+with it empty, keeping `APP_EXPLORE_SUBGRAPH=true`. Compare model calls per scenario, coverage-gate
+failures and scenarios left out. Clear `APP_EXPLORE_MEMORY_FILE` between runs if you set it: facts learnt
+in one run would help the next.
+
+## Common mistakes
+
+- Setting only `APP_TARGET_MAP_FILE`. Without the subgraph, nothing reads the map and nothing warns you.
+- Using an old map. Nothing detects it: run `map` again whenever `target_app` changes.
+- Expecting it in the customer app. The server passes only named settings to a run, and not this one.
+
+Verified against: this project's own code on 2026-12-29. It adds no packages.
+
+---
+
+# Step 11: Live access for the agentic QA app (planned)
+
+**Status:** a plan. No code exists yet, and nothing here has been tested.
+
+**Goal:** the app gets the map from the harness when a run starts, instead of only from the saved file.
+
+**Rule:** live knowledge is a bonus. A run never fails because of the harness, and never uses knowledge
+of another version than the app under test.
+
+```text
+target_app ──> facts ──app-knowledge serve──> worker, once per run ──> scenario_message()
+                                                  │ off, slow or another version
+                                                  └──> target_app/app_map.md, as in step 10
+```
+
+**The trap:** the harness reads your working files, but the hosted demo tests the ShopFlow copy inside the
+runner image. After an edit, live knowledge is *newer* than the app under test. So both sides carry a
+fingerprint, and the app uses the live map only when they match.
+
+## In the harness
+
+| Part | What to build |
+|---|---|
+| `app-knowledge serve` | A small read-only MCP server over HTTP, in its own container in `compose.yaml`, published on `127.0.0.1:8010` only |
+| Access | A token in `.env`, a `SecretStr`. Every request without it is refused |
+| Files | `target_app/src` and `target_app/tests` mounted read-only, and `workflows/` |
+| Fingerprint | One hash over the indexed files and the journeys. `app-knowledge map` saves it with the map |
+
+| Tool | Returns | Needs Neo4j |
+|---|---|---|
+| `app_map` | The map of step 10 and the fingerprint | No |
+| `find_in_app` | Pages, elements, page URLs and journeys that match some words | Yes |
+| `describe_in_app` | One of those, and where it leads | Yes |
+
+- **Never served:** code, tests, seeded bugs, a step's `expects`, or free Cypher. An explorer that sees these
+  could write a test that accepts a bug. Filter by an allow-list of kinds, not by a list of forbidden ones.
+- **No model.** The deep agent (`ask`) stays a tool for you: it took 22 to 93 seconds per question, and some
+  answers were incomplete or had wrong citations.
+
+## In the parent project
+
+| Part | What to build |
+|---|---|
+| Settings | An optional address and token for the knowledge server. Neutral names: `tests/test_no_target_app_names.py` must pass |
+| Hosted app | Only the demo shop gets the settings, never a customer's app |
+| Start of a run | Fetch the map once and keep it with the run, so that every scenario, and a resumed run, sees the same one |
+| Fallback | Harness off, slower than 5 seconds, wrong token or another fingerprint: use the saved map, and say so in the run's events |
+| Search tools | Behind their own switch, off by default. Each lookup uses one of the explorer's limited model calls |
+
+## Mocking plan
+
+| Dependency | Double (tool) | Unhappy paths covered | Stays real |
+|---|---|---|---|
+| `target_app` | The miniature app of `conftest.py` | A file edited between two requests | Extractors, fingerprint, `app_map` |
+| Neo4j | A hand-written graph | A seeded bug or a test in the results: must be filtered out | The tools and their allow-list |
+| Knowledge server (parent) | A scripted client | Off, slow, wrong token, wrong fingerprint, empty map | Fallback, `scenario_message` |
+
+## Verify
+
+1. With the harness on, a run's events say that the live map was used.
+2. With the harness off, the same run works with the saved map, and the events say why.
+3. After an edit in ShopFlow without a redeploy, the hosted demo uses the saved map.
+4. A customer's app gets no map and no tools.
+5. Search tools: explore SHOP-14 three times with and three times without them on `gpt-oss:20b`. Keep them only
+   if they clearly help. The map itself showed no clear benefit in the same comparison.
+
+---
+
+# Step 12: Triggers that keep the knowledge current (planned)
+
+**Status:** a plan. No code exists yet, and nothing here has been tested.
+
+**Goal:** nobody has to remember to run `index` or `map` after a change of `target_app`.
+
+**Rule:** a failed refresh keeps the old knowledge and says so. It never leaves half a graph.
+
+| Trigger | What happens | Catches |
+|---|---|---|
+| **On request** (main one) | The server compares file hashes before it answers, and rebuilds if something changed | Every edit, also uncommitted ones |
+| **On deploy** | `deploy/local/up.sh` writes `app_map.md` and its fingerprint again before it builds the images | A saved map that doesn't match the images |
+| **On pull requests** | A new job in `.github/workflows/ci.yml` runs the harness tests; `test_the_saved_map_is_up_to_date` fails on an old map | A change merged without a new map. CI doesn't run these tests today |
+
+- `load_facts` already replaces the graph in one transaction, so readers see the old graph or the new one.
+- Only one rebuild at a time. Requests that arrive meanwhile wait for it, within the app's 5 seconds.
+- If a rebuild fails, the server reports "out of date" with the reason, and the app uses the saved map.
+- Write the map to a new file first, then move it into `target_app` (step 10).
+
+**Not automatic**
+
+- **Journeys** in `workflows/*.toml` are written by hand. A rebuild stops and names the step that no longer fits.
+- **Pages in `knowledge/`** need a model and your review.
+- **The RAG documents in Chroma** are a separate index, with their own update.
+
+## Verify
+
+1. In a scratch copy, rename a button in a template: the next `app_map` answer shows the new name.
+2. Break a journey: the server says "out of date" and names the step, and the old graph is still there.
+3. Change ShopFlow and run `up.sh`: the map in the server image matches.
+
+## Order of work for steps 11 and 12
+
+1. Check the current stable version and API of the MCP package.
+2. The server with `app_map` and the on-request trigger. It works without Neo4j.
+3. The connection in the app, with its fallback.
+4. The deploy and CI triggers.
+5. Decide on the search tools. Only they need Neo4j running.
+
+For the hosted demo, the deploy trigger brings most of the benefit, because its saved map then always
+matches. Live access helps most in local runs and with the search tools.
+
+---
+
 # What was tested
 
 The code in this guide was run on 2026-12-25, in a scratch folder, from the code blocks above.
@@ -2270,10 +2919,25 @@ The code in this guide was run on 2026-12-25, in a scratch folder, from the code
 | Each step in order, with only the files up to that step | Imports and tests pass at all 9 steps |
 | Offline tests, `ruff`, `mypy --strict` | 38 passed, clean |
 | Integration tests on a real Neo4j 5.26.35 | 11 passed |
-| Index of the real `target_app` | 264 nodes, 527 edges |
+| Index of the real `target_app` | 264 nodes, 527 edges (263 since the `CREATE` fix below) |
 | `Element` and `TestId` nodes against the parent's `app_exploration/locators.json` | 28 of 34 recorded locators covered; the other 6 look up plain text or `body` |
 | Agent with a `FilesystemBackend` on the app folder | Did write `large_tool_results/` into it (the trap above) |
 | `target_app` after all runs | Unchanged |
+
+**Added on 2026-12-28:** step 4b, and a fix to `CREATE` in step 3, which had read a docstring as a table
+named `IF`. The whole project was rebuilt from this guide, with the step 4b changes applied:
+
+| Check | Result |
+|---|---|
+| Offline tests, `ruff check`, `mypy --strict` | 46 passed, clean |
+| Integration tests on a real Neo4j 5.26.35 | 12 passed |
+| `index` of the real `target_app` with `buy-a-product.toml` | 270 nodes, 545 edges |
+| 2026-12-29: with the "Reset cart" button (REQ-CART-004) and `reset-the-cart.toml` | 282 nodes, 582 edges |
+| Both Cypher queries of step 4b, and `impact` on `orders` | 48 moves; 6 steps in order; only "Finish" and the workflow |
+| A workflow naming a button that doesn't exist | `index` stopped and named the step |
+| `ask` on `gpt-oss:20b`: tax rounding | 22 s, right, both citations found |
+| `ask` on `gpt-oss:20b`: the steps of buying a product and the tables the last one writes | 32 s, 6 steps right, but named only `orders` (not `order_items`, `cart_items`); one citation had the wrong file, so `UNVERIFIED`, exit code 5 |
+| The journey in a browser | **Not tested** |
 
 **The three evaluation questions, on `gpt-oss:20b`** (24 GB Mac, short of memory, one run each):
 
@@ -2304,9 +2968,9 @@ pages as drafts.
   `src/ai-knowledge-rag-app/knowledge_files/shopflow_requirements.json` has a summary and acceptance
   criteria for each; add them to the `Requirement` nodes' `text`.
 - **Generating Playwright tests.** This harness supplies the elements, locators, routes and existing
-  coverage; the parent's automation agent writes the tests. Connect them as described next.
-- **Use from `agentic_qa`.** The two projects can't share an environment, so call the command line or
-  put a small MCP server in front of `KnowledgeGraph`.
+  coverage; the parent's agents explore and write the tests. Step 10 gives the explorer the map; the writer
+  gets nothing from the harness.
+- **Use from `agentic_qa`.** Planned in steps 11 and 12.
 - **Check `build` pages.** Find each `file.py:LINE` in a page and test that the line exists.
 - **Vector search.** Neo4j Community supports vector indexes; combine both rankings.
 

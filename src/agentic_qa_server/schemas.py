@@ -1,6 +1,8 @@
 """What customers configure and ask for. No secret is ever part of these: passwords and tokens
 are stored separately (Secret) and named here only by where they belong."""
 
+import base64
+import binascii
 import re
 import uuid
 from typing import Annotated, Literal, Self
@@ -37,6 +39,40 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
+# ---- organisation settings ----------------------------------------------------------------
+
+MAX_LOGO = 150_000  # bytes; as base64 it still fits in one request (api.app.MAX_BODY)
+# No SVG: it can hold scripts and links.
+LOGO_TYPES = {
+    "image/png": re.compile(rb"\x89PNG\r\n\x1a\n"),
+    "image/jpeg": re.compile(rb"\xff\xd8\xff"),
+    "image/webp": re.compile(rb"RIFF.{4}WEBP", re.DOTALL),
+}
+
+
+class Logo(Model):
+    """A small image as a data: URL. The browser shows it from there, so no public file exists."""
+
+    logo: str
+
+    @field_validator("logo")
+    @classmethod
+    def _image(cls, value: str) -> str:
+        head, _, data = value.partition(";base64,")
+        signature = LOGO_TYPES.get(head.removeprefix("data:"))
+        if signature is None or not head.startswith("data:"):
+            raise ValueError("use a PNG, JPEG or WebP image")
+        try:
+            image = base64.b64decode(data, validate=True)
+        except binascii.Error:
+            raise ValueError("the image is damaged: choose it again") from None
+        if len(image) > MAX_LOGO:
+            raise ValueError(f"the image is larger than {MAX_LOGO // 1000} KB")
+        if not signature.match(image):
+            raise ValueError("the file is not the kind of image it says it is")
+        return value
+
+
 # ---- workspace settings -------------------------------------------------------------------
 
 
@@ -46,8 +82,9 @@ class TestUser(Model):
 
 
 class Target(Model):
+    # demo: the settings in target_app/target.json; the rest of these are for your own app
     kind: Literal["demo", "external"] = "demo"
-    name: Annotated[str, StringConstraints(min_length=1, max_length=40)] = "ShopFlow"
+    name: Annotated[str, StringConstraints(min_length=1, max_length=40)] = "Demo shop"
     description: Annotated[str, StringConstraints(min_length=1, max_length=40)] = "a web shop"
     base_url: str = ""
     start_path: str = Field(default="/login", pattern=r"^/[^\s\x00-\x1f]*$", max_length=200)
@@ -129,8 +166,25 @@ class Repository(Model):
         return f"https://github.com/{self.full_name}.git"
 
 
+class AppMap(Model):
+    """The app's pages, elements and journeys, from the customer's own knowledge graph. The
+    scenario explorer gets all of it with every test case, so it must stay short."""
+
+    name: str = Field(max_length=200, pattern=r"^[^/\\\x00-\x1f\x7f]+\.(?i:md|txt)$")
+    text: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=20_000,
+            pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$",
+        ),
+    ]
+
+
 class WorkspaceConfig(Model):
     target: Target = Target()
+    app_map: AppMap | None = None
     chroma: tuple[ChromaServer, ...] = Field(default=(), max_length=5)
     jira: Jira | None = None
     confluence: Confluence | None = None

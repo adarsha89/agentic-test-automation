@@ -79,8 +79,8 @@ def test_another_page_forgets_the_selection() -> None:
     [
         _value("x", "blocked: target 'sort' is not a ref."),
         _value("x", "### Error\nRef e3 not found in the current page snapshot."),
-        _value("x", '### Error\nExpected value "x", but got "{{DEMO_PASSWORD}}"', "textbox"),
-        _value("{{DEMO_PASSWORD}}", DONE, "textbox"),
+        _value("x", '### Error\nExpected value "x", but got "{{secret:standard}}"', "textbox"),
+        _value("{{secret:standard}}", DONE, "textbox"),
         _call("click", DONE, target="e3"),
     ],
 )

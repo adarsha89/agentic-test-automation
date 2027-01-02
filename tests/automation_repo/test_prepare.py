@@ -99,6 +99,27 @@ def test_the_index_is_searched_read_only_with_chunk_ids_and_kinds(
     assert found[0].updated  # the commit date
 
 
+def test_the_index_is_made_with_the_configured_embedding_model(
+    make_origin: Callable[[str], Origin], workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was always Ollama, which the server on AWS doesn't have (2027-01-02)."""
+    asked: list[str] = []
+
+    class Hosted:
+        embed_documents = staticmethod(fake_embed_documents)
+
+    def embeddings(model: str, _: object) -> Hosted:
+        asked.append(model)
+        return Hosted()
+
+    monkeypatch.setattr("agentic_qa.automation_repo.embeddings_for", embeddings)
+    origin = make_origin("framework_only")
+    name = "bedrock:amazon.titan-embed-text-v2:0"
+    settings = settings_for(origin, workdir, knowledge_embedding_model=name)
+    assert prepare(settings, allowed_prefixes=(origin.url,)).summary.added == 6
+    assert asked == [name]
+
+
 def test_prepare_says_what_is_missing(workdir: Path) -> None:
     with pytest.raises(RepoError, match="APP_AUTOMATION_REPO_URL"):
         prepare(Settings(automation_index_dir=workdir / "index"))

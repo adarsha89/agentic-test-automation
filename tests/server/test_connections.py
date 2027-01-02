@@ -31,6 +31,7 @@ from agentic_qa_server.worker.tasks import Tasks
 from tests.engine.test_repo_check import written
 
 JIRA = {"url": "https://acme.atlassian.net", "email": "qa@acme.test", "project": "KAN"}
+CONFLUENCE = {"url": "https://acme.atlassian.net", "email": "qa@acme.test"}
 
 
 def resolves_to(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
@@ -97,6 +98,30 @@ def test_jira_messages(tasks: Tasks) -> None:
     assert "Connected to KAN" in tasks.test("jira", c, {"jira": "tok"}, "")
     with pytest.raises(ConnectionProblem, match="enter the API token"):
         tasks.test("jira", c, {}, "")
+
+
+@respx.mock
+def test_confluence_messages(tasks: Tasks) -> None:
+    c = config(confluence={**CONFLUENCE, "spaces": ["SF", "QA"]})
+    old = respx.get(url__startswith="https://acme.atlassian.net/wiki/rest/api/").respond(410)
+    spaces = "https://acme.atlassian.net/wiki/api/v2/spaces"
+    first = respx.get(spaces, params={"keys": "SF"})
+    second = respx.get(spaces, params={"keys": "QA"}).respond(json={"results": [{"key": "QA"}]})
+    for status, body, words in (
+        (401, {}, "API token is wrong"),
+        (403, {}, "SF was not found"),
+        (500, {}, "HTTP 500"),
+        (200, {"results": []}, "SF was not found"),  # v2 has no 404 for a missing space
+        (200, {"results": [{"key": "OTHER"}]}, "SF was not found"),
+        (200, {}, "SF was not found"),
+    ):
+        first.respond(status, json=body)
+        with pytest.raises(ConnectionProblem, match=words):
+            tasks.test("confluence", c, {"confluence": "tok"}, "")
+    first.respond(json={"results": [{"key": "SF"}]})
+    assert "Connected to SF, QA" in tasks.test("confluence", c, {"confluence": "tok"}, "")
+    assert second.called
+    assert not old.called
 
 
 @respx.mock

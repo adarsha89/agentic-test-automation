@@ -251,7 +251,7 @@ def page_problems(pages: Sequence[PageModel], snapshots: Sequence[str]) -> list[
     string, the page's own snapshots say what is there instead (check, then choose again).
 
     `snapshots`: EVERY snapshot exploration took, newest first, not only the ones the write
-    prompt got. One URL has several states: SHOP-17 (2026-12-10) clicked "Add Baseball Cap to
+    prompt got. One URL has several states: SHOP-17 (2026-12-10) clicked "Add <item> to
     cart", so the newest /inventory snapshot showed "Remove ..." and the right name failed."""
     problems: list[str] = []
     names = [p.name for p in pages]

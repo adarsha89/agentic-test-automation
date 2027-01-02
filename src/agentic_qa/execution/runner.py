@@ -1,7 +1,7 @@
 """Run ONE approved run folder with Playwright Test, in a controlled environment.
 
 - Only the approved bytes run (D30): verify_approved() before every run.
-- A fresh ShopFlow per run (D29): playwright.config.ts webServer, throwaway DB, a free port.
+- target_throwaway: a fresh app per run (D29): playwright.config.ts webServer, a free port.
 - Minimal env built in code: no API keys, no APP_*, nothing from your shell but PATH/HOME.
 """
 
@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import shutil
-import socket
 import subprocess
 import time
 from collections.abc import Sequence
@@ -17,7 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentic_qa.engine.config import E2E_DEMO_PASSWORD, PROJECT_ROOT, EngineConfig
+from agentic_qa.engine.config import PROJECT_ROOT, EngineConfig
+from agentic_qa.execution.ports import free_port
+from agentic_qa.execution.throwaway import playwright_env
 from agentic_qa.state import GeneratedPage, GeneratedScript
 
 BIN = PROJECT_ROOT / "node_modules" / ".bin"
@@ -62,25 +63,19 @@ def verify_approved(
             raise ApprovalMismatch(f"{path} changed after approval")
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 def target_env(settings: EngineConfig) -> dict[str, str]:
-    """external: the app's URL, its allowed origins and the test users, read by
-    playwright.config.ts and e2e/fixtures.ts. ShopFlow: nothing, the config starts it."""
-    if settings.target_kind != "external":
-        return {}
+    """The test users, and where the app is: its URL and allowed origins, read by
+    playwright.config.ts and e2e/fixtures.ts. target_throwaway: what the config starts it with."""
     users = {
         u.name: {"username": u.username, "password": u.password.get_secret_value()}
         for u in settings.target_users
     }
-    env = {
+    env = {"E2E_CREDENTIALS": json.dumps(users)}
+    if settings.target_throwaway:
+        return env | playwright_env(settings)
+    env |= {
         "E2E_BASE_URL": settings.target_origin,
         "E2E_ALLOWED_ORIGINS": ",".join(settings.target_origins),
-        "E2E_CREDENTIALS": json.dumps(users),
     }
     if settings.browser_proxy:
         env["E2E_PROXY_SERVER"] = settings.browser_proxy
@@ -93,9 +88,6 @@ def run_env(folder: Path, report_file: Path, settings: EngineConfig) -> dict[str
         "HOME": str(Path.home()),
         "E2E_GENERATED_DIR": str(folder),
         "E2E_PORT": str(free_port()),
-        "E2E_DEMO_PASSWORD": E2E_DEMO_PASSWORD,
-        "E2E_SHOPFLOW_BUGS": settings.target_bugs,
-        "E2E_SHOPFLOW_UI_VARIANT": settings.target_ui_variant,
         "E2E_CAPTURE_SNAPSHOTS": "1" if settings.capture_snapshots else "0",  # D86
         "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_file),
         "PLAYWRIGHT_HTML_OUTPUT_DIR": str(folder / "playwright-report"),

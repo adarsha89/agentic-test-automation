@@ -1,0 +1,14 @@
+# Terraform working files and state (state can contain sensitive attributes)
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfplan
+# lstk-generated provider override (points AWS at LocalStack)
+localstack_providers_override.tf
+# backend settings per person/account
+backend.hcl
+*.tfvars
+# keep: .terraform.lock.hcl (provider versions + hashes)
+**/.build/

@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
 
 from agentic_qa.agents.automation import AutomationAgentError, make_automation_node
 from agentic_qa.agents.explore_cli import StreamRecord, make_cli_explorer
@@ -23,7 +22,7 @@ from tests.agents.test_automation import DRAFT, EXPLORE, PLAN, STATE, WRITE, Scr
 from tests.fakes import FakeBrowser, fake_model, script_call
 
 RECORDED = (Path(__file__).parents[1] / "data" / "claude_cli_explore.jsonl").read_text()
-PASSWORD = "s3cret-demo"  # sandbox_settings.demo_password
+PASSWORD = "s3cret-demo"  # sandbox_settings.target_users
 
 FakeClaude = Callable[..., str]
 
@@ -115,8 +114,8 @@ async def test_the_cli_gets_our_server_and_nothing_else(
     assert "ANTHROPIC_API_KEY" not in called["env"]
     assert os.environ["ANTHROPIC_API_KEY"] == "sk-test"
     # the password: only in the environment, by reference in the config
-    assert called["env"]["APP_DEMO_PASSWORD"] == PASSWORD
-    assert "${APP_DEMO_PASSWORD}" in called["config"]
+    assert json.loads(called["env"]["EXPLORE_PASSWORDS"])["standard"] == PASSWORD
+    assert "${EXPLORE_PASSWORDS}" in called["config"]
     assert PASSWORD not in json.dumps([argv, called["config"], called["job"], called["stdin"]])
     assert called["folder_is_gone"]
 
@@ -135,11 +134,11 @@ async def test_a_claude_model_is_passed_on(
 async def test_without_a_password_none_is_referenced(
     fake_claude: FakeClaude, sandbox_settings: Settings, tmp_path: Path
 ) -> None:
-    settings = sandbox_settings.model_copy(update={"demo_password": SecretStr("")})
+    settings = sandbox_settings.model_copy(update={"target_users": ()})
     await make_cli_explorer(settings, EXPLORE, command=fake_claude())(PLAN)
     called = _called(tmp_path)
     assert json.loads(called["config"])["mcpServers"]["explore"]["env"] == {}
-    assert "APP_DEMO_PASSWORD" not in called["env"]
+    assert "EXPLORE_PASSWORDS" not in called["env"]
 
 
 async def test_the_turn_limit_keeps_what_was_seen(

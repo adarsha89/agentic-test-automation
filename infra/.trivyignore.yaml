@@ -1,0 +1,25 @@
+# trivy config --ignorefile infra/.trivyignore.yaml infra/      Each exception: reason + expiry.
+misconfigurations:
+  - id: AWS-0132
+    paths: ["modules/web/main.tf"]
+    statement: The built web app is public. Its bucket has SSE-S3, not an own key.
+    expired_at: 2027-07-01
+  - id: AWS-0011
+    paths: ["modules/web/main.tf"]
+    statement: No WAF in staging (about USD 6 a month). Decide again before real customers.
+    expired_at: 2027-07-01
+  - id: AWS-0104
+    paths: ["modules/network/main.tf"]
+    statement: >-
+      HTTPS to any address: AWS's APIs through the NAT gateway. Private endpoints instead cost
+      about USD 7 a month each. Nothing can come in. The egress proxy: any port of customers'
+      test sites; it refuses private addresses itself.
+    expired_at: 2027-07-01
+  - id: AWS-0053
+    paths: ["hourly/main.tf"]
+    statement: The load balancer is the public website until CloudFront is allowed.
+    expired_at: 2027-07-01
+  - id: AWS-0107
+    paths: ["hourly/main.tf"]
+    statement: As above. Port 80 only redirects to HTTPS.
+    expired_at: 2027-07-01

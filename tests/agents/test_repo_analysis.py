@@ -17,7 +17,7 @@ from agentic_qa.automation_repo.chunking import analyze
 from agentic_qa.automation_repo.inventory import build_profile
 from agentic_qa.knowledge import KnowledgeChunk
 from agentic_qa.prompts.registry import get_prompt
-from agentic_qa.state import ChangePlanDraft, RepoProfile, WorkflowState
+from agentic_qa.state import ApprovalDecision, ChangePlanDraft, RepoProfile, WorkflowState
 from tests.agents.test_automation import PLAN
 from tests.automation_repo.conftest import DATA
 from tests.automation_repo.test_chunking_and_inventory import FILES
@@ -400,3 +400,64 @@ def test_two_slips_with_one_possible_answer_are_put_right() -> None:
     assert (fixed.items[0].action, fixed.items[0].scenario_ids) == ("create", ("SC-1",))
     assert fixed.items[1] == draft.items[1]  # not a folder for specs: left to the checks
     assert len(notes) == 2
+
+
+# ---- sent back by the reviewer ------------------------------------------------------------
+
+COMMENT = "Put SC-2 in tests/login.spec.ts, no new spec"
+MOVED = {
+    **GOOD,
+    "items": [
+        *GOOD["items"][:-1],
+        _item("extend", "spec", "tests/login.spec.ts", "Login", scenario_ids=["SC-2"]),
+    ],
+}
+BAD = {**GOOD, "items": GOOD["items"][:1]}  # no spec item
+
+
+def _sent_back(*answers: dict[str, Any]) -> tuple[Any, Any, WorkflowState]:
+    profile = _profile("with_tests")
+    first, _ = _node(profile, GOOD)
+    node, model = _node(profile, *answers)
+    decision = ApprovalDecision(
+        approved=False, change_requested=True, reviewer="qa", comment=COMMENT
+    )
+    state = STATE.model_copy(
+        update={
+            "change_plan": first(STATE)["change_plan"],
+            "change_plan_approval": decision,
+            "change_plan_requests": ("an earlier one", COMMENT),
+        }
+    )
+    return node, model, state
+
+
+def test_a_plan_sent_back_is_corrected_from_the_one_reviewed() -> None:
+    node, model, state = _sent_back(MOVED)
+    update = node(state)
+    text = str(model.calls[0][-1].content)
+    assert "<previous_change_plan>" in text and "tests/login-errors.spec.ts" in text
+    assert f"<review_comments>\n1. an earlier one\n2. {COMMENT}" in text
+    assert "keep every item it does not concern" in text
+    assert update["change_plan"].items[-1].path == "tests/login.spec.ts"
+    assert update["change_plan_problem"] == ""
+
+
+def test_the_same_plan_again_is_said_to_the_reviewer() -> None:
+    node, _, state = _sent_back(GOOD)
+    assert node(state)["change_plan_problem"] == "The agent answered with the same plan."
+
+
+def test_a_correction_that_never_passes_keeps_the_plan_and_the_run() -> None:
+    node, model, state = _sent_back(BAD, BAD)
+    update = node(state)
+    assert "change_plan" not in update and len(update["usage"]) == 2
+    assert "scenarios with no spec item: SC-1, SC-2" in update["change_plan_problem"]
+    assert "kept=previous_plan" in update["events"][0].detail
+    assert "<review_comments>" in str(model.calls[-1][1].content)  # the retry has them too
+
+
+def test_the_first_plan_has_no_review_blocks() -> None:
+    node, model = _node(_profile("with_tests"), GOOD)
+    node(STATE)
+    assert "<review_comments>" not in str(model.calls[0][-1].content)

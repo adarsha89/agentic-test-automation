@@ -9,12 +9,18 @@ server {
   add_header Referrer-Policy no-referrer always;
 
   location /api/ {
-    proxy_pass http://api:8000;
+    proxy_pass http://${WEB_API};
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header Connection "";
     proxy_buffering off;        # live events
     proxy_read_timeout 3700s;
+  }
+  # Public sign-in settings, served without the API. On AWS this is a file in S3.
+  location = /config.json {
+    default_type application/json;
+    expires -1;
+    return 200 '{"issuer":"${WEB_ISSUER}","client_id":"${WEB_CLIENT_ID}","sign_up_url":"${WEB_SIGN_UP_URL}","sign_out_url":"${WEB_SIGN_OUT_URL}"}';
   }
   location /assets/ { try_files $uri =404; expires 1y; }
   location / { try_files $uri /index.html; expires -1; }

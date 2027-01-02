@@ -41,9 +41,9 @@ def spec(body: str) -> GeneratedScript:
     """The body starts at line 7."""
     code = f"""import {{ expect, test }} from './fixtures';
 
-test('SC-6: the box shows the option', async ({{ page, loginPage, inventoryPage, demoPassword }}) => {{
+test('SC-6: the box shows the option', async ({{ page, loginPage, inventoryPage, credentials }}) => {{
   await loginPage.goto();
-  await loginPage.login('standard_user', demoPassword);
+  await loginPage.login(credentials.standard.username, credentials.standard.password);
   await inventoryPage.goto();
 {body}}});
 """  # noqa: E501

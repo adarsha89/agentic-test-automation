@@ -9,7 +9,7 @@ from pydantic import SecretStr, StringConstraints
 from sqlalchemy import delete, func, select
 
 from agentic_qa_server.api.auth import Access, Admin, S, Viewer
-from agentic_qa_server.api.common import audit, workspace_of
+from agentic_qa_server.api.common import audit, need_worker, workspace_of
 from agentic_qa_server.db.models import Secret, Workspace, now
 from agentic_qa_server.schemas import CONNECTION, Model, Name, WorkspaceConfig
 
@@ -76,6 +76,7 @@ async def workspace(workspace_id: uuid.UUID, a: Viewer, s: S) -> dict[str, Any]:
         "proof": {"token": w.proof_token, "required": s.settings.require_domain_proof},
         "github": {"available": s.settings.github_configured},
         "sample": {"repository": s.settings.sample_repository},
+        "app_map": {"used": s.settings.explores_per_scenario},
         "max_scenarios": s.settings.max_scenarios,
         "default_scenarios": min(s.settings.default_scenarios, s.settings.max_scenarios),
     }
@@ -156,6 +157,7 @@ async def set_secret(workspace_id: uuid.UUID, name: str, body: SecretValue, a: A
 @router.post("/{workspace_id}/checks/{connection}", status_code=202)
 async def check(workspace_id: uuid.UUID, connection: str, a: Admin, s: S) -> None:
     """The worker tests it: only the worker can read secrets. The result appears in `checks`."""
+    need_worker(s.settings)
     w = await workspace_of(a, workspace_id, lock=True)
     if not CONNECTION.fullmatch(connection):
         raise HTTPException(404, "not found")

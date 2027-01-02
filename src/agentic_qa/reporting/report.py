@@ -12,6 +12,7 @@ content) is escaped in HTML: it is untrusted.
 import hashlib
 import html
 import json
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_qa.automation_repo.render import change_plan_markdown
+from agentic_qa.cost import cost_usd
 from agentic_qa.engine.config import EngineConfig
 from agentic_qa.integrations.git import failures_accepted
 from agentic_qa.state import WorkflowState
@@ -70,6 +72,7 @@ def _who(decision: Any) -> str:
 
 def usage_rows(state: WorkflowState, settings: EngineConfig) -> list[tuple[Cell, ...]]:
     acc: dict[tuple[str, str], list[int | None]] = {}
+    written: Counter[tuple[str, str]] = Counter()
     for u in state.usage:
         row = acc.setdefault((u.node, u.prompt_version), [0, 0, 0, None])
         row[0] = (row[0] or 0) + 1
@@ -77,11 +80,18 @@ def usage_rows(state: WorkflowState, settings: EngineConfig) -> list[tuple[Cell,
         row[2] = (row[2] or 0) + u.output_tokens
         if u.cached_input_tokens is not None:  # None = the provider didn't report it
             row[3] = (row[3] or 0) + u.cached_input_tokens
+        written[u.node, u.prompt_version] += u.cache_write_tokens or 0
     rows: list[tuple[Cell, ...]] = []
     for (node, version), (calls, tin, tout, cached) in sorted(acc.items()):
         tin, tout = tin or 0, tout or 0
         ratio = f"{cached / tin:.2f}" if cached is not None and tin else "n/a"
-        cost = (tin * settings.price_input_per_mtok + tout * settings.price_output_per_mtok) / 1e6
+        cost = cost_usd(
+            settings,
+            tokens_in=tin,
+            tokens_out=tout,
+            cache_read=cached or 0,
+            cache_written=written[node, version],
+        )
         rows.append((node, version, str(calls), str(tin), str(tout), ratio, f"${cost:.4f}"))
     return rows
 

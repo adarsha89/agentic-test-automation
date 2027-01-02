@@ -14,7 +14,7 @@ from chat_support.render import to_markdown
 
 MAX_QUESTION_CHARS = 1000
 
-st.set_page_config(page_title="ShopFlow support chat", page_icon="💬")
+st.set_page_config(page_title="Support chat", page_icon="💬")
 
 if st.get_option("server.address") not in ("127.0.0.1", "localhost", "::1"):
     st.error("This app has no login, so it only runs on this machine: set server.address.")
@@ -97,7 +97,7 @@ with st.sidebar:
         else f"Answers: {provider} / {model_name}"
     )
 
-st.title("ShopFlow support chat")
+st.title("Support chat")
 if not connected:
     st.info("No source is connected: set APP_KNOWLEDGE_SOURCES_FILE in .env.local.")
     st.stop()
@@ -119,6 +119,12 @@ if question and question.strip():
             # an outage is not something the next question should build on
             history = [answer.Turn(q, r.text) for q, r in turns if r.kind != "error"]
             selected = [s for s in connected if s.name in chosen]
-            reply = answer.ask(question.strip(), history, selected, chat_model(settings))
+            reply = answer.ask(
+                question.strip(),
+                history,
+                selected,
+                chat_model(settings),
+                app_name=settings.target_app_name,
+            )
         show(reply)
     turns.append((question, reply))

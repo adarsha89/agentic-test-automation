@@ -6,6 +6,9 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.messages.ai import UsageMetadata
+from langchain_core.outputs import ChatGeneration, LLMResult
 from sqlalchemy import text
 
 from agentic_qa.config import Settings
@@ -184,6 +187,34 @@ async def test_reject_changes_nothing(ann: Client, workers: Workers) -> None:
     assert "execution" not in await _events(workers, org, run)
 
 
+async def test_cached_tokens_have_their_own_price_on_the_run_page(
+    ann: Client, workers: Workers, settings: ServerSettings
+) -> None:
+    settings.__dict__.update(  # the app has this object; it is read-only
+        price_input_per_mtok=3,
+        price_output_per_mtok=15,
+        price_cache_read_per_mtok=0.3,
+        price_cache_write_per_mtok=3.75,
+    )
+    org, run = await start(ann)
+    store = workers.new().store
+    await store.claim(org, run)
+    meter = Meter(5_000_000)
+    usage: UsageMetadata = {
+        "input_tokens": 3_000_000,
+        "output_tokens": 100_000,
+        "total_tokens": 3_100_000,
+        "input_token_details": {"cache_read": 1_000_000, "cache_creation": 1_000_000},
+    }
+    answer = ChatGeneration(message=AIMessage("x", usage_metadata=usage))
+    meter.on_llm_end(LLMResult(generations=[[answer]]))
+    assert meter.left == 1_900_000  # cached tokens are not counted twice
+    assert await store.beat(org, run, meter.take())
+    seen = await look(ann, run)
+    assert seen["cost_usd"] == pytest.approx(3 + 0.3 + 3.75 + 1.5)
+    assert meter.take() == (0, 0, 0, 0)
+
+
 def test_the_budget_is_checked_before_a_model_call() -> None:
     meter = Meter(0)
     with pytest.raises(BudgetUsedUp):
@@ -218,6 +249,43 @@ async def test_the_tests_go_back_with_a_comment_twice_at_most(
     await ann.ok("POST", path, json=yes(seen))
     assert await workers.new().handle(org, run)
     assert (await look(ann, run))["status"] == "done"
+
+
+async def test_the_change_plan_goes_back_with_a_comment_twice_at_most(
+    ann: Client, workers: Workers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dataclasses
+
+    from agentic_qa.agents.stubs import stub_nodes
+    from tests.test_graph import CHANGE_PLAN
+
+    nodes = dataclasses.replace(stub_nodes(), repo_analysis=lambda state: _plan(CHANGE_PLAN))
+    monkeypatch.setattr("agentic_qa.engine.compose.stub_nodes", lambda: nodes)
+    org, run = await start(ann)
+    await workers.new().handle(org, run)
+    path = f"/orgs/{ann.org}/runs/{run}/decision"
+    seen = await look(ann, run)
+    assert seen["question"]["kind"] == "approve_change_plan"
+    assert seen["question"]["scenarios"] and seen["question"]["changes_left"] == 2
+    change = {**yes(seen), "approved": False, "request_changes": True}
+    assert (await ann.call("POST", path, json=change)).status_code == 422  # no comment
+    for left, comment in ((1, "use login.spec.ts"), (0, "no new page object")):
+        await ann.ok("POST", path, json={**change, "comment": comment})
+        assert await workers.new().handle(org, run)
+        seen = await look(ann, run)
+        assert seen["question"]["kind"] == "approve_change_plan"
+        assert seen["question"]["changes_left"] == left
+        assert seen["question"]["change_requests"][-1] == comment
+        change = {**yes(seen), "approved": False, "request_changes": True}
+    third = await ann.call("POST", path, json={**change, "comment": "and once more"})
+    assert third.status_code == 409  # approve or reject now
+    await ann.ok("POST", path, json=yes(seen))
+    assert await workers.new().handle(org, run)
+    assert (await look(ann, run))["question"]["kind"] == "approve_scripts"
+
+
+def _plan(plan: Any) -> dict[str, Any]:
+    return {"change_plan": plan}
 
 
 async def test_a_repair_is_tried_only_when_a_failed_run_offers_it(

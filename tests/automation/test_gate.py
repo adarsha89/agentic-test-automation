@@ -81,8 +81,14 @@ def test_texts_that_mention_from_or_import_are_no_imports() -> None:
         (GOOD_SC1.replace("'SC-1: ", "'SC-1 "), "must start with 'SC-1: '"),
         (GOOD_SC1.replace("/inventory/", "'http://127.0.0.1:8000/inventory'"), "relative URLs"),
         (GOOD_SC1.replace("loginPage.goto()", "page.goto('file:///etc/passwd')"), "relative URLs"),
-        (GOOD_SC1.replace(", demoPassword)", ", 's3cret-demo')"), "never write a password"),
-        (GOOD_SC1.replace(", demoPassword)", ", '{{DEMO_PASSWORD}}')"), "never write"),
+        (
+            GOOD_SC1.replace(", credentials.standard.password)", ", 's3cret-demo')"),
+            "never write a password",
+        ),
+        (
+            GOOD_SC1.replace(", credentials.standard.password)", ", '{{secret:standard}}')"),
+            "never write",
+        ),
         # SHOP-7, 2026-12-11: tsc said only TS2307 and the retry sent the same import again
         (
             GOOD_SC1.replace(
@@ -187,7 +193,7 @@ def test_the_python_stage_stops_before_any_subprocess(
     sandbox_settings: Settings, mocker: MockerFixture
 ) -> None:
     run = mocker.patch("agentic_qa.automation.gate.subprocess.run")
-    code = GOOD_SC1.replace(", demoPassword)", ", 's3cret-demo')")
+    code = GOOD_SC1.replace(", credentials.standard.password)", ", 's3cret-demo')")
     result = _gate(sandbox_settings, [_script(code)])
     assert (result.ok, result.stage) == (False, "checks")
     run.assert_not_called()
@@ -217,9 +223,7 @@ def test_eslint_strict_block_rejects_every_banned_pattern(sandbox_settings: Sett
         GeneratedScript(path=f"bad-{name}.spec.ts", scenario_ids=("SC-1",), code=code)
         for name, (code, _) in ESLINT_BAD.items()
     ]
-    unused_fixture = GOOD_SC2.replace(
-        "({ page, loginPage })", "({ page, loginPage, demoPassword })"
-    )
+    unused_fixture = GOOD_SC2.replace("({ page, loginPage })", "({ page, loginPage, credentials })")
     assert unused_fixture != GOOD_SC2
     bad_page = GeneratedPage(path="pages/bad.page.ts", model=PAGES[0].model, code=BAD_PAGE)
     write_scripts(
@@ -273,7 +277,7 @@ def test_a_hung_tool_times_out(sandbox_settings: Settings, mocker: MockerFixture
 
 def test_gate_subprocesses_get_no_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "leak")
-    monkeypatch.setenv("APP_DEMO_PASSWORD", "leak")
+    monkeypatch.setenv("APP_TARGET_USERS", "leak")
     env = _env(Path("/x"))
     assert set(env) == {"PATH", "HOME", "E2E_GENERATED_DIR", "NO_COLOR"}
 

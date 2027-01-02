@@ -48,6 +48,7 @@ from agentic_qa.engine.inputs import (
 )
 from agentic_qa.execution.repo_runner import run_repo_playwright
 from agentic_qa.execution.runner import run_playwright
+from agentic_qa.execution.throwaway import debug_env
 from agentic_qa.graph import Workflow, make_checkpointer, run_config
 from agentic_qa.integrations.sources import MAX_SOURCES, SourceText, make_source
 from agentic_qa.knowledge import make_retriever
@@ -63,7 +64,7 @@ EXIT_NEEDS_CLARIFICATION = 3  # not 0: a CI job must notice a story that was nev
 EXIT_BAD_PROMPT_VARS = 2
 EXIT_NO_TEST_PLAN = 4  # D16 = A: an incomplete plan stops the run, and CI must notice
 EXIT_NO_SCRIPTS = 5  # Step 6: exploration saw nothing, or the gate failed twice
-EXIT_TARGET_NOT_READY = 6  # Step 6: ShopFlow not running, or APP_DEMO_PASSWORD missing
+EXIT_TARGET_NOT_READY = 6  # Step 6: the app is not running, or has no test users
 EXIT_RUN_FAILED = 7  # Step 7: the test run produced no results (not "a test failed")
 EXIT_INTEGRATION = 8  # Step 11: a story source unreadable, or an integration not configured
 CLI_PR_OFF = "The command line commits locally (--commit); it never opens a pull request."
@@ -115,8 +116,7 @@ def render_for(
     """The agent's prompt; asks for a required value that --prompt-var did not give.
     ollama=True: the Ollama prompt; a hosted model gets the hosted one where they differ
     (registry.HOSTED_PROMPTS). settings (D94) fill the application's name and kind."""
-    external = settings is not None and settings.target_kind == "external"
-    spec = get_prompt(prompt_name(agent, ollama=ollama, external=external))
+    spec = get_prompt(prompt_name(agent, ollama=ollama))
     resolved = dict(values)
     if app_description is not None and "target_app_description" in {v.name for v in spec.variables}:
         resolved.setdefault("target_app_description", app_description)
@@ -134,10 +134,8 @@ def debug_command(settings: Settings, run_id: str) -> str:
     folder = run_dir(settings, run_id)
     shown = folder.relative_to(PROJECT_ROOT) if folder.is_relative_to(PROJECT_ROOT) else folder
     env = [f"E2E_GENERATED_DIR={shlex.quote(str(shown))}"]
-    if settings.target_bugs:
-        env.append(f"E2E_SHOPFLOW_BUGS={shlex.quote(settings.target_bugs)}")
-    if settings.target_ui_variant != "v1":
-        env.append(f"E2E_SHOPFLOW_UI_VARIANT={settings.target_ui_variant}")
+    if settings.target_throwaway:
+        env += [f"{name}={shlex.quote(value)}" for name, value in debug_env(settings).items()]
     return (
         f"To debug these tests before approving, run from {PROJECT_ROOT}:\n"
         f"  {' '.join(env)} \\\n"
@@ -171,6 +169,27 @@ def ask_about_failures(payload: Any, reviewer: str) -> dict[str, Any]:
             }
 
 
+def ask_about_change_plan(payload: Any, reviewer: str) -> dict[str, Any]:
+    """Approve the change plan, have it corrected, or end the run."""
+    left = payload["changes_left"]
+    while True:
+        answer = input(
+            f"y = use the change plan; any other text = what to change in it ({left} left); "
+            "empty or n = reject: "
+        ).strip()
+        if answer.lower() in ("y", "yes"):
+            return {"approved": True, "reviewer": reviewer}
+        if answer.lower() in ("", "n", "no"):
+            return {"approved": False, "reviewer": reviewer}
+        if len(answer) > 1:  # one letter is a typing mistake, not a change request
+            return {
+                "approved": False,
+                "change_requested": True,
+                "reviewer": reviewer,
+                "comment": answer,
+            }
+
+
 def ask_human(payload: Any, reviewer: str, settings: Settings | None = None) -> dict[str, Any]:
     if payload["kind"] == "clarify_requirement":
         print(f"Question {payload['index']}/{payload['total']}: {payload['question']}")
@@ -186,6 +205,8 @@ def ask_human(payload: Any, reviewer: str, settings: Settings | None = None) -> 
     print(text.block())
     if payload["kind"] == "review_failures":
         return ask_about_failures(payload, reviewer)
+    if payload["kind"] == "approve_change_plan" and payload.get("changes_left"):
+        return ask_about_change_plan(payload, reviewer)
     answer = input(text.prompt()).strip().lower()  # anything but "y" = reject
     return {"approved": answer == "y", "reviewer": reviewer}
 

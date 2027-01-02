@@ -63,7 +63,8 @@
     "summary": "Add a product to the cart and remove it from the product list",
     "acceptance_criteria": [
       "\"Add Coffee Mug to cart\" keeps the user on the products page and the button changes to \"Remove Coffee Mug from cart\".",
-      "The Cart link shows a badge with the number of items in the cart; with an empty cart no badge is shown."
+      "The Cart link shows a badge with the number of items in the cart; with an empty cart no badge is shown.",
+      "Each product can be added only once: while it is in the cart, its button only removes it, and no page lets the user choose a quantity. For more items in the cart, add different products."
     ]
   },
   {
@@ -83,6 +84,17 @@
     "acceptance_criteria": [
       "\"Remove <name>\" removes the product's row and keeps the user on the cart page.",
       "Removing the last product shows \"Your cart is empty.\""
+    ]
+  },
+  {
+    "id": "REQ-CART-004",
+    "area": "Shopping cart",
+    "summary": "Reset the cart",
+    "acceptance_criteria": [
+      "With at least one product in the cart, the cart page shows a \"Reset cart\" button below the products; with an empty cart it does not.",
+      "\"Reset cart\" removes all products at once, without a confirmation, and keeps the user on the cart page.",
+      "Afterwards the page shows \"Your cart is empty.\" and the Cart link has no badge.",
+      "Only the user's own cart is reset; orders already placed stay."
     ]
   },
   {

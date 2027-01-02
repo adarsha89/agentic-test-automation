@@ -186,7 +186,7 @@ def make_failure_analysis_node(
                     u
                     for sc in state.scripts
                     if outcome.test_id in sc.scenario_ids
-                    for u in users_of(sc.code)
+                    for u in users_of(sc.code, settings.usernames)
                 },
                 kinds.get(outcome.test_id),
             )

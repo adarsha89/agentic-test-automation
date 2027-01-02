@@ -2,23 +2,28 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { can, usePlace } from '../App';
 import { api } from '../api';
+import { MapHelp, SETUP, SetupSteps } from '../help';
+import { LogoCard } from '../logo';
 import type { Chroma, Config, Workspace } from '../types';
-import { Field, Problem, Text, when } from '../ui';
+import { Code, Field, Problem, Text, when } from '../ui';
 
 const NEW_CHROMA: Chroma = {
   name: '', host: '', port: 443, ssl: true, tenant: 'default_tenant', database: 'default_database',
   collection: '', embedding_model: 'nomic-embed-text', token_header: 'Authorization', unlabelled_is_internal: false,
 };
 
+const MAX_MAP = 20_000; // characters, as the server's AppMap
+
 const NEW_REPOSITORY = { full_name: '', branch: 'main', project: 'chromium', installation_id: null };
 
 export function SettingsPage() {
-  const { workspace, base, role } = usePlace();
+  const { org, workspace, base, role } = usePlace();
   const queries = useQueryClient();
   const [name, setName] = useState(workspace.name);
   const [c, setC] = useState<Config>(workspace.config);
   const [added, setAdded] = useState(-1); // the knowledge server just added: show it
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [mapProblem, setMapProblem] = useState('');
   const saved = workspace.config.repository;
   const [savedOwner = '', savedName = ''] = saved?.from_sample ? saved.full_name.split('/') : ['', 'agentic-qa-tests'];
   const [owner, setOwner] = useState(savedOwner);
@@ -39,7 +44,7 @@ export function SettingsPage() {
   const save = useMutation({
     mutationFn: async (connection: string | null) => {
       await store(c);
-      if (connection) await api('POST', `${base}/checks/${encodeURIComponent(connection)}`);
+      if (connection && connection !== 'app_map') await api('POST', `${base}/checks/${encodeURIComponent(connection)}`);
     },
     onSettled: () => queries.invalidateQueries({ queryKey: ['workspace', workspace.id] }),
   });
@@ -79,6 +84,8 @@ export function SettingsPage() {
       <section className="card" key={key} aria-label={title}>
         <h2>{title}</h2>
         <p className="muted">{about}</p>
+        {/* in place, not a link: leaving the page would lose what was typed */}
+        <details className="how"><summary>How to set this up</summary><SetupSteps of={SETUP[connection.split('.')[0] as keyof typeof SETUP]} /></details>
         <fieldset disabled={!admin}>{children}</fieldset>
         <div role="status">
           {check?.status === 'testing' && <p>Testing the connection…</p>}
@@ -95,6 +102,21 @@ export function SettingsPage() {
       </section>
     );
   };
+
+  const readMap = async (file: File | undefined) => {
+    if (!file) return;
+    const text = (await file.text()).trim();
+    const problem = !/\.(md|txt)$/i.test(file.name) ? 'is not a Markdown (.md) or text file'
+      : !text ? 'is empty'
+      : /[\0\uFFFD]/.test(text) ? 'is not plain text in UTF-8'
+      : text.length > MAX_MAP ? `has ${text.length.toLocaleString()} characters; the most is ${MAX_MAP.toLocaleString()}. Keep pages, elements and journeys, and leave out code`
+      : '';
+    setMapProblem(problem && `${file.name} ${problem}.`);
+    if (!problem) setC((now) => ({ ...now, app_map: { name: file.name, text } }));
+  };
+  const map = c.app_map;
+  const savedMap = workspace.config.app_map;
+  const mapChanged = map?.text !== savedMap?.text || map?.name !== savedMap?.name;
 
   const users = t.users;
   // "I don't have a repository": we create one from the sample. Once it is connected, it is
@@ -120,8 +142,8 @@ export function SettingsPage() {
       {section('target', 'Application under test', 'Required. Use a test environment, never production: the tests create and change data.', (
         <>
           <div className="choices" style={{ marginBottom: '1rem' }}>
-            <label><input type="radio" name="kind" checked={t.kind === 'demo'} onChange={() => target({ kind: 'demo', name: 'ShopFlow', description: 'a web shop', start_path: '/login' })} /> Demo shop<span>ShopFlow, started for each run</span></label>
-            <label><input type="radio" name="kind" checked={t.kind === 'external'} onChange={() => target({ kind: 'external', name: t.name === 'ShopFlow' ? '' : t.name, description: 'a web application' })} /> My application<span>A test URL we can reach</span></label>
+            <label><input type="radio" name="kind" checked={t.kind === 'demo'} onChange={() => target({ kind: 'demo', name: 'Demo shop', description: 'a web shop', start_path: '/login' })} /> Demo shop<span>A sample application, started for each run</span></label>
+            <label><input type="radio" name="kind" checked={t.kind === 'external'} onChange={() => target({ kind: 'external', name: t.kind === 'demo' ? '' : t.name, description: 'a web application' })} /> My application<span>A test URL we can reach</span></label>
           </div>
           {t.kind === 'demo' ? (
             <label className="check"><input type="checkbox" checked={t.demo_variant === 'v2'} onChange={(e) => target({ demo_variant: e.target.checked ? 'v2' : 'v1' })} /> <span>Use the redesigned shop <small>Run an earlier run’s tests again to see broken locators being repaired.</small></span></label>
@@ -157,6 +179,37 @@ export function SettingsPage() {
           )}
         </>
       ))}
+      <section className="card" aria-label="App map">
+        <h2>App map</h2>
+        <p className="muted">
+          Optional. A Markdown file made from your application’s knowledge graph: its pages, elements, where they lead, and user
+          journeys. It helps the explorer find its way. It is a hint only: what the page shows wins.
+        </p>
+        <details className="how"><summary>What to put in the file</summary><MapHelp /></details>
+        {workspace.app_map?.used === false && <p className="problem">This server’s settings don’t use the map. Ask the person who runs it to turn on SERVER_EXPLORE_SUBGRAPH.</p>}
+        {map ? (
+          <>
+            <p><strong>{map.name}</strong> <span className="muted">({map.text.length.toLocaleString()} characters{mapChanged && ', not saved yet'})</span></p>
+            <details><summary>Show the map</summary><Code label={`Content of ${map.name}`}>{map.text}</Code></details>
+          </>
+        ) : (
+          <p>{t.kind === 'demo' ? 'No file added: the demo shop’s own map is used.' : 'No file added.'}</p>
+        )}
+        <fieldset disabled={!admin}>
+          <Field label={map ? 'Replace the file' : 'Add a file'} hint={`.md or .txt, up to ${MAX_MAP.toLocaleString()} characters. Don’t include passwords: everyone in this organisation can read it, and it is sent to the AI model.`}>
+            {(props) => <input {...props} type="file" accept=".md,.txt" onChange={(e) => { const input = e.target; void readMap(input.files?.[0]).finally(() => { input.value = ''; }); }} />}
+          </Field>
+        </fieldset>
+        <Problem error={mapProblem} />
+        {admin && (map || mapChanged) && (
+          <div className="row">
+            <button className="main" disabled={save.isPending || !mapChanged} onClick={() => save.mutate('app_map')}>Save app map</button>
+            {map && <button className="danger" onClick={() => { setMapProblem(''); setC({ ...c, app_map: null }); }}>Remove</button>}
+          </div>
+        )}
+        {save.variables === 'app_map' && <Problem error={save.error} />}
+        {save.variables === 'app_map' && save.isSuccess && !mapChanged && <p role="status" className="good">Saved. New runs use it.</p>}
+      </section>
       {c.chroma.map((s, i) => section(`chroma.${s.name}`, `Knowledge server ${s.name}`, 'A Chroma index you already have. It is only read.', (
         <>
           <div className="grid">
@@ -208,7 +261,7 @@ export function SettingsPage() {
               <p>
                 A sample repository will be cloned into your GitHub account or organisation for creating your automation testcases.
                 It is a private copy of <a href={`https://github.com/${workspace.sample.repository}`} target="_blank" rel="noreferrer">{workspace.sample.repository}</a>, with a
-                sample login test written for the ShopFlow demo shop. The copy belongs to you.
+                sample login test written for the demo shop. The copy belongs to you.
               </p>
               {hasApp ? (
                 <>
@@ -238,6 +291,7 @@ export function SettingsPage() {
           <Problem error={install.error} />
         </>
       ), creating ? undefined : () => setC({ ...c, repository: null }))}
+      <LogoCard org={org} admin={admin} />
       {admin && (
         <section className="card">
           <h2>Workspace</h2>

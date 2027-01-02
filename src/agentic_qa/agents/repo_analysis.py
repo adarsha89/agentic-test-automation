@@ -14,6 +14,10 @@ Code checks the answer against the profile before a human sees it: reuse / exten
 exists (a page object in a page-object file, and so on), create only what doesn't, in a
 folder the repo uses for that kind; every scenario has a spec item. Problems go back to the
 model. Evidence that is not a retrieved chunk or a repo file is dropped, not a problem.
+
+A reviewer may send the plan back with a comment (approve_change_plan): the agent then gets the
+plan they saw and what they asked for. When it finds no acceptable correction, that plan stays
+and the reviewer is told why: the run does not stop.
 """
 
 import json
@@ -48,6 +52,7 @@ from agentic_qa.state import (
 MAX_FILE_CHARS = 2500  # per framework file
 MAX_FRAMEWORK_CHARS = 12000  # all framework files together
 MAX_CHUNK_CHARS = 1500
+SAME_PLAN = "The agent answered with the same plan."
 MAX_ERROR_CHARS = 1500
 DEFAULT_MAX_DETAILS = 2000  # APP_AUTOMATION_MAX_DETAILS
 # where a kind goes in a repo that has none of it yet (a framework-only repo)
@@ -134,6 +139,21 @@ def analysis_message(
     if found := repo_message(chunks):
         parts.append(found)
     return "\n\n".join(parts)
+
+
+def plan_change_message(plan: ChangePlan, requests: Sequence[str]) -> str:
+    """The reviewer sent the change plan back: the plan they saw and all they asked for."""
+    shown = plan.model_dump(mode="json", include={"items", "conventions"})
+    asked = "\n".join(f"{n}. {text}" for n, text in enumerate(requests, start=1))
+    return (
+        "The reviewer sent the change plan back. <previous_change_plan> is the plan they "
+        "reviewed; <review_comments> is what they asked to change, oldest first: the last one is "
+        "new. Do what the last comment asks, keep every item it does not concern as it is, and "
+        "answer with the complete change plan. The rules still apply.\n"
+        + block("previous_change_plan", json.dumps(shown, ensure_ascii=False))
+        + "\n"
+        + block("review_comments", asked)
+    )
 
 
 # ---- checks (code, not the model) ---------------------------------------------------------
@@ -381,12 +401,14 @@ def make_repo_analysis_node(
             raise RepoAnalysisError("repo_analysis ran without a test plan")
         chunks, found = retrieve(retriever, plan_query(plan), k=top_k, limit=max_chunks)
         known_evidence = {c.source_id for c in chunks} | set(profile.files)
-        first: list[BaseMessage] = [
-            system,
-            HumanMessage(
-                analysis_message(plan, profile, framework, chunks, max_details=max_details)
-            ),
-        ]
+        text = analysis_message(plan, profile, framework, chunks, max_details=max_details)
+        sent_back = state.change_plan_approval
+        before = (  # the plan to correct; None: the first one
+            state.change_plan if sent_back is not None and sent_back.change_requested else None
+        )
+        if before is not None:
+            text += "\n\n" + plan_change_message(before, state.change_plan_requests)
+        first: list[BaseMessage] = [system, HumanMessage(text)]
         messages = first
         usage: list[ModelUsage] = []
         error = ""
@@ -413,9 +435,14 @@ def make_repo_analysis_node(
                         # why attempt 1 was sent back: otherwise only the trace knows
                         + (f" first_try={error[:300]!r}" if error else "")
                     )
+                    same = before is not None and (
+                        (before.items, before.conventions)
+                        == (change_plan.items, change_plan.conventions)
+                    )
                     return {
                         "repo_profile": profile,
                         "change_plan": change_plan,
+                        "change_plan_problem": SAME_PLAN if same else "",
                         "usage": usage,
                         "events": [NodeEvent(node="repo_analysis", detail=detail)],
                     }
@@ -436,6 +463,18 @@ def make_repo_analysis_node(
                     "change plan."
                 ),
             ]
+        if before is not None:  # a plan the reviewer can still approve: never lose the run
+            why = error[:MAX_ERROR_CHARS]
+            return {
+                "change_plan_problem": f"No correction passed the checks: {why}",
+                "usage": usage,
+                "events": [
+                    NodeEvent(
+                        node="repo_analysis",
+                        detail=f"attempt={max_attempts} kept=previous_plan error={why[:300]!r}",
+                    )
+                ],
+            }
         raise RepoAnalysisError(
             f"no acceptable change plan for {plan.story_id} after {max_attempts} attempts: "
             f"{error[:MAX_ERROR_CHARS]}",

@@ -55,6 +55,9 @@ async def claims(request: Request, s: S) -> dict[str, Any]:
         )
     except jwt.PyJWTError as exc:
         raise HTTPException(401, "your session has ended: sign in again") from exc
+    # Cognito's ID token has the same audience (the client ID) and is not meant for an API
+    if found.get("token_use", "access") != "access":
+        raise HTTPException(401, "your session has ended: sign in again")
     return found
 
 
@@ -63,6 +66,13 @@ class Person:
     id: uuid.UUID
     email: str
     name: str
+    super_admin: bool = False
+
+
+NOT_ENABLED = (
+    "Your account is not enabled yet. Ask the operator of this app to enable it, then reload "
+    "this page."
+)
 
 
 async def person(s: S, token: Annotated[dict[str, Any], Depends(claims)]) -> Person:
@@ -76,11 +86,25 @@ async def person(s: S, token: Annotated[dict[str, Any], Depends(claims)]) -> Per
         statement = statement.on_conflict_do_update(
             index_elements=[User.subject], set_={"email": email, "name": name}
         )
-        user_id = (await session.execute(statement.returning(User.id))).scalar_one()
-    return Person(user_id, email, name)
+        found = (
+            await session.execute(statement.returning(User.id, User.enabled, User.super_admin))
+        ).one()
+    # after the transaction: the account must be stored, so that an operator can enable it
+    if not found.enabled:
+        raise HTTPException(403, NOT_ENABLED)
+    return Person(found.id, email, name, found.super_admin)
 
 
 Me = Annotated[Person, Depends(person)]
+
+
+async def super_admin(who: Me) -> Person:
+    if not who.super_admin:
+        raise HTTPException(404, "not found")
+    return who
+
+
+SuperAdmin = Annotated[Person, Depends(super_admin)]
 
 
 async def accept_invites(s: Services, me: Person) -> None:
@@ -110,7 +134,10 @@ class Access:
 async def role_in(s: Services, me: Person, org_id: uuid.UUID) -> str:
     async with s.db.person(me.id) as session:
         found = await session.scalar(
-            select(Member.role).where(Member.org_id == org_id, Member.user_id == me.id)
+            select(Member.role)
+            .join(User, User.id == Member.user_id)
+            # enabled: a live timeline asks only this again, not person()
+            .where(Member.org_id == org_id, Member.user_id == me.id, User.enabled)
         )
     if found is None:
         raise HTTPException(404, "not found")

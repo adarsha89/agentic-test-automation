@@ -14,7 +14,8 @@ from mcp import StdioServerParameters
 from agentic_qa.engine.config import PROJECT_ROOT, EngineConfig
 from agentic_qa.engine.env import base_env
 
-MCP_ATLASSIAN = "mcp-atlassian==0.24.8"
+# At least 0.24.11: Confluence Cloud answers 410 to the v1 API that older ones use with a token.
+MCP_ATLASSIAN = "mcp-atlassian==0.24.11"
 # Installed next to it (uvx --with): authlib, imported by fastmcp's unused OAuth proxy, falls
 # back to the deprecated httpx without it and prints an AuthlibDeprecationWarning on every
 # start. authlib turns its warnings on itself (simplefilter "always"), so PYTHONWARNINGS
@@ -113,7 +114,9 @@ def git_server(s: EngineConfig, repo: Path | None = None) -> StdioServerParamete
 
 
 def db_server(s: EngineConfig) -> StdioServerParameters:
-    """Our own read-only server, run by this venv's Python (tools/shopflow_db_server.py)."""
+    """Our own read-only server, run by this venv's Python."""
+    if s.target_db_path is None:
+        raise IntegrationConfigError("--db-facts needs APP_TARGET_DB_PATH, the app's database file")
     return StdioServerParameters(
         command=sys.executable,
         args=["-m", "agentic_qa.tools.shopflow_db_server", str(s.target_db_path)],

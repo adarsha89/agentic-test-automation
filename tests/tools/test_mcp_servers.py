@@ -5,6 +5,7 @@ from pydantic import SecretStr
 
 from agentic_qa.config import PROJECT_ROOT, Settings
 from agentic_qa.tools import mcp_servers as m
+from tests.fakes import shop_users
 
 TOKEN = "atl-token-123456"
 
@@ -14,7 +15,8 @@ def _jira() -> Settings:
         jira_url="https://example.atlassian.net",
         jira_email="qa@example.com",
         jira_api_token=SecretStr(TOKEN),
-        demo_password=SecretStr("s3cret-demo"),
+        target_users=shop_users("s3cret-demo"),
+        target_db_path=PROJECT_ROOT / "target_app" / ".data" / "shopflow.db",
     )
 
 
@@ -102,7 +104,7 @@ def test_git_is_confined_to_the_test_repo_and_has_no_destructive_tools() -> None
 
 
 def test_versions_are_pinned() -> None:
-    assert m.MCP_ATLASSIAN == "mcp-atlassian==0.24.8"
+    assert m.MCP_ATLASSIAN == "mcp-atlassian==0.24.11"
     assert m.MCP_SERVER_GIT == "mcp-server-git==2026.12.5"
 
 

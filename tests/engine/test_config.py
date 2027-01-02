@@ -17,6 +17,7 @@ from agentic_qa.engine.config import (
 )
 from agentic_qa.execution.repo_runner import repo_env
 from agentic_qa.execution.runner import run_env, target_env
+from agentic_qa.execution.throwaway import AppStartError
 
 ADMIN = TargetUser(name="admin", username="ann@shop.test", password=SecretStr("pw-admin"))
 
@@ -25,7 +26,6 @@ def external(**extra: object) -> EngineConfig:
     values: dict[str, object] = {
         "llm_provider": "ollama",
         "chat_model": "m",
-        "target_kind": "external",
         "target_base_url": HttpUrl("https://shop.test"),
         "target_users": (ADMIN,),
     }
@@ -59,9 +59,9 @@ def test_every_folder_of_a_run_is_its_own() -> None:
             config.in_work_dir(bad)
 
 
-def test_shopflow_stays_on_this_machine_and_your_app_may_not() -> None:
-    with pytest.raises(ValidationError, match="APP_TARGET_KIND=external"):
-        Settings(target_base_url=HttpUrl("https://shop.test"))
+def test_a_throwaway_app_stays_on_this_machine_and_any_other_may_not() -> None:
+    with pytest.raises(ValidationError, match="APP_TARGET_THROWAWAY=true"):
+        external(target_throwaway=True)
     assert external().target_start_url == "https://shop.test/login"
 
 
@@ -98,11 +98,10 @@ def test_origins() -> None:
             origin(bad)
 
 
-def test_your_app_gets_its_url_and_users_and_shopflow_nothing(
+def test_the_tests_get_the_users_and_the_url_of_an_app_that_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("agentic_qa.execution.runner.free_port", lambda: 8123)  # no socket
-    assert target_env(Settings()) == {}
     env = target_env(external(browser_proxy="http://egress:3128"))
     assert env["E2E_BASE_URL"] == "https://shop.test"
     assert env["E2E_PROXY_SERVER"] == "http://egress:3128"
@@ -110,7 +109,20 @@ def test_your_app_gets_its_url_and_users_and_shopflow_nothing(
         "admin": {"username": "ann@shop.test", "password": "pw-admin"}
     }
     folder = SANDBOX_ROOT / "x"
-    assert "E2E_BASE_URL" not in run_env(folder, folder / "r.json", Settings())
+    assert run_env(folder, folder / "r.json", external())["E2E_BASE_URL"] == "https://shop.test"
+    fresh = external(target_throwaway=True, target_base_url=HttpUrl("http://127.0.0.1:8000"))
+    env = run_env(folder, folder / "r.json", fresh)  # started for the run: no address yet
+    assert "E2E_BASE_URL" not in env and env["E2E_DEMO_PASSWORD"] == "pw-admin"
+    assert "E2E_CREDENTIALS" in env
+
+
+def test_a_throwaway_app_needs_users_with_one_password() -> None:
+    url = HttpUrl("http://127.0.0.1:8000")
+    other = TargetUser(name="other", username="bob", password=SecretStr("pw-bob"))
+    for users in ((), (ADMIN, other)):
+        config = external(target_throwaway=True, target_base_url=url, target_users=users)
+        with pytest.raises(AppStartError, match="same password"):
+            target_env(config)
 
 
 def test_a_team_repo_gets_the_variables_it_names() -> None:

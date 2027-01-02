@@ -82,7 +82,7 @@ from agentic_qa.automation_repo.render import change_plan_block
 from agentic_qa.engine.config import EngineConfig
 from agentic_qa.graph import AsyncNode, Update
 from agentic_qa.knowledge import NO_RETRIEVER, Retriever, knowledge_message, plan_query, retrieve
-from agentic_qa.llm import for_structured_output, for_writing, usage_from, warmer
+from agentic_qa.llm import for_structured_output, for_writing, prompt_caching, usage_from, warmer
 from agentic_qa.state import (
     NOT_A_ROLE,
     AutomationDraft,
@@ -444,10 +444,9 @@ def start_url(settings: EngineConfig) -> str:
 
 
 def users_block(settings: EngineConfig, *, for_code: bool = False) -> str:
-    """Your own app only: its test users. The explorer types the placeholder of a password;
-    the writer (for_code) gets the exact fixture values. The ShopFlow prompts name its one
-    user themselves."""
-    if settings.target_kind != "external" or not settings.target_users:
+    """The app's test users. The explorer types the placeholder of a password; the writer
+    (for_code) gets the exact fixture values."""
+    if not settings.target_users:
         return ""
     lines = [
         f"{u.name} ({u.username}): credentials.{u.name}.username, credentials.{u.name}.password"
@@ -732,7 +731,7 @@ class OneToolCallPerTurn(AgentMiddleware[Any, Any, Any]):
     """Keep only the first tool call of each model turn: act, see the result, then decide.
 
     qwen2.5:14b-instruct wrote the whole journey as ONE turn of 16 calls before it had seen
-    a page (SHOP-17, 2026-12-09): about:blank, invented targets ("standard_user_login"), every
+    a page (SHOP-17, 2026-12-09): about:blank, invented targets ("<user>_login"), every
     action failed, 500-1300 tokens a turn at 5 tokens/s. Ollama has no parallel_tool_calls
     switch, so this is done in code, for every model. The message keeps its id, so the
     add_messages reducer replaces it in the state.
@@ -768,6 +767,7 @@ async def explore(
     limits: list[AgentMiddleware[Any, Any, Any]] = [
         ModelCallLimitMiddleware(run_limit=settings.max_explore_model_calls, exit_behavior="end"),
         ToolCallLimitMiddleware(run_limit=settings.max_explore_calls, exit_behavior="end"),
+        prompt_caching(),
         OneToolCallPerTurn(),
     ]
     agent = create_agent(model, tools, system_prompt=prompt.text, middleware=limits)
@@ -827,11 +827,13 @@ class BrowserBudget(AgentMiddleware[Any, Any, Any]):
     """At most `limit` browser calls in one write call; past it a call is not run and the
     model is told to answer. Not ToolCallLimitMiddleware: it counts the AutomationDraft answer
     as a tool call too, and with exit_behavior "end" blocks the answer itself (langchain 1.5).
-    The answer is never a tool call this sees: create_agent parses it in the model step."""
+    The answer is never a tool call this sees: create_agent parses it in the model step.
+    The last turn is kept for the answer: no tool runs before it, get_explored_page neither."""
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, turns: int) -> None:
         super().__init__()
         self.limit = limit
+        self.turns = turns
         self.used = 0
 
     async def awrap_tool_call(
@@ -839,9 +841,12 @@ class BrowserBudget(AgentMiddleware[Any, Any, Any]):
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[Any]],
     ) -> Any:
-        if request.tool_call["name"] == EXPLORED_PAGE_TOOL:  # a stored copy, no browser call
+        # counted by ModelCallLimitMiddleware
+        last_turn = request.state.get("run_model_call_count", 0) >= self.turns - 1
+        stored = request.tool_call["name"] == EXPLORED_PAGE_TOOL  # a copy, no browser call
+        if stored and not last_turn:
             return await handler(request)
-        if self.used >= self.limit:
+        if last_turn or self.used >= self.limit:
             call = request.tool_call
             return ToolMessage(
                 BUDGET_SPENT, tool_call_id=call["id"], name=call["name"], status="error"
@@ -968,8 +973,9 @@ async def write_with_browser(
         system_prompt=system,
         middleware=[
             ModelCallLimitMiddleware(run_limit=settings.max_write_model_calls, exit_behavior="end"),
-            BrowserBudget(settings.max_write_tool_calls),
+            BrowserBudget(settings.max_write_tool_calls, settings.max_write_model_calls),
             OneToolCallPerTurn(),
+            prompt_caching(),
         ],
         response_format=ToolStrategy(
             WRITE_ANSWERS[ollama], handle_errors=False, tool_message_content="Answer received."
@@ -1007,19 +1013,16 @@ def refuse_typed_passwords(
 ) -> GateResult:
     """The gate's result, plus the specs that log in with a password the writer made up. Added
     to the gate's own problems, so one repair fixes both. A scenario about a refused login may
-    type a wrong one. Your own app without test users: the story's own login is all there is."""
-    external = settings.target_kind == "external"
-    if (external and not settings.target_users) or (not result.ok and not result.failing_specs()):
+    type a wrong one. An app without test users: the story's own login is all there is."""
+    if not settings.target_users or (not result.ok and not result.failing_specs()):
         return result
-    instead = "credentials.<name>.password" if external else "demoPassword"
-    fixture = "credentials" if external else "demoPassword"
     logged_in = {s.id for s in plan.scenarios if needs_login(s)}
     found = tuple(
         GateProblem(
             file=s.path,
             message=(
                 f"{call} gets a password typed into the code, and that password does not exist: "
-                f"add {fixture} to the test's fixtures and pass {instead}"
+                "add credentials to the test's fixtures and pass credentials.<name>.password"
             ),
             line=line,
             rule="checks",

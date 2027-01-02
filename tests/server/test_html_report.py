@@ -13,6 +13,7 @@ from pydantic import SecretStr
 from agentic_qa.config import Settings
 from agentic_qa.engine.config import TargetUser
 from agentic_qa_server.worker.html_report import secrets_of, shareable_report
+from tests.fakes import shop_users
 
 SECRET = 'p@ss"w\\rd é'
 HEAD = '<html><template id="playwrightReportBase64">data:application/zip;base64,'
@@ -48,7 +49,7 @@ ATTACHED = [
 
 
 def test_screenshots_stay_and_secrets_and_traces_go(tmp_path: Path) -> None:
-    config = Settings(demo_password=SecretStr(SECRET))
+    config = Settings(target_throwaway=True, target_users=shop_users(SECRET))
     step = {"title": f'Fill "{SECRET}"', "url": "/x?p=p%40ss%22w%5Crd%20%C3%A9"}
     report = _write(tmp_path / "r", {"steps": [step], "attachments": ATTACHED})
     files = shareable_report(report, secrets_of(config))
@@ -62,9 +63,7 @@ def test_screenshots_stay_and_secrets_and_traces_go(tmp_path: Path) -> None:
 
 def test_the_users_of_a_customers_app_are_hidden_too() -> None:
     user = TargetUser(name="admin", username="ann@corp.example", password=SecretStr("pw-123"))
-    config = Settings(
-        target_kind="external", target_base_url="https://app.example.com", target_users=(user,)
-    )
+    config = Settings(target_base_url="https://app.example.com", target_users=(user,))
     assert {"ann@corp.example", "pw-123"} <= set(secrets_of(config))
 
 

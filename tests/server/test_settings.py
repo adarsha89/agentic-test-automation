@@ -13,11 +13,11 @@ from agentic_qa_server.worker.config import engine_config
 @pytest.mark.parametrize(
     ("env", "seconds"),
     [
-        ({}, 10_800),  # Ollama is the default provider
-        ({"SERVER_LLM_PROVIDER": "ollama"}, 10_800),
+        ({}, 18_000),  # Ollama is the default provider
+        ({"SERVER_LLM_PROVIDER": "ollama"}, 18_000),
         ({"SERVER_LLM_PROVIDER": "anthropic"}, 3600),
         ({"SERVER_LLM_PROVIDER": "openai"}, 3600),
-        ({"SERVER_LLM_PROVIDER": "ollama", "SERVER_RUN_TIMEOUT_S": ""}, 10_800),  # compose.yaml
+        ({"SERVER_LLM_PROVIDER": "ollama", "SERVER_RUN_TIMEOUT_S": ""}, 18_000),  # compose.yaml
         ({"SERVER_LLM_PROVIDER": "ollama", "SERVER_RUN_TIMEOUT_S": "600"}, 600),
         ({"SERVER_LLM_PROVIDER": "openai", "SERVER_RUN_TIMEOUT_S": "7200"}, 7200),
     ],

@@ -10,7 +10,7 @@ the login page is for logged-in users only.
 | --- | --- | --- |
 | /login | Login | Log in with username and password |
 | /inventory | Products | Product list, sorting, add to cart / remove from cart |
-| /cart | Your cart | Review the cart, remove products, start checkout |
+| /cart | Your cart | Review the cart, remove products, reset the cart, start checkout |
 | /checkout | Checkout: your information | First Name, Last Name, Postal Code |
 | /checkout/overview | Checkout: overview | Item total, tax, total, Finish |
 | /checkout/complete | Checkout: complete | Order confirmation and order number |

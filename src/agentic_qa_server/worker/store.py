@@ -8,11 +8,14 @@ from typing import Any
 
 from sqlalchemy import func, or_, select, update
 
+from agentic_qa.cost import cache_tokens
 from agentic_qa_server.aws import Aws
 from agentic_qa_server.db.models import Audit, Member, Org, Run, RunEvent, Secret, Upload, now
 from agentic_qa_server.db.session import Database
 
 LIVE = ("queued", "running")
+# Tokens: input, output, and of the input: read from the provider's cache, written to it
+Used = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -60,7 +63,7 @@ class Store:
             run.lease_owner, run.lease_until = self.worker, now() + self._lease
             return Claim(run)
 
-    async def beat(self, org: uuid.UUID, run_id: uuid.UUID, used: tuple[int, int]) -> bool:
+    async def beat(self, org: uuid.UUID, run_id: uuid.UUID, used: Used) -> bool:
         """Keep the lease and record the tokens. False: stop (cancelled, or no longer ours)."""
         async with self.db.tenant(org) as s:
             done = await s.execute(
@@ -70,6 +73,8 @@ class Store:
                     lease_until=now() + self._lease,
                     input_tokens=Run.input_tokens + used[0],
                     output_tokens=Run.output_tokens + used[1],
+                    cache_read_tokens=Run.cache_read_tokens + used[2],
+                    cache_write_tokens=Run.cache_write_tokens + used[3],
                 )
                 .returning(Run.cancel_requested)
             )
@@ -140,6 +145,12 @@ class Store:
             return list(await s.scalars(query))
 
 
-def usage_of(answer: Mapping[str, Any] | None) -> tuple[int, int]:
+def usage_of(answer: Mapping[str, Any] | None) -> Used:
     found = answer or {}
-    return int(found.get("input_tokens", 0)), int(found.get("output_tokens", 0))
+    read, written = cache_tokens(found)
+    return (
+        int(found.get("input_tokens", 0)),
+        int(found.get("output_tokens", 0)),
+        read or 0,
+        written or 0,
+    )

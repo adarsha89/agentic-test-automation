@@ -49,7 +49,7 @@ def test_the_report_of_the_run_is_in_its_own_folder() -> None:
 
 def test_env_example_has_names_only() -> None:
     lines = unzip(zip_of_tests(state()))[".env.example"].splitlines()
-    assert [x for x in lines if not x.startswith("#")] == ["E2E_BASE_URL=", "E2E_DEMO_PASSWORD="]
+    assert [x for x in lines if not x.startswith("#")] == ["E2E_BASE_URL="]
 
 
 class Kept:

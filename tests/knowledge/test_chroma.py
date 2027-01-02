@@ -25,7 +25,7 @@ def _index(path: Path, *, built_with: str = "ollama:nomic-embed-text") -> None:
     client = chromadb.PersistentClient(
         path=str(path), settings=ChromaSettings(anonymized_telemetry=False)
     )
-    col = client.get_or_create_collection("shopflow", metadata={"embedding": built_with})
+    col = client.get_or_create_collection("app_knowledge", metadata={"embedding": built_with})
     docs = {
         "REQ-AUTH-001": ("Log in with valid credentials: login shows Products", "internal"),
         "KAN-34": ("Payment provider runbook: refund keys, login to the console", "restricted"),

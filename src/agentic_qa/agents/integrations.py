@@ -13,7 +13,7 @@ inject fakes. The Jira WRITER is opened only inside file_defects, after approval
 
 import asyncio
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
@@ -45,10 +45,12 @@ def _approved(decision: object) -> bool:
 # ---- 11c: DB facts ------------------------------------------------------------------------
 
 
-def make_seed_facts_node(open_db: Opener) -> AsyncNode:
+def make_seed_facts_node(open_db: Opener, users: Mapping[str, str]) -> AsyncNode:
+    """users: credentials.<name> in a spec -> the user name (EngineConfig.usernames)."""
+
     async def seed_facts(state: WorkflowState) -> Update:
         failed = [o.test_id for o in state.execution.failed] if state.execution else []
-        names = db.usernames_in(state.scripts, failed)
+        names = db.usernames_in(state.scripts, failed, users)
         if not names:
             return {"events": [NodeEvent(node="seed_facts", detail="users=0")]}
         async with open_db() as caller:

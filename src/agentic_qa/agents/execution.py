@@ -1,7 +1,7 @@
 """Execution Agent: run the approved specs, return structured results. No model (rule 1).
 
 Test failures are data (ExecutionResult, routed to failure analysis). A run that produced no
-results at all (ShopFlow didn't start, timeout, broken config) raises: it is not a test
+results at all (the app didn't start, timeout, broken config) raises: it is not a test
 result, and Step 9 must never "heal" a test that never ran (D28).
 """
 
@@ -39,7 +39,7 @@ def make_execution_node(
     run: Runner = run_playwright,
     run_repo: RepoRunner = run_repo_playwright,
 ) -> Node:
-    """`run` / `run_repo` are the seams for tests: no Node, no browser, no ShopFlow."""
+    """`run` / `run_repo` are the seams for tests: no Node, no browser, no app."""
 
     def execution(state: WorkflowState) -> Update:  # sync (D31): LangGraph uses a thread
         if not (state.script_approval and state.script_approval.approved):

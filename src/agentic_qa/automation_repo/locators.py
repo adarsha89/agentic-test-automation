@@ -51,7 +51,7 @@ class RepoPatchError(ValueError):
 
 @dataclass(frozen=True)
 class RepoElement:
-    page_path: str  # copy-relative: pages/shopflow/login.page.ts
+    page_path: str  # copy-relative: pages/app/login.page.ts
     class_name: str  # LoginPage
     name: str  # loginButton
     spec: LocatorSpec | None  # None: unsupported (reason says why)

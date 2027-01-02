@@ -21,13 +21,16 @@ ENV PYTHONPATH=/app/src
 FROM base AS server
 # pinned here, never downloaded when a run starts
 RUN --mount=type=cache,target=/root/.cache/uv \
-    UV_TOOL_DIR=/opt/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install mcp-atlassian==0.24.8 --with httpx2==2.18.1
+    UV_TOOL_DIR=/opt/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install mcp-atlassian==0.24.11 --with httpx2==2.18.1
+# the demo app's settings (worker/config.py) and its map for the explorer
+COPY target_app/target.json target_app/app_map.md ./target_app/
 # for the download of a run's tests (worker/bundle.py)
 COPY package.json ./
 COPY e2e ./e2e
 COPY src ./src
 USER 10001:10001
-VOLUME /app/sandbox
+# /tmp: Fargate has no tmpfs; a volume is writable although the system is read-only
+VOLUME /app/sandbox /tmp
 
 FROM base AS runner
 # Runs generated and customer code. Node, Chromium, the engine and the demo shop; no secret.
@@ -50,5 +53,5 @@ COPY e2e ./e2e
 COPY src ./src
 ENV HOME=/app/sandbox/.home
 USER 10001:10001
-VOLUME /app/sandbox
+VOLUME /app/sandbox /tmp
 CMD ["python", "-m", "agentic_qa_server.isolation.job"]

@@ -331,7 +331,8 @@ def record(case: Case, settings: Settings) -> str:
 
 
 def main(prefixes: list[str]) -> int:
-    settings = Settings(sandbox_dir=SANDBOX_ROOT / "recording")
+    target = json.loads((PROJECT_ROOT / "target_app" / "target.json").read_text("utf-8"))
+    settings = Settings(**target, sandbox_dir=SANDBOX_ROOT / "recording")
     settings.sandbox_dir.mkdir(parents=True, exist_ok=True)
     chosen = [c for c in CASES if not prefixes or c.name.startswith(tuple(prefixes))]
     failed = 0

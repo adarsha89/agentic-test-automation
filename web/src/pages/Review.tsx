@@ -17,8 +17,9 @@ export function Review({ org, run, onDone }: { org: string; run: Run; onDone: ()
   const [answer, setAnswer] = useState('');
   const [comment, setComment] = useState('');
   const asks = q.kind === 'clarify_requirement';
-  // the tests can be sent back with a comment when reviewed, and after a run of them failed
-  const changesLeft = q.kind === 'approve_scripts' || q.kind === 'review_failures' ? (q.changes_left ?? 0) : 0;
+  // the change plan and the tests can be sent back with a comment, also after a run of them failed
+  const isPlan = q.kind === 'approve_change_plan';
+  const changesLeft = isPlan || q.kind === 'approve_scripts' || q.kind === 'review_failures' ? (q.changes_left ?? 0) : 0;
   const goesOn = q.kind === 'review_failures';  // nothing to reject: approve, repair, or send back
   const canRepair = goesOn && (q.healable?.length ?? 0) > 0;
   const [needComment, setNeedComment] = useState(false);
@@ -76,7 +77,7 @@ export function Review({ org, run, onDone }: { org: string; run: Run; onDone: ()
             <Field
               label={changesLeft > 0 ? 'Comment (required to request changes)' : 'Comment (optional)'}
               hint={changesLeft > 0
-                ? `Request changes sends the tests back to be rewritten as your comment says. ${changesLeft} of 2 requests left. Kept in the audit log with your name.`
+                ? `Request changes sends the ${isPlan ? 'plan back to be corrected' : 'tests back to be rewritten'} as your comment says. ${changesLeft} of 2 requests left. Kept in the audit log with your name.`
                 : 'Kept in the audit log with your name'}
             >
               {(props) => changesLeft > 0
@@ -353,7 +354,32 @@ export function Content({ q, bugAction }: { q: Question; bugAction?: ((scenarioI
       return (
         <>
           <p>Repository: <code>{q.repo}</code></p>
+          {(q.change_requests?.length ?? 0) > 0 && (
+            <div className={q.change_problem ? 'problem' : 'good'} role="status">
+              <p>
+                {q.change_problem
+                  ? <><strong>The plan was not changed.</strong> {q.change_problem}</>
+                  : 'Corrected as requested.'}{' '}
+                Your change requests so far:
+              </p>
+              <ol>{q.change_requests!.map((c, i) => <li key={i}>{c}</li>)}</ol>
+            </div>
+          )}
           <NotCovered criteria={q.not_covered} />
+          {(q.scenarios?.length ?? 0) > 0 && (
+            <details>
+              <summary>The {q.scenarios!.length === 1 ? 'test case' : `${q.scenarios!.length} test cases`} this plan is for</summary>
+              <ul>
+                {q.scenarios!.map((s) => (
+                  <li key={s.id}>
+                    <strong>{s.id}: {s.title}</strong>
+                    <ol>{s.steps?.map((t, i) => <li key={i}>{t}</li>)}</ol>
+                    {(s.expected?.length ?? 0) > 0 && <p>Expected: {s.expected!.join('; ')}</p>}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {q.story_tag && (
             <p className="good">
               Every test this plan adds or ports is tagged <code>{q.story_tag}</code>, next to your repository’s own tags.

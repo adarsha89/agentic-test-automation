@@ -71,8 +71,14 @@ jobs:
     runs-on: [self-hosted, ollama] # a Mac with Ollama: qwen2.5:14b-instruct, mistral-small:22b
     timeout-minutes: 180
     env:
-      APP_DEMO_PASSWORD: ci-demo-password # throwaway: the service's DB lives in runner.temp
+      DEMO_PASSWORD: ci-demo-password # throwaway: the service's DB lives in runner.temp
       APP_TARGET_BASE_URL: http://127.0.0.1:8000
+      APP_TARGET_APP_NAME: ShopFlow
+      APP_TARGET_APP_DESCRIPTION: a web shop
+      APP_TARGET_THROWAWAY: "true"
+      APP_TARGET_USERS: >-
+        [{"name":"standard","username":"standard_user","password":"ci-demo-password"},
+        {"name":"locked","username":"locked_out_user","password":"ci-demo-password"}]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -85,7 +91,7 @@ jobs:
       - name: Start ShopFlow (the dev target the agents explore)
         run: |
           SHOPFLOW_DB_PATH="$RUNNER_TEMP/shopflow.db" \
-          SHOPFLOW_DEMO_PASSWORD="$APP_DEMO_PASSWORD" \
+          SHOPFLOW_DEMO_PASSWORD="$DEMO_PASSWORD" \
           nohup uv run --project target_app --locked uvicorn shopflow_target.main:create_app \
             --factory --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/shopflow.log" 2>&1 &
           for _ in $(seq 1 30); do

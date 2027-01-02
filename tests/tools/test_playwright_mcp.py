@@ -16,7 +16,6 @@ from pydantic import SecretStr
 from agentic_qa.config import PROJECT_ROOT, Settings
 from agentic_qa.tools.playwright_mcp import (
     EXPLORATION_TOOLS,
-    PASSWORD_PLACEHOLDER,
     PLAYWRIGHT_MCP_VERSION,
     REQUIRED_TOOLS,
     SERVER_BIN,
@@ -230,41 +229,46 @@ def test_pinned_version_matches_package_json_and_lock() -> None:
 
 # ---- SecretFiller (Step 6, D24) --------------------------------------------------------
 
+PLACEHOLDER = "{{secret:standard}}"
 SECRET = SecretStr("s3cret-demo")
 
 
 async def test_the_placeholder_is_filled_in_typing_tools_only() -> None:
     handler = FakeHandler(_result("typed"), _result("clicked"))
-    filler = SecretFiller(SECRET)
-    await filler(_request("browser_type", {"target": "e9", "text": PASSWORD_PLACEHOLDER}), handler)
-    await filler(_request("browser_click", {"element": PASSWORD_PLACEHOLDER}), handler)
+    filler = SecretFiller({PLACEHOLDER: SECRET})
+    await filler(_request("browser_type", {"target": "e9", "text": PLACEHOLDER}), handler)
+    await filler(_request("browser_click", {"element": PLACEHOLDER}), handler)
     assert handler.requests[0].args == {"target": "e9", "text": "s3cret-demo"}
-    assert handler.requests[1].args == {"element": PASSWORD_PLACEHOLDER}  # not a typing tool
+    assert handler.requests[1].args == {"element": PLACEHOLDER}  # not a typing tool
 
 
 async def test_fill_form_fields_are_filled_inside_the_list() -> None:
     fields = [
         {"name": "Username", "target": "e8", "type": "textbox", "value": "standard_user"},
-        {"name": "Password", "target": "e9", "type": "textbox", "value": PASSWORD_PLACEHOLDER},
+        {"name": "Password", "target": "e9", "type": "textbox", "value": PLACEHOLDER},
     ]
     handler = FakeHandler(_result("filled"))
-    await SecretFiller(SECRET)(_request("browser_fill_form", {"fields": fields}), handler)
+    await SecretFiller({PLACEHOLDER: SECRET})(
+        _request("browser_fill_form", {"fields": fields}), handler
+    )
     sent = handler.requests[0].args["fields"]
     assert [f["value"] for f in sent] == ["standard_user", "s3cret-demo"]
-    assert fields[1]["value"] == PASSWORD_PLACEHOLDER  # the model's args are not mutated
+    assert fields[1]["value"] == PLACEHOLDER  # the model's args are not mutated
 
 
 async def test_the_secret_is_redacted_from_results() -> None:
     leaked = _result("- textbox \"Password\": s3cret-demo\nawait fill('s3cret-demo')")
-    result = await SecretFiller(SECRET)(_request("browser_snapshot", {}), FakeHandler(leaked))
+    result = await SecretFiller({PLACEHOLDER: SECRET})(
+        _request("browser_snapshot", {}), FakeHandler(leaked)
+    )
     assert "s3cret-demo" not in _text(result)
-    assert _text(result).count(PASSWORD_PLACEHOLDER) == 2
+    assert _text(result).count(PLACEHOLDER) == 2
 
 
 async def test_an_empty_secret_changes_nothing() -> None:
     handler = FakeHandler(_result("ok"))
-    request = _request("browser_type", {"target": "e9", "text": PASSWORD_PLACEHOLDER})
-    result = await SecretFiller(SecretStr(""))(request, handler)
+    request = _request("browser_type", {"target": "e9", "text": PLACEHOLDER})
+    result = await SecretFiller({PLACEHOLDER: SecretStr("")})(request, handler)
     assert handler.requests == [request] and _text(result) == "ok"
 
 
@@ -462,9 +466,11 @@ async def test_one_at_a_time_is_added_for_ollama_only(
 async def test_the_password_is_hidden_in_playwrights_code_too() -> None:
     # "### Ran Playwright code" has it as a JS string, with quotes and backslashes escaped
     handler = FakeHandler(_result("fill('a\\'b\\\\c'); value: a'b\\c"))
-    result = await SecretFiller(SecretStr("a'b\\c"))(_request("browser_type", {}), handler)
+    result = await SecretFiller({PLACEHOLDER: SecretStr("a'b\\c")})(
+        _request("browser_type", {}), handler
+    )
     assert isinstance(result, CallToolResult) and isinstance(result.content[0], TextContent)
-    expected = f"fill('{PASSWORD_PLACEHOLDER}'); value: {PASSWORD_PLACEHOLDER}"
+    expected = f"fill('{PLACEHOLDER}'); value: {PLACEHOLDER}"
     assert result.content[0].text == expected
 
 

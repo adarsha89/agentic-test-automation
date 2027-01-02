@@ -6,7 +6,6 @@ The plan is fixed (not from the Test Design Agent), so only Step 6 varies.
 """
 
 import pytest
-from pydantic import SecretStr
 
 from agentic_qa.agents.automation import make_automation_node
 from agentic_qa.automation.gate import run_gate
@@ -16,6 +15,7 @@ from agentic_qa.prompts.registry import get_prompt
 from agentic_qa.state import Scenario, TestPlan, WorkflowState
 from agentic_qa.tools.playwright_mcp import playwright_tools
 from tests.conftest import SHOPFLOW_DEMO_PASSWORD
+from tests.fakes import shop_users
 
 pytestmark = [pytest.mark.integration, pytest.mark.enable_socket]
 
@@ -48,7 +48,7 @@ async def test_automation_agent_writes_gated_specs(
     settings = sandbox_settings.model_copy(
         update={
             "target_base_url": shopflow_url,
-            "demo_password": SecretStr(SHOPFLOW_DEMO_PASSWORD),
+            "target_users": shop_users(SHOPFLOW_DEMO_PASSWORD),
         }
     )
     node = make_automation_node(

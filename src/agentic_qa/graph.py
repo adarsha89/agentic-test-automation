@@ -30,6 +30,7 @@ from agentic_qa.integrations.git import (
 )
 from agentic_qa.integrations.jira import ISSUE_KEY, mismatch_drafts
 from agentic_qa.state import (
+    MAX_CHANGE_PLAN_CHANGES,
     MAX_FAILURE_CHANGES,
     MAX_SCRIPT_CHANGES,
     STATE_TYPES,
@@ -159,6 +160,7 @@ def clarify_requirement(state: WorkflowState) -> Update:
 def approve_change_plan(state: WorkflowState) -> Update:
     # interrupt() FIRST (see approve_scripts): nothing above it may have side effects
     plan = state.change_plan
+    changes_left = MAX_CHANGE_PLAN_CHANGES - len(state.change_plan_requests)
     decision = interrupt(
         {
             "kind": "approve_change_plan",
@@ -169,9 +171,31 @@ def approve_change_plan(state: WorkflowState) -> Update:
             # code, not the model: every test added or ported carries it (automation.tags)
             "story_tag": story_tag(plan.story_id) if plan else "",
             "not_covered": _not_covered(state),
+            # what the files are for: the plan can't be judged without the test cases
+            "scenarios": [
+                s.model_dump(include={"id", "title", "steps", "expected"})
+                for s in (state.plan.scenarios if state.plan else ())
+            ],
+            "changes_left": changes_left,
+            "change_requests": list(state.change_plan_requests),
+            "change_problem": state.change_plan_problem,
         },
         response_schema=ApprovalDecision,
     )
+    if decision.change_requested:
+        if changes_left > 0:
+            requests = (*state.change_plan_requests, decision.comment.strip())
+            return {
+                "change_plan_approval": decision,
+                "change_plan_requests": requests,
+                "events": [
+                    NodeEvent(
+                        node="approve_change_plan", detail=f"changes_requested={len(requests)}"
+                    )
+                ],
+            }
+        # none left (the API refuses it first): a rejection, never a third correction
+        decision = decision.model_copy(update={"change_requested": False})
     return {
         "change_plan_approval": decision,
         "events": [NodeEvent(node="approve_change_plan", detail=f"approved={decision.approved}")],
@@ -573,9 +597,13 @@ def after_repo_analysis(state: WorkflowState) -> Literal["approve_change_plan", 
     return "approve_change_plan" if state.change_plan is not None else "automation"
 
 
-def after_change_plan_approval(state: WorkflowState) -> Literal["automation", "rejected"]:
-    approved = state.change_plan_approval is not None and state.change_plan_approval.approved
-    return "automation" if approved else "rejected"
+def after_change_plan_approval(
+    state: WorkflowState,
+) -> Literal["automation", "repo_analysis", "rejected"]:
+    decision = state.change_plan_approval
+    if decision is not None and decision.change_requested:
+        return "repo_analysis"  # corrected as the comment asks, then reviewed again
+    return "automation" if decision is not None and decision.approved else "rejected"
 
 
 def after_script_approval(
@@ -736,7 +764,11 @@ def build_graph(
     b.add_conditional_edges(
         "approve_change_plan",
         after_change_plan_approval,
-        {"automation": "explore_scenarios", "rejected": END},
+        {
+            "automation": "explore_scenarios",
+            "repo_analysis": "repo_analysis",
+            "rejected": END,
+        },
     )
     b.add_edge("explore_scenarios", "automation")
     b.add_edge("automation", "approve_scripts")

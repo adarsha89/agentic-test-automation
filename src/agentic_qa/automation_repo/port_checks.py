@@ -32,6 +32,11 @@ _PARAMS = re.compile(r"\basync\s*\(\s*\{([^}]*)\}")
 _NEW = re.compile(r"\b(?:const|let)\s+(\w+)\s*=\s*new\s+(\w+)\s*\(")
 # strings and comments: a file name such as './cart.page' is no use of `cart`
 _NOT_CODE = re.compile(rf"{_STRING}|//[^\n]*|/\*.*?\*/", re.S)
+_PLAYWRIGHT_IMPORT = re.compile(
+    r"^[ \t]*import\s+(?!type\b)([^;'\"]*?)\s*from\s*['\"](?:@playwright|playwright)/test['\"]",
+    re.M,
+)
+_OWN_TEST = re.compile(r"^export const test\s*=\s*[A-Za-z_$][\w$]*\.extend\b", re.M)
 _SUFFIXES = ("", ".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.js")
 
 
@@ -112,6 +117,28 @@ def _fixture_problems(path: str, code: str, repo: _Repo) -> list[str]:
     return [
         f"{path}: `test` from '{source}' has no fixture {', '.join(unknown)}; import `test` and "
         "`expect` from the repo's own fixtures file, or use only fixtures that exist"
+    ]
+
+
+def imports_playwright_test(code: str) -> bool:
+    """Whether a file takes `test` from Playwright itself: by name, or with the whole package."""
+    for clause in _PLAYWRIGHT_IMPORT.findall(code):
+        whole, _, names = clause.partition("{")
+        if whole.strip(" ,\n\t"):  # import pw from, import * as pw from
+            return True
+        if any(n.split()[:1] == ["test"] for n in names.rstrip("} \n\t").split(",")):
+            return True
+    return False
+
+
+def own_test_modules(root: Path, known: Iterable[str], written: Mapping[str, str]) -> list[str]:
+    """The repo's fixtures files: those that export `test = base.extend(...)`."""
+    return [
+        path
+        for path in sorted({*known, *written})
+        if path.endswith(".ts")
+        and not path.startswith("node_modules/")
+        and _OWN_TEST.search(written[path] if path in written else read_current(root, path) or "")
     ]
 
 

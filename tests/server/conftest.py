@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fastapi import Request
 from moto import mock_aws
+from sqlalchemy import text
 
 from agentic_qa_server.api.app import create_app
 from agentic_qa_server.api.auth import Services, claims
@@ -92,8 +93,20 @@ async def http(pg: str, settings: ServerSettings, aws: Aws) -> AsyncIterator[htt
     db = Database(settings.database_url.get_secret_value())
     app = create_app(Services(settings=settings, db=db, aws=aws, jwks=None))  # type: ignore[arg-type]
 
+    owner = Database(url("aqa_owner", "owner"))
+
     async def who(request: Request) -> dict[str, Any]:
         email = request.headers["x-test-user"]
+        if not email.startswith("new-"):  # everyone else was enabled by an operator
+            async with owner.anyone() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO app.users (id, subject, email, name, enabled, created_at) "
+                        "VALUES (gen_random_uuid(), :email, :email, '', true, now()) "
+                        "ON CONFLICT DO NOTHING"
+                    ),
+                    {"email": email},
+                )
         return {"sub": email, "email": email, "email_verified": True, "name": email.split("@")[0]}
 
     app.dependency_overrides[claims] = who
@@ -101,6 +114,7 @@ async def http(pg: str, settings: ServerSettings, aws: Aws) -> AsyncIterator[htt
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
     await db.close()
+    await owner.close()
 
 
 async def person_with_org(http: httpx.AsyncClient, name: str) -> Client:

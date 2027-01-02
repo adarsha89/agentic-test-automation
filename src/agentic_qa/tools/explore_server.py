@@ -15,7 +15,7 @@ Started by the CLI (agents/explore_cli.py writes the job file and the MCP config
 
     python -m agentic_qa.tools.explore_server <job.json>
 
-The password is not in the job file: it comes in the environment (PASSWORD_ENV).
+The passwords are not in the job file: they come in the environment (PASSWORDS_ENV).
 """
 
 import asyncio
@@ -33,11 +33,11 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, TextContent, Tool
 from pydantic import BaseModel, HttpUrl, SecretStr
 
-from agentic_qa.engine.config import EngineConfig, TargetKind, TargetUser
+from agentic_qa.engine.config import EngineConfig, TargetUser
 from agentic_qa.tools.playwright_mcp import playwright_tools
 
 SERVER_NAME = "explore"  # the CLI calls the tools mcp__explore__<name>
-PASSWORD_ENV = "APP_DEMO_PASSWORD"  # noqa: S105 (a variable name, not a password)
+PASSWORDS_ENV = "EXPLORE_PASSWORDS"  # a variable name, not a password
 # Claude Code saves a longer tool result to a file and shows the model a preview; it can't
 # read files here, and our record of the page would be the preview (500,000 is its maximum).
 MAX_RESULT_CHARS = 500_000
@@ -52,24 +52,21 @@ class ExploreJob(BaseModel):
 
     plan_text: str  # KnownPagesOnly: the paths it names may be opened directly
     target_base_url: HttpUrl
-    target_kind: TargetKind = "shopflow"
     target_start_path: str = "/login"
     target_allowed_origins: tuple[str, ...] = ()
-    usernames: dict[str, str] = {}  # external: user name -> login name; no password
+    usernames: dict[str, str] = {}  # user name -> login name; no password
     browser_headed: bool
     max_calls: int
 
-    def settings(self, password: str) -> EngineConfig:
+    def settings(self, passwords_json: str) -> EngineConfig:
         """Not a validated EngineConfig: that needs every setting of the app. These values
-        were validated by the process that wrote the job. `password`: the demo password, or
-        for your own app a JSON object, user name -> password."""
-        external = self.target_kind == "external"
-        passwords: dict[str, str] = json.loads(password or "{}") if external else {}
+        were validated by the process that wrote the job. `passwords_json`: an object, user
+        name -> password."""
+        passwords: dict[str, str] = json.loads(passwords_json or "{}")
         return EngineConfig.model_construct(
             llm_provider="ollama",  # no model is called here
             chat_model="unused",
             target_base_url=self.target_base_url,
-            target_kind=self.target_kind,
             target_start_path=self.target_start_path,
             target_allowed_origins=self.target_allowed_origins,
             target_users=tuple(
@@ -77,7 +74,6 @@ class ExploreJob(BaseModel):
                 for n, u in self.usernames.items()
             ),
             browser_headed=self.browser_headed,
-            demo_password=SecretStr("" if external else password),
         )
 
 
@@ -135,8 +131,8 @@ def build_server(tools: Sequence[BaseTool], max_calls: int) -> Server[Any, Any]:
     return server
 
 
-async def serve(job: ExploreJob, password: str) -> None:
-    async with playwright_tools(job.settings(password), job.plan_text) as tools:
+async def serve(job: ExploreJob, passwords_json: str) -> None:
+    async with playwright_tools(job.settings(passwords_json), job.plan_text) as tools:
         server = build_server(tools, job.max_calls)
         async with stdio_server() as (read, write):  # ends when the CLI closes our stdin
             await server.run(read, write, server.create_initialization_options())
@@ -146,7 +142,7 @@ def main(argv: list[str]) -> None:
     if len(argv) != 1:
         raise SystemExit("usage: python -m agentic_qa.tools.explore_server <job.json>")
     job = ExploreJob.model_validate_json(Path(argv[0]).read_text())
-    asyncio.run(serve(job, os.environ.get(PASSWORD_ENV, "")))
+    asyncio.run(serve(job, os.environ.get(PASSWORDS_ENV, "")))
 
 
 if __name__ == "__main__":

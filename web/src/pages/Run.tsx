@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router';
 import { can, usePlace } from '../App';
 import { api, follow } from '../api';
 import type { Run } from '../types';
-import { Code, Problem, Status, when } from '../ui';
+import { Code, Problem, Status } from '../ui';
 import { CAUSE, GATE, MODE, NEXT, STEP } from '../words';
 import { Review } from './Review';
 
@@ -70,7 +70,7 @@ export function RunPage() {
         </div>
       </div>
       <p className="muted">
-        {MODE[r.mode]}, started by {r.created_by}, {when(r.created_at)}. {r.tokens.toLocaleString()} tokens
+        {MODE[r.mode]}, started by {r.created_by}
         {r.cost_usd > 0 ? `, about $${r.cost_usd.toFixed(2)}` : ''}.
       </p>
       <Problem error={cancel.error} />

@@ -42,6 +42,7 @@ BODIES: dict[str, Any] = {
     "/members": {"email": "x@example.test", "role": "admin"},
     "/workspaces": {"name": "x"},
     "/delete": {"name": "ann Inc"},
+    "/logo": {"logo": "data:image/png;base64,iVBORw0KGgo="},
     "/orgs/{org_id}": {
         "name": "x",
         "monthly_token_budget": 1,
@@ -281,3 +282,22 @@ async def test_what_to_cover_belongs_to_a_run_that_creates_tests(ann: Client) ->
     ] == "only the errors"
     for bad in ({**body, "focus": "x" * 501}, {"mode": "repo_tests", "focus": "x"}):
         assert (await ann.call("POST", f"{ann.at}/runs", json=bad)).status_code == 422
+
+
+async def test_an_app_map_is_saved_and_a_run_keeps_the_one_it_started_with(ann: Client) -> None:
+    now = await ann.ok("GET", ann.at)
+    assert now["app_map"] == {"used": True}
+    own = {"name": "map.md", "text": "Page home: /"}
+    body = {"name": now["name"], "version": now["version"], "config": {"app_map": own}}
+    await ann.ok("PUT", ann.at, json=body)
+    assert (await ann.ok("GET", ann.at))["config"]["app_map"] == own
+
+    run = await ann.ok("POST", f"{ann.at}/runs", json=DRY)
+    await ann.ok("PUT", ann.at, json={**body, "version": now["version"] + 1, "config": {}})
+    assert (await ann.ok("GET", ann.at))["config"]["app_map"] is None
+    exported = await ann.ok("GET", f"/orgs/{ann.org}/export")
+    kept = next(r for r in exported["runs"] if r["id"] == run["id"])
+    assert kept["frozen"]["config"]["app_map"] == own
+
+    bad = {**body, "version": now["version"] + 2, "config": {"app_map": {**own, "text": "a\x00b"}}}
+    assert (await ann.call("PUT", ann.at, json=bad)).status_code == 422

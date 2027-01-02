@@ -80,14 +80,14 @@ NO_COVERAGE: dict[str, Any] = {"scenarios": [{**PLAN["scenarios"][0], "criterion
 # login, so not with the made-up password of GOOD_SC2.
 LOGIN_SPEC = (
     GOOD_SC2.replace("'SC-2: ", "'SC-1: ")
-    .replace("'not-the-password'", "demoPassword")
-    .replace("loginPage })", "loginPage, demoPassword })")
+    .replace("'not-the-password'", "credentials.standard.password")
+    .replace("loginPage })", "loginPage, credentials })")
 )
 SCRIPTS: dict[str, Any] = {
     "pages": [LOGIN_PAGE_DATA],
     "scripts": [{"scenario_id": "SC-1", "code": LOGIN_SPEC}],
 }
-HEALTH = "http://127.0.0.1:8000/health"
+START = "http://127.0.0.1:8000/login"
 
 
 def _automation_calls(*, hosted: bool = False) -> list[Any]:
@@ -119,7 +119,11 @@ def _ready_target(
 ) -> Iterator[respx.Router]:
     """Real-agent runs need ShopFlow up and the demo password set (D24). Pinned here: the
     health check answers 200 (respx), the browser is FakeBrowser, the gate passes."""
-    monkeypatch.setenv("APP_DEMO_PASSWORD", "s3cret-demo")
+    monkeypatch.setenv("APP_TARGET_THROWAWAY", "true")
+    monkeypatch.setenv(
+        "APP_TARGET_USERS",
+        '[{"name":"standard","username":"standard_user","password":"s3cret-demo"}]',
+    )
     monkeypatch.setenv("APP_SANDBOX_DIR", str(sandbox_settings.sandbox_dir))
     monkeypatch.setenv("APP_SNAPSHOTS_DIR", str(sandbox_settings.snapshots_dir))
     monkeypatch.setenv("APP_REPO_RUNS_DIR", str(sandbox_settings.repo_runs_dir))
@@ -127,7 +131,7 @@ def _ready_target(
     monkeypatch.setattr("agentic_qa.cli.run_gate", lambda *_: PASSED)
     monkeypatch.setattr("agentic_qa.cli.run_playwright", _passing_run)  # real node, fake run
     with respx.mock(assert_all_called=False) as router:
-        router.get(HEALTH).respond(200, json={"status": "ok"})
+        router.get(START).respond(200, json={"status": "ok"})
         yield router
 
 
@@ -370,14 +374,14 @@ def test_failed_gate_exits_with_no_scripts(
     assert "no scripts: no gated scripts for KAN-1 after 2 attempts" in capsys.readouterr().err
 
 
-def test_missing_demo_password_stops_before_any_model(
+def test_missing_test_users_stop_before_any_model(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("APP_DEMO_PASSWORD")
+    monkeypatch.delenv("APP_TARGET_USERS")
     seen = _use_model(monkeypatch, fake_model())
     assert main(STORY) == EXIT_TARGET_NOT_READY
     assert seen == []
-    assert "APP_DEMO_PASSWORD is empty" in capsys.readouterr().err
+    assert "needs APP_TARGET_USERS" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -389,20 +393,20 @@ def test_target_not_running_stops_before_any_model(
     _ready_target: respx.Router,
     health: httpx.Response | Exception,
 ) -> None:
-    _ready_target.get(HEALTH).mock(
+    _ready_target.get(START).mock(
         side_effect=health if isinstance(health, Exception) else None,
         return_value=health if isinstance(health, httpx.Response) else None,
     )
     seen = _use_model(monkeypatch, fake_model())
     assert main(STORY) == EXIT_TARGET_NOT_READY
     assert seen == []
-    assert f"ShopFlow is not running at {HEALTH}" in capsys.readouterr().err
+    assert START in capsys.readouterr().err
 
 
 def test_stub_runs_need_no_target(
     monkeypatch: pytest.MonkeyPatch, _ready_target: respx.Router
 ) -> None:
-    monkeypatch.delenv("APP_DEMO_PASSWORD")
+    monkeypatch.delenv("APP_TARGET_USERS")
     monkeypatch.setattr("builtins.input", _answers("y"))
     assert main(ARGS) == 0
     assert not _ready_target.calls  # --stub never checks the target app
@@ -671,7 +675,7 @@ def test_a_broken_knowledge_base_stops_before_any_model(
     monkeypatch.setenv("APP_KNOWLEDGE_CHROMA_DIR", str(tmp_path / "missing"))
     assert main([*STORY]) == EXIT_INTEGRATION
     assert seen == []
-    assert "knowledge base: shopflow: no Chroma index" in capsys.readouterr().err
+    assert "knowledge base: app_knowledge: no Chroma index" in capsys.readouterr().err
 
 
 # ---- --automation-repo: clone + index + change plan before the Automation Agent -----------
@@ -855,6 +859,26 @@ def test_policy_scripts_also_accepts_a_change_plan() -> None:
     assert decide(repo, "qa", "scripts")["approved"] is True
     assert decide(repo, "qa", "reject")["approved"] is False
     assert decide({"kind": "approve_commit"}, "qa", "scripts")["approved"] is False
+
+
+@pytest.mark.parametrize(
+    ("typed", "left", "expected"),
+    [
+        (["y"], 2, {"approved": True}),
+        ([""], 2, {"approved": False}),
+        (["no"], 2, {"approved": False}),
+        (["x", "Use login.spec.ts"], 1,
+         {"approved": False, "change_requested": True, "comment": "Use login.spec.ts"}),
+        (["Use login.spec.ts"], 0, {"approved": False}),  # none left: anything but y rejects
+    ],
+)  # fmt: skip
+def test_the_change_plan_can_be_sent_back_in_the_terminal(
+    monkeypatch: pytest.MonkeyPatch, typed: list[str], left: int, expected: dict[str, Any]
+) -> None:
+    answers = iter(typed)
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
+    payload = {"kind": "approve_change_plan", "run_id": "r", "items": [], "changes_left": left}
+    assert decide(payload, "qa", "ask") == {**expected, "reviewer": "qa"}
 
 
 def test_the_repo_changes_gate_prints_the_diff_as_a_diff(
@@ -1112,14 +1136,16 @@ def test_render_for_takes_the_app_description_from_settings() -> None:
     from agentic_qa.cli import render_for
 
     shop = render_for("requirement", {}, interactive=False, app_description="a web shop")
-    assert "ShopFlow, a web shop." in " ".join(shop.text.split())
+    assert "the application under test, a web shop." in " ".join(shop.text.split())
     override = render_for(
         "requirement",
         {"target_app_description": "a CRM"},
         interactive=False,
         app_description="a web shop",
     )
-    assert "ShopFlow, a CRM." in " ".join(override.text.split())  # --prompt-var wins
+    assert "the application under test, a CRM." in " ".join(
+        override.text.split()
+    )  # --prompt-var wins
     default = render_for("requirement", {}, interactive=False)
     assert "a web application" in " ".join(default.text.split())
     # a prompt that does not declare it is rendered without it (no "unknown variable")

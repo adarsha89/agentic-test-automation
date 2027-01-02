@@ -6,7 +6,6 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 from agentic_qa.automation.gate import script_problems
-from agentic_qa.prompts.registry import get_prompt, prompt_name
 from agentic_qa.state import GeneratedScript
 from agentic_qa.tools.playwright_mcp import OriginGuard, SecretFiller, guards
 from tests.engine.test_config import ADMIN, external
@@ -64,19 +63,6 @@ async def test_only_the_configured_origins_open(url: str, blocked: bool) -> None
 def test_the_start_page_is_known() -> None:
     known = guards(external(target_start_path="/signin"), "")[2]
     assert {"/", "/signin"} <= known.known  # type: ignore[attr-defined]
-
-
-def test_external_prompts_name_no_shopflow_user() -> None:
-    for agent in ("automation_explore", "automation_write"):
-        for ollama in (True, False):
-            name = prompt_name(agent, ollama=ollama, external=True)
-            spec = get_prompt(name)
-            flat = " ".join(spec.template.split())
-            assert name.endswith("_external")
-            assert "demoPassword" not in flat and "standard_user" not in flat
-            assert all(i in flat for i in spec.instructions)
-    assert prompt_name("requirement", ollama=True, external=True) == "requirement_analysis"
-    assert prompt_name("automation_write", ollama=True) == "automation_write"  # ShopFlow: same
 
 
 def test_the_gate_refuses_a_placeholder_or_password_of_any_user() -> None:

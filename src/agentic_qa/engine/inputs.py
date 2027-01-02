@@ -24,6 +24,7 @@ from agentic_qa.automation_repo.suite import (
 from agentic_qa.engine.config import EngineConfig
 from agentic_qa.execution.load import LoadedRun
 from agentic_qa.execution.repo_runner import list_tests
+from agentic_qa.execution.throwaway import AppStartError, users_password
 from agentic_qa.integrations.confluence import fetch_page
 from agentic_qa.integrations.jira import JiraError, fetch_story
 from agentic_qa.integrations.sources import SourceText
@@ -82,21 +83,19 @@ async def read_confluence_pages(config: EngineConfig, refs: Sequence[str]) -> li
 
 def target_problem(config: EngineConfig) -> str | None:
     """Why the Automation Agent can't explore the target app; None if it can."""
-    if config.target_kind == "external":
-        url = config.target_start_url
+    if config.target_throwaway:
         try:
-            status = httpx.get(url, timeout=10, follow_redirects=False).status_code
-        except httpx.HTTPError as exc:
-            return f"{url} does not answer ({type(exc).__name__}): check the application URL"
-        return f"{url} answers with HTTP {status}" if status >= 500 else None
-    if not config.demo_password.get_secret_value():
-        return "APP_DEMO_PASSWORD is empty: set it to the ShopFlow demo password"
-    url = f"{config.target_origin}/health"
+            users_password(config)
+        except AppStartError as exc:
+            return str(exc)
+    url = config.target_start_url
     try:
-        ok = httpx.get(url, timeout=3).status_code == 200
-    except httpx.TransportError:
-        ok = False
-    return None if ok else f"ShopFlow is not running at {url}: start the target app first"
+        status = httpx.get(url, timeout=10, follow_redirects=False).status_code
+    except httpx.HTTPError as exc:
+        return (
+            f"{url} does not answer ({type(exc).__name__}): start the application, or check its URL"
+        )
+    return f"{url} answers with HTTP {status}" if status >= 500 else None
 
 
 # ---- existing tests --------------------------------------------------------------------------
